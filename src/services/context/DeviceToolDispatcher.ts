@@ -14,7 +14,11 @@ import {
 } from '@/src/services/device/calendarTools';
 import {
   getUsageSummary,
+  hasAccessibilityEnabled,
+  hasNotificationAccess,
+  hasUsageAccess,
   replyToNotification,
+  runPhoneUseActions,
 } from '@/src/services/device/nativeAgent';
 
 export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{ ok: boolean; message: string }> {
@@ -143,6 +147,34 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
         message: usage.map((entry) => `${entry.label} ${entry.minutes} 分钟`).join(' · '),
       };
     }
+
+    // --- L3: accessibility phone-use automation ---
+    case 'device.android_phone_use': {
+      const actions = call.args.actions;
+      if (!Array.isArray(actions) || actions.length === 0) {
+        return { ok: false, message: '缺少 actions 动作列表' };
+      }
+      const result = await runPhoneUseActions(actions);
+      if (!result.ok) {
+        return { ok: false, message: result.error ?? `执行中断（已完成 ${result.steps} 步）` };
+      }
+      return {
+        ok: true,
+        message: `已完成 ${result.steps} 步无障碍操作`,
+      };
+    }
+    case 'device.android_permission_status': {
+      const [accessibility, notification, usage] = await Promise.all([
+        hasAccessibilityEnabled(),
+        hasNotificationAccess(),
+        hasUsageAccess(),
+      ]);
+      return {
+        ok: true,
+        message: `无障碍 ${accessibility ? '开' : '关'} · 通知使用权 ${notification ? '开' : '关'} · 使用统计 ${usage ? '开' : '关'}`,
+      };
+    }
+
     default:
       return { ok: false, message: `unsupported tool: ${call.tool}` };
   }

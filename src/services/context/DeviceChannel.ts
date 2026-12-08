@@ -2,6 +2,7 @@ import { Platform } from 'react-native';
 
 import { API_BASE_URL } from '@/src/api/http';
 import { dispatchDeviceTool } from './DeviceToolDispatcher';
+import { requestDeviceToolApproval } from './requestDeviceToolApproval';
 import type { DeviceToolCallRequest } from '@/src/types/context';
 
 type ChannelState = 'idle' | 'connecting' | 'open' | 'closed';
@@ -59,8 +60,15 @@ class DeviceChannel {
       if (String(event.data) === 'pong') return;
       try {
         const call = JSON.parse(String(event.data)) as DeviceToolCallRequest;
-        // Sensitive calls require confirmation and are surfaced as HITL cards by chat.
-        if (call.requiresUserConfirm) return;
+
+        // Sensitive calls are surfaced as HITL approval cards instead of being
+        // executed. The native layer hard-refuses unapproved calls, so dropping
+        // them silently (the old behaviour) made these tools unusable.
+        if (call.requiresUserConfirm) {
+          await requestDeviceToolApproval(call);
+          return;
+        }
+
         await dispatchDeviceTool(call);
       } catch {
         // Ignore malformed downlink frames.

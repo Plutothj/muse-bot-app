@@ -13,7 +13,8 @@ export type MessageKind =
   | 'browser_live'
   | 'approval_request'
   | 'artifact_card'
-  | 'proactive_notice';
+  | 'proactive_notice'
+  | 'a2ui_surface';
 
 export interface ApprovalPayload {
   approvalId: string;
@@ -62,6 +63,8 @@ export interface ChatMessage {
   approval?: ApprovalPayload;
   browserLive?: BrowserLivePayload;
   artifact?: ArtifactRef;
+  /** Surface id for `kind: 'a2ui_surface'`; the payload lives in useA2UIStore. */
+  a2uiSurfaceId?: string;
 }
 
 export interface IdeaCard {

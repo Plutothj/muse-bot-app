@@ -1,10 +1,15 @@
 import { useChat } from '@ai-sdk/react';
 import { useMemo } from 'react';
 
-import { museChatTransport } from '@/src/api/chatTransport';
+import { createMuseChatTransport } from '@/src/api/chatTransport';
 
-export function useMuseChat() {
-  const chat = useChat({ transport: museChatTransport });
+/**
+ * Chat hook bound to a single thread. The AI SDK keeps a chat instance per
+ * `id`, so switching threads never leaks one conversation into another.
+ */
+export function useMuseChat(threadId: string = 'main') {
+  const transport = useMemo(() => createMuseChatTransport(threadId), [threadId]);
+  const chat = useChat({ id: threadId, transport });
 
   const isStreaming = chat.status === 'streaming' || chat.status === 'submitted';
 

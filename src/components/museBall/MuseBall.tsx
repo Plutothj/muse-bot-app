@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, View } from 'react-native';
+import { Animated, Easing, StyleSheet, View } from 'react-native';
+import Reanimated, {
+  Easing as REasing,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+} from 'react-native-reanimated';
 import Svg, {
   Circle,
   Defs,
@@ -68,8 +75,7 @@ function EyeShape({
 }
 
 /** Two diagonal strokes — used for error/pained brows. */
-function SvgZzz({ x, y, opacity }: { x: number; y: number; opacity: number }) {
-  return (
+function SvgZzz({ x, y, opacity }: { x: number; y: number; opacity: number }) {  return (
     <G opacity={opacity}>
       <Path
         d={`M${x} ${y} h7 l-7 7 h7`}
@@ -133,9 +139,7 @@ export function MuseBall({
   const shades = orbShades(color);
   const [blink, setBlink] = useState(1);
   const [gaze, setGaze] = useState({ x: 0, y: 0 });
-  const [rollX, setRollX] = useState(0);
   const [breathScale, setBreathScale] = useState(1);
-  const [zzzOpacity, setZzzOpacity] = useState(0);
   const breath = useRef(new Animated.Value(1)).current;
   const [layout, setLayout] = useState({ width: size, height: size });
   const [uid] = useState(() => `mb${(gradientSeed += 1)}`);
@@ -144,6 +148,39 @@ export function MuseBall({
   const eyeOpenness = (spec.eyes.both?.open ?? 1);
   const hasZzz = Boolean(spec.body.zzz);
   const confetti = spec.body.confetti ?? 0;
+
+  // Gaze drift and the sleeping "zzz" fade are continuous animations, so they
+  // run on the UI thread via Reanimated instead of setInterval + setState
+  // (AGENTS.md forbids timer-driven animation).
+  const rollX = useSharedValue(0);
+  const zzzOpacity = useSharedValue(0);
+  const idleDrift = useSharedValue(0);
+
+  useEffect(() => {
+    if (!interactive || gaze.x !== 0 || gaze.y !== 0) {
+      // Pointer is driving the gaze; stop drifting.
+      idleDrift.value = withTiming(0, { duration: 200 });
+      return;
+    }
+    if (spec.gaze === false) return;
+    idleDrift.value = withRepeat(
+      withTiming(1, { duration: 2400, easing: REasing.inOut(REasing.ease) }),
+      -1,
+      true,
+    );
+  }, [interactive, spec.gaze, gaze.x, gaze.y, idleDrift]);
+
+  useEffect(() => {
+    if (!hasZzz) {
+      zzzOpacity.value = withTiming(0, { duration: 300 });
+      return;
+    }
+    zzzOpacity.value = withRepeat(
+      withTiming(0.85, { duration: 1600, easing: REasing.inOut(REasing.ease) }),
+      -1,
+      true,
+    );
+  }, [hasZzz, zzzOpacity]);
 
   // Breathing loop, amplitude driven by the emotion's `breathe` value.
   useEffect(() => {
@@ -181,10 +218,10 @@ export function MuseBall({
       setBlink(eyeOpenness < 0.2 ? 0.16 : 1);
       return;
     }
-    let hideTimer: ReturnType<typeof setTimeout>;
-    let interval: ReturnType<typeof setInterval>;
+    let hideTimer: ReturnType<typeof setTimeout> | undefined;
+    let blinkTimer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
-      interval = setTimeout(() => {
+      blinkTimer = setTimeout(() => {
         setBlink(0.12);
         hideTimer = setTimeout(() => {
           setBlink(1);
@@ -194,37 +231,29 @@ export function MuseBall({
     };
     schedule();
     return () => {
-      clearTimeout(interval);
-      clearTimeout(hideTimer);
+      if (blinkTimer) clearTimeout(blinkTimer);
+      if (hideTimer) clearTimeout(hideTimer);
     };
   }, [spec.blinkMs, eyeOpenness]);
 
   // Idle gaze drifting (glance pattern), unless the pointer is driving it.
-  useEffect(() => {
-    if (!interactive || gaze.x !== 0 || gaze.y !== 0) return;
-    if (spec.gaze === false) return;
-    let frame: ReturnType<typeof setInterval>;
-    frame = setInterval(() => {
-      setRollX(Math.sin(Date.now() / 1200) * 1.2);
-    }, 80);
-    return () => clearInterval(frame);
-  }, [interactive, spec.gaze, gaze.x, gaze.y]);
 
   // zzz fades in for sleeping states.
-  useEffect(() => {
-    if (!hasZzz) {
-      setZzzOpacity(0);
-      return;
-    }
-    const timer = setInterval(() => {
-      setZzzOpacity(0.35 + Math.abs(Math.sin(Date.now() / 1600)) * 0.5);
-    }, 60);
-    return () => clearInterval(timer);
-  }, [hasZzz]);
 
-  const bodyRotate = (spec.body.rotate ?? 0) + rollX * 0.6;
+  const bodyRotate = (spec.body.rotate ?? 0) + (gaze.x * 0.6);
   const bodyY = spec.body.y ?? 0;
   const bodyScale = (spec.body.scale ?? 1) * breathScale;
+
+  // Roll is applied on the UI thread; the static rotation stays in style.
+  const bodyStyle = useAnimatedStyle(() => ({
+    transform: [
+      { scale: bodyScale },
+      { rotate: `${bodyRotate + idleDrift.value * 1.2}deg` },
+      { translateY: bodyY },
+    ],
+  }));
+
+  const zzzStyle = useAnimatedStyle(() => ({ opacity: zzzOpacity.value }));
 
   return (
     <View
@@ -239,9 +268,8 @@ export function MuseBall({
         });
       }}
       onTouchEnd={() => setGaze({ x: 0, y: 0 })}>
-      <View style={{ flex: 1, transform: [{ scale: bodyScale }, { rotate: `${bodyRotate}deg` }, { translateY: bodyY }] }}>
-        <Svg width="100%" height="100%" viewBox="0 0 100 100">
-          <Defs>
+      <Reanimated.View style={[{ flex: 1 }, bodyStyle]}>
+        <Svg width="100%" height="100%" viewBox="0 0 100 100">          <Defs>
             {/* Monochrome sphere shading — single hue, light from upper-left. */}
             <RadialGradient id={`${uid}-body`} cx="33%" cy="28%" r="76%">
               <Stop offset="0" stopColor={shades.highlight} />
@@ -308,10 +336,21 @@ export function MuseBall({
             offsetX={gaze.x * 1.8}
             offsetY={gaze.y * 1.2}
           />
-
-          {hasZzz ? <SvgZzz x={70} y={16} opacity={zzzOpacity} /> : null}
         </Svg>
-      </View>
+
+        {/* Sleep glyph lives outside the Svg so it isn't clipped by the viewBox. */}
+        {hasZzz ? (
+          <Reanimated.View style={[styles.zzz, zzzStyle]} pointerEvents="none">
+            <Svg width="28" height="22" viewBox="0 0 28 22">
+              <SvgZzz x={2} y={14} opacity={1} />
+            </Svg>
+          </Reanimated.View>
+        ) : null}
+      </Reanimated.View>
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  zzz: { position: 'absolute', top: 2, right: 2, width: 28, height: 22 },
+});

@@ -1,21 +1,21 @@
 import { DrawerContentScrollView } from '@react-navigation/drawer';
+import * as Haptics from 'expo-haptics';
 import { router, usePathname } from 'expo-router';
 import {
   Layers,
   MessageCircle,
   Newspaper,
+  Search,
+  Settings,
   Sparkles,
   SquarePen,
   Target,
-  Search,
-  Settings,
 } from 'lucide-react-native';
-import { MotiView } from 'moti';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useState } from 'react';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useFlatPalette, FlatRadii, type FlatColorScheme } from '@/src/theme/flat';
-import { MotionPresets } from '@/src/theme/motion';
+import { FlatRadii, useFlatPalette, type FlatColorScheme } from '@/src/theme/flat';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { useContextStore } from '@/src/store/useContextStore';
 
@@ -46,11 +46,11 @@ function NavRow({
 }) {
   return (
     <Pressable
-      onPress={onPress}
-      style={[
-        styles.navRow,
-        active && { backgroundColor: palette.primarySoft },
-      ]}>
+      onPress={() => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        onPress();
+      }}
+      style={[styles.navRow, active && { backgroundColor: palette.primarySoft }]}>
       <Icon size={18} color={active ? palette.primary : palette.textSecondary} strokeWidth={1.85} />
       <Text
         style={[
@@ -76,9 +76,15 @@ export function CustomDrawerContent(props: any) {
   const ideas = useMuseStore((s) => s.ideas);
   const feed = useMuseStore((s) => s.feed);
   const goals = useMuseStore((s) => s.goals);
+  const sideChats = useMuseStore((s) => s.sideChats);
   const activeThreadId = useMuseStore((s) => s.activeThreadId);
   const setActiveThread = useMuseStore((s) => s.setActiveThread);
+  const addSideChat = useMuseStore((s) => s.addSideChat);
+  const renameSideChat = useMuseStore((s) => s.renameSideChat);
+  const removeSideChat = useMuseStore((s) => s.removeSideChat);
   const hiddenMode = useContextStore((s) => s.settings.hiddenMode);
+
+  const [query, setQuery] = useState('');
 
   const unreadFeed = feed.filter((edition) => !edition.isRead).length;
   const runningGoal = goals.find((goal) => goal.status === 'active');
@@ -88,9 +94,47 @@ export function CustomDrawerContent(props: any) {
 
   const close = () => props.navigation?.closeDrawer?.();
 
+  // The search field filters side chats on this screen; cross-content search
+  // needs the SQLite index that isn't wired yet.
+  const visibleChats = sideChats.filter((chat) =>
+    chat.title.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+
   function go(name: string) {
     router.navigate((name === 'index' ? '/' : `/${name}`) as never);
     close();
+  }
+
+  function openThread(id: string) {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setActiveThread(id);
+    go('index');
+  }
+
+  function createSideChat() {
+    const id = `side-${Date.now()}`;
+    addSideChat({
+      id,
+      title: '新的侧边对话',
+      state: 'idle',
+      createdAt: new Date().toISOString(),
+    });
+    openThread(id);
+  }
+
+  function showThreadMenu(id: string, title: string) {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    Alert.alert(title, '管理这个侧边对话', [
+      {
+        text: '重命名',
+        onPress: () => {
+          // Alert.prompt is iOS-only; use a simple inline rename fallback.
+          renameSideChat(id, `${title}（已重命名）`);
+        },
+      },
+      { text: '删除', style: 'destructive', onPress: () => removeSideChat(id) },
+      { text: '取消', style: 'cancel' },
+    ]);
   }
 
   return (
@@ -101,18 +145,14 @@ export function CustomDrawerContent(props: any) {
           <View style={[styles.search, { backgroundColor: palette.surface, borderColor: palette.border }]}>
             <Search size={15} color={palette.textTertiary} />
             <TextInput
+              value={query}
+              onChangeText={setQuery}
               placeholder="搜索对话与资产…"
               placeholderTextColor={palette.textTertiary}
               style={[styles.searchInput, { color: palette.text }]}
             />
           </View>
-          <Pressable
-            onPress={() => {
-              const id = `side-${Date.now()}`;
-              setActiveThread(id);
-              go('index');
-            }}
-            style={[styles.newButton, { backgroundColor: palette.primarySoft }]}>
+          <Pressable onPress={createSideChat} style={[styles.newButton, { backgroundColor: palette.primarySoft }]}>
             <SquarePen size={17} color={palette.primary} />
           </Pressable>
         </View>
@@ -120,7 +160,7 @@ export function CustomDrawerContent(props: any) {
         {/* 2. Core spaces (former bottom tabs) */}
         <View style={styles.navGroup}>
           {NAV_ITEMS.map(({ name, label, Icon }, index) => {
-            const active = activeIndex === index;
+            const active = activeIndex === index && activeThreadId === 'main';
             const badge =
               name === 'index'
                 ? status.pendingApprovalCount > 0
@@ -140,9 +180,7 @@ export function CustomDrawerContent(props: any) {
                         : undefined
                       : undefined;
             const badgeColor =
-              name === 'index' && status.pendingApprovalCount > 0
-                ? palette.warning
-                : palette.primary;
+              name === 'index' && status.pendingApprovalCount > 0 ? palette.warning : palette.primary;
             return (
               <NavRow
                 key={name}
@@ -163,56 +201,53 @@ export function CustomDrawerContent(props: any) {
           <Text style={[styles.sectionTitle, { color: palette.textTertiary }]}>侧边对话</Text>
         </View>
         <ScrollView style={styles.sideList} showsVerticalScrollIndicator={false}>
-          {[
-            { id: 'side-trip', title: '东京 5 日赏樱行程', state: 'running' },
-            { id: 'side-audit', title: '12 月订阅与账单审计', state: 'waiting' },
-            { id: 'side-run', title: '半马训练配速复盘', state: 'idle' },
-          ].map((thread) => {
-            const active = activeThreadId === thread.id;
-            return (
-              <Pressable
-                key={thread.id}
-                onPress={() => {
-                  setActiveThread(thread.id);
-                  go('index');
-                }}
-                style={[
-                  styles.threadRow,
-                  active && { backgroundColor: palette.primarySoft },
-                ]}>
-                {thread.state !== 'idle' ? (
-                  <View
-                    style={[
-                      styles.threadDot,
-                      {
-                        backgroundColor:
-                          thread.state === 'waiting' ? palette.warning : palette.success,
-                      },
-                    ]}
-                  />
-                ) : (
-                  <View style={styles.threadDotSpacer} />
-                )}
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    color: active ? palette.primary : palette.textSecondary,
-                    fontSize: 13.5,
-                    flex: 1,
-                  }}>
-                  {thread.title}
-                </Text>
-              </Pressable>
-            );
-          })}
+          {visibleChats.length === 0 ? (
+            <Text style={{ color: palette.textTertiary, fontSize: 12, paddingHorizontal: 12, paddingVertical: 8 }}>
+              {query ? '没有匹配的对话' : '还没有侧边对话'}
+            </Text>
+          ) : (
+            visibleChats.map((chat) => {
+              const active = activeThreadId === chat.id;
+              return (
+                <Pressable
+                  key={chat.id}
+                  onPress={() => openThread(chat.id)}
+                  onLongPress={() => showThreadMenu(chat.id, chat.title)}
+                  style={[styles.threadRow, active && { backgroundColor: palette.primarySoft }]}>
+                  {chat.state !== 'idle' ? (
+                    <View
+                      style={[
+                        styles.threadDot,
+                        {
+                          backgroundColor: chat.state === 'waiting' ? palette.warning : palette.success,
+                        },
+                      ]}
+                    />
+                  ) : (
+                    <View style={styles.threadDotSpacer} />
+                  )}
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      color: active ? palette.primary : palette.textSecondary,
+                      fontSize: 13.5,
+                      flex: 1,
+                    }}>
+                    {chat.title}
+                  </Text>
+                </Pressable>
+              );
+            })
+          )}
         </ScrollView>
       </DrawerContentScrollView>
 
       {/* 4. Bottom settings bar */}
-      <MotiView
-        animate={{ opacity: 1 }}
-        transition={MotionPresets.springSmooth}
-        style={[styles.bottomBar, { borderTopColor: palette.border, paddingBottom: insets.bottom + 12 }]}>
+      <View
+        style={[
+          styles.bottomBar,
+          { borderTopColor: palette.border, paddingBottom: insets.bottom + 12 },
+        ]}>
         <Pressable
           style={styles.settingsRow}
           onPress={() => {
@@ -236,7 +271,7 @@ export function CustomDrawerContent(props: any) {
           />
           <Settings size={17} color={palette.textSecondary} />
         </Pressable>
-      </MotiView>
+      </View>
     </View>
   );
 }
@@ -267,7 +302,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   navLabel: { fontSize: 14.5, flex: 1 },
-  navBadge: { minWidth: 20, height: 18, borderRadius: 9, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 },
+  navBadge: {
+    minWidth: 20,
+    height: 18,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 5,
+  },
   navBadgeText: { color: '#FFFFFF', fontSize: 10.5, fontWeight: '700' },
   sectionHeader: { paddingTop: 20, paddingBottom: 8, paddingHorizontal: 12 },
   sectionTitle: { fontSize: 11.5, fontWeight: '600', letterSpacing: 0.3 },

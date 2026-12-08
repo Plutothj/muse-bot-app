@@ -41,5 +41,9 @@ yarn-error.*
 /ios
 /android
 
+# gradle output from local Expo modules
+modules/**/android/build/
+modules/**/android/.gradle/
+
 # expo debug logs
 expo-debug.log

@@ -1,38 +1,103 @@
 import type { UIMessage } from 'ai';
-import { Check, ChevronDown, ExternalLink, Globe, LayoutDashboard, X } from 'lucide-react-native';
+import * as Haptics from 'expo-haptics';
+import { router } from 'expo-router';
+import {
+  Check,
+  ChevronDown,
+  ExternalLink,
+  Globe,
+  LayoutDashboard,
+  ShieldAlert,
+  X,
+} from 'lucide-react-native';
 import { AnimatePresence, MotiView } from 'moti';
 import { memo, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { A2UISurfaceRenderer } from '@/src/components/a2ui/A2UISurfaceRenderer';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { FlatRadii, useFlatPalette, type FlatColorScheme } from '@/src/theme/flat';
 import { MotionPresets } from '@/src/theme/motion';
 import type { ApprovalPayload, ArtifactRef, BrowserLivePayload, ChatMessage } from '@/src/types/muse';
 import { repairIncompleteSyntax } from '@/src/services/streamBlocks';
 
-
-
 const RAIL_WIDTH = '86%' as const;
 const USER_WIDTH = '74%' as const;
-const GROUP_GAP_MS = 5 * 60 * 1000;
+/** Time dividers appear between messages separated by more than 5 minutes. */
+const DIVIDER_GAP_MS = 5 * 60 * 1000;
+/** Consecutive bubbles from the same side within 2 minutes merge into one group. */
+const BUBBLE_GROUP_GAP_MS = 2 * 60 * 1000;
 
 export type TranscriptItem =
   | { kind: 'divider'; id: string; time: Date }
-  | { kind: 'user'; id: string; text: string; createdAt: Date }
-  | { kind: 'agent-text'; id: string; text: string; createdAt: Date; streaming?: boolean }
-  | { kind: 'tool'; id: string; message: ChatMessage; createdAt: Date }
-  | { kind: 'approval'; id: string; approval: ApprovalPayload; createdAt: Date }
-  | { kind: 'browser'; id: string; live: BrowserLivePayload; createdAt: Date }
-  | { kind: 'artifact'; id: string; artifact: ArtifactRef; createdAt: Date }
-  | { kind: 'proactive'; id: string; text: string; source?: string; createdAt: Date };
+  | {
+      kind: 'user';
+      id: string;
+      text: string;
+      createdAt: Date;
+      isFirstInGroup?: boolean;
+      isLastInGroup?: boolean;
+      deliveryState?: ChatMessage['deliveryState'];
+    }
+  | {
+      kind: 'agent-text';
+      id: string;
+      text: string;
+      createdAt: Date;
+      streaming?: boolean;
+      isFirstInGroup?: boolean;
+      isLastInGroup?: boolean;
+    }
+  | { kind: 'tool'; id: string; message: ChatMessage; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
+  | { kind: 'approval'; id: string; approval: ApprovalPayload; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
+  | { kind: 'browser'; id: string; live: BrowserLivePayload; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
+  | { kind: 'artifact'; id: string; artifact: ArtifactRef; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
+  | { kind: 'a2ui'; id: string; surfaceId: string; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
+  | {
+      kind: 'proactive';
+      id: string;
+      text: string;
+      source?: string;
+      createdAt: Date;
+      isFirstInGroup?: boolean;
+      isLastInGroup?: boolean;
+    };
 
 function timeLabel(date: Date): string {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
-/** Builds the flat transcript: mock history + live AI SDK messages + time dividers. */
+/** Agent-side items share the left rail; user items share the right rail. */
+function sideOf(item: TranscriptItem): 'user' | 'agent' | null {
+  if (item.kind === 'divider') return null;
+  return item.kind === 'user' ? 'user' : 'agent';
+}
+
+/** Every item before dividers/grouping has a timestamp. */
+type PreDividerItem = Exclude<TranscriptItem, { kind: 'divider' }>;
+
+/**
+ * Builds the flat transcript: mock history + live AI SDK messages + time dividers.
+ *
+ * The chat screen persists the user's line the moment it is sent (so it
+ * survives a failed request), which means the same text also appears in the
+ * AI SDK's live message list. Live user messages are therefore matched against
+ * the persisted ones by content and skipped once their quota is used up — the
+ * message renders once, in its persisted position.
+ */
 export function buildTranscript(history: ChatMessage[], live: UIMessage[]): TranscriptItem[] {
-  const items: TranscriptItem[] = [];
+  const items: PreDividerItem[] = [];
+
+  const persistedUserTexts = new Map<string, number>();
+  for (const message of history) {
+    if (message.role === 'user' && message.kind === 'text') {
+      const text = message.content ?? '';
+      persistedUserTexts.set(text, (persistedUserTexts.get(text) ?? 0) + 1);
+    }
+  }
+
+  // Agent replies are persisted with the same id as their live counterpart.
+  const persistedIds = new Set(history.map((message) => message.id));
 
   for (const message of history) {
     const createdAt = new Date(message.createdAt);
@@ -40,7 +105,13 @@ export function buildTranscript(history: ChatMessage[], live: UIMessage[]): Tran
       case 'text':
         items.push(
           message.role === 'user'
-            ? { kind: 'user', id: message.id, text: message.content ?? '', createdAt }
+            ? {
+                kind: 'user',
+                id: message.id,
+                text: message.content ?? '',
+                createdAt,
+                deliveryState: message.deliveryState,
+              }
             : { kind: 'agent-text', id: message.id, text: message.content ?? '', createdAt },
         );
         break;
@@ -55,6 +126,11 @@ export function buildTranscript(history: ChatMessage[], live: UIMessage[]): Tran
         break;
       case 'artifact_card':
         if (message.artifact) items.push({ kind: 'artifact', id: message.id, artifact: message.artifact, createdAt });
+        break;
+      case 'a2ui_surface':
+        if (message.a2uiSurfaceId) {
+          items.push({ kind: 'a2ui', id: message.id, surfaceId: message.a2uiSurfaceId, createdAt });
+        }
         break;
       case 'proactive_notice':
         items.push({
@@ -75,28 +151,65 @@ export function buildTranscript(history: ChatMessage[], live: UIMessage[]): Tran
       .map((part) => (part as { text: string }).text)
       .join('');
     if (!text) continue;
-    items.push(
-      message.role === 'user'
-        ? { kind: 'user', id: message.id, text, createdAt }
-        : { kind: 'agent-text', id: message.id, text, createdAt, streaming: true },
-    );
+
+    if (message.role === 'user') {
+      // Skip if this line is already rendered from persisted history.
+      const remaining = persistedUserTexts.get(text) ?? 0;
+      if (remaining > 0) {
+        persistedUserTexts.set(text, remaining - 1);
+        continue;
+      }
+      items.push({ kind: 'user', id: message.id, text, createdAt });
+      continue;
+    }
+
+    // Already persisted once the stream finished.
+    if (persistedIds.has(message.id)) continue;
+
+    items.push({ kind: 'agent-text', id: message.id, text, createdAt, streaming: true });
   }
 
   const withDividers: TranscriptItem[] = [];
   let lastTime = 0;
   for (const item of items) {
-    if (item.kind === 'divider') {
-      withDividers.push(item);
-      continue;
-    }
-    if (lastTime && item.createdAt.getTime() - lastTime > GROUP_GAP_MS) {
+    if (lastTime && item.createdAt.getTime() - lastTime > DIVIDER_GAP_MS) {
       withDividers.push({ kind: 'divider', id: `d-${item.id}`, time: item.createdAt });
     }
     lastTime = item.createdAt.getTime();
     withDividers.push(item);
   }
 
-  return withDividers;
+  return withGrouping(withDividers);
+}
+
+/**
+ * Marks each bubble with whether it starts/ends a run of same-side bubbles
+ * closer than 2 minutes, so corners can collapse inward.
+ */
+function withGrouping(items: TranscriptItem[]): TranscriptItem[] {
+  return items.map((item, index) => {
+    if (item.kind === 'divider') return item;
+
+    const side = sideOf(item);
+    if (!side) return item;
+
+    const previous = items[index - 1];
+    const next = items[index + 1];
+
+    const previousSameSide =
+      previous !== undefined &&
+      previous.kind !== 'divider' &&
+      sideOf(previous) === side &&
+      item.createdAt.getTime() - previous.createdAt.getTime() <= BUBBLE_GROUP_GAP_MS;
+
+    const nextSameSide =
+      next !== undefined &&
+      next.kind !== 'divider' &&
+      sideOf(next) === side &&
+      next.createdAt.getTime() - item.createdAt.getTime() <= BUBBLE_GROUP_GAP_MS;
+
+    return { ...item, isFirstInGroup: !previousSameSide, isLastInGroup: !nextSameSide };
+  });
 }
 
 /**
@@ -111,7 +224,15 @@ function AgentRow({ children }: { children: React.ReactNode }) {
   );
 }
 
-const StreamingText = memo(function StreamingText({ text, palette }: { text: string; palette: FlatColorScheme }) {
+const StreamingText = memo(function StreamingText({
+  text,
+  palette,
+  isFirstInGroup,
+}: {
+  text: string;
+  palette: FlatColorScheme;
+  isFirstInGroup?: boolean;
+}) {
   const blocks = useMemo(() => {
     const parts = text.split('\n\n');
     const active = parts.pop() ?? '';
@@ -119,7 +240,12 @@ const StreamingText = memo(function StreamingText({ text, palette }: { text: str
   }, [text]);
 
   return (
-    <View style={[styles.bubble, { backgroundColor: palette.bubbleAgent }]}>
+    <View
+      style={[
+        styles.bubble,
+        { backgroundColor: palette.bubbleAgent },
+        !isFirstInGroup && { borderTopLeftRadius: 6 },
+      ]}>
       {blocks.stable.map((block, index) => (
         <Text key={index} style={[styles.bodyText, { color: palette.bubbleAgentText }]}>
           {block}
@@ -140,9 +266,22 @@ const StreamingText = memo(function StreamingText({ text, palette }: { text: str
   );
 });
 
-const PlainText = memo(function PlainText({ text, palette }: { text: string; palette: FlatColorScheme }) {
+const PlainText = memo(function PlainText({
+  text,
+  palette,
+  isFirstInGroup,
+}: {
+  text: string;
+  palette: FlatColorScheme;
+  isFirstInGroup?: boolean;
+}) {
   return (
-    <View style={[styles.bubble, { backgroundColor: palette.bubbleAgent }]}>
+    <View
+      style={[
+        styles.bubble,
+        { backgroundColor: palette.bubbleAgent },
+        !isFirstInGroup && { borderTopLeftRadius: 6 },
+      ]}>
       <Text style={[styles.bodyText, { color: palette.bubbleAgentText }]}>{text}</Text>
     </View>
   );
@@ -155,7 +294,10 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
 
   return (
     <Pressable
-      onPress={() => setExpanded((value) => !value)}
+      onPress={() => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        setExpanded((value) => !value);
+      }}
       style={[styles.pill, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
       <View style={styles.pillRow}>
         <View style={[styles.statusDot, { backgroundColor: running ? palette.warning : palette.success }]} />
@@ -178,16 +320,38 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
   );
 }
 
+const APPROVAL_SCOPE_LABELS: Record<'once' | 'task' | 'always', string> = {
+  once: '仅此一次',
+  task: '本次任务',
+  always: '同类自动允许',
+};
+
 function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palette: FlatColorScheme }) {
   const setApprovalStatus = useMuseStore((s) => s.setApprovalStatus);
+  const setApprovalScope = useMuseStore((s) => s.setApprovalScope);
+  const [submitting, setSubmitting] = useState<'approve' | 'reject' | null>(null);
   const resolved = approval.status !== 'pending';
+
+  function resolve(next: 'approved' | 'rejected') {
+    // Optimistic lock: the first tap wins, so a double tap can never fire twice.
+    if (submitting || resolved) return;
+
+    setSubmitting(next === 'approved' ? 'approve' : 'reject');
+    if (next === 'approved') {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } else {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    }
+    setApprovalStatus(approval.approvalId, next);
+  }
 
   return (
     <View style={[styles.railCard, { backgroundColor: palette.surface, borderColor: palette.warning }]}>
       <View style={styles.cardHeaderRow}>
+        <ShieldAlert size={16} color={palette.warning} />
         <Text style={{ color: palette.text, fontSize: 15, fontWeight: '700', flex: 1 }}>{approval.title}</Text>
         <View style={[styles.tinyTag, { backgroundColor: palette.warningSoft }]}>
-          <Text style={{ color: '#B26B00', fontSize: 10.5, fontWeight: '600' }}>需审批</Text>
+          <Text style={{ color: palette.warning, fontSize: 10.5, fontWeight: '600' }}>需审批</Text>
         </View>
       </View>
       <Text style={{ color: palette.textSecondary, fontSize: 12, marginTop: 2 }}>{approval.serviceName}</Text>
@@ -207,8 +371,13 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
             {approval.allowedScopes.map((scope) => {
               const active = scope === approval.selectedScope;
               return (
-                <View
+                <Pressable
                   key={scope}
+                  onPress={() => {
+                    if (scope === approval.selectedScope) return;
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    setApprovalScope(approval.approvalId, scope);
+                  }}
                   style={[
                     styles.scopePill,
                     {
@@ -217,24 +386,45 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
                     },
                   ]}>
                   <Text style={{ color: active ? palette.primary : palette.textSecondary, fontSize: 11.5 }}>
-                    {scope === 'once' ? '仅此一次' : scope === 'task' ? '本次任务' : '同类自动允许'}
+                    {APPROVAL_SCOPE_LABELS[scope]}
                   </Text>
-                </View>
+                </Pressable>
               );
             })}
           </View>
           <View style={styles.actionRow}>
             <Pressable
-              onPress={() => setApprovalStatus(approval.approvalId, 'rejected')}
-              style={[styles.rejectButton, { backgroundColor: palette.surfaceAlt }]}>
+              disabled={submitting !== null}
+              onPress={() => resolve('rejected')}
+              style={[
+                styles.rejectButton,
+                { backgroundColor: palette.surfaceAlt, opacity: submitting ? 0.6 : 1 },
+              ]}>
               <X size={14} color={palette.textSecondary} />
-              <Text style={{ color: palette.textSecondary, fontSize: 13, fontWeight: '600' }}>拒绝</Text>
+              <Text style={{ color: palette.textSecondary, fontSize: 13, fontWeight: '600' }}>
+                {submitting === 'reject' ? '处理中…' : '拒绝'}
+              </Text>
             </Pressable>
             <Pressable
-              onPress={() => setApprovalStatus(approval.approvalId, 'approved')}
-              style={[styles.approveButton, { backgroundColor: palette.primary }]}>
-              <Check size={14} color="#FFFFFF" />
-              <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>批准执行</Text>
+              disabled={submitting !== null}
+              onPress={() => resolve('approved')}
+              style={[
+                styles.approveButton,
+                { backgroundColor: palette.primary, opacity: submitting ? 0.7 : 1 },
+              ]}>
+              {submitting === 'approve' ? (
+                <MotiView
+                  from={{ rotate: '0deg' }}
+                  animate={{ rotate: '360deg' }}
+                  transition={{ loop: true, type: 'timing', duration: 700 } as never}
+                  style={[styles.spinner, { borderColor: '#FFFFFF' }]}
+                />
+              ) : (
+                <Check size={14} color="#FFFFFF" />
+              )}
+              <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
+                {submitting === 'approve' ? '执行中…' : '批准执行'}
+              </Text>
             </Pressable>
           </View>
         </>
@@ -268,6 +458,10 @@ function BrowserCard({ live, palette }: { live: BrowserLivePayload; palette: Fla
       </View>
       <Text style={{ color: palette.textSecondary, fontSize: 12.5, marginTop: 8 }}>{live.stepCaption}</Text>
       <Pressable
+        onPress={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          router.push({ pathname: '/browser-takeover', params: { url: live.url } } as never);
+        }}
         style={[styles.takeover, { backgroundColor: palette.primarySoft, borderColor: palette.primary }]}>
         <Text style={{ color: palette.primary, fontSize: 12, fontWeight: '600' }}>接管操作</Text>
         <ExternalLink size={12} color={palette.primary} />
@@ -278,7 +472,12 @@ function BrowserCard({ live, palette }: { live: BrowserLivePayload; palette: Fla
 
 function ArtifactCard({ artifact, palette }: { artifact: ArtifactRef; palette: FlatColorScheme }) {
   return (
-    <View style={[styles.railCard, styles.artifactRow, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+    <Pressable
+      onPress={() => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        router.push({ pathname: '/artifact/[id]', params: { id: artifact.id } } as never);
+      }}
+      style={[styles.railCard, styles.artifactRow, { backgroundColor: palette.surface, borderColor: palette.border }]}>
       <View style={[styles.artifactIcon, { backgroundColor: palette.primarySoft }]}>
         <LayoutDashboard size={17} color={palette.primary} />
       </View>
@@ -291,7 +490,7 @@ function ArtifactCard({ artifact, palette }: { artifact: ArtifactRef; palette: F
       <View style={[styles.openTag, { backgroundColor: palette.primarySoft }]}>
         <Text style={{ color: palette.primary, fontSize: 11.5, fontWeight: '600' }}>打开</Text>
       </View>
-    </View>
+    </Pressable>
   );
 }
 
@@ -308,10 +507,18 @@ export function TranscriptRow({ item, palette }: { item: TranscriptItem; palette
 
   if (item.kind === 'user') {
     return (
-      <View style={styles.userRow}>
-        <View style={[styles.userBubble, { backgroundColor: palette.bubbleUser }]}>
+      <View style={[styles.userRow, item.isFirstInGroup && styles.userRowFirst]}>
+        <View
+          style={[
+            styles.userBubble,
+            { backgroundColor: palette.bubbleUser },
+            item.isFirstInGroup === false && { borderTopRightRadius: 6 },
+          ]}>
           <Text style={{ color: palette.bubbleUserText, fontSize: 15, lineHeight: 21 }}>{item.text}</Text>
         </View>
+        {item.deliveryState === 'queued' ? (
+          <Text style={{ color: palette.textTertiary, fontSize: 10.5, marginTop: 3 }}>已排队</Text>
+        ) : null}
       </View>
     );
   }
@@ -320,7 +527,7 @@ export function TranscriptRow({ item, palette }: { item: TranscriptItem; palette
     return (
       <AgentRow>
         <Text style={{ color: palette.primary, fontSize: 10.5, fontWeight: '700', marginBottom: 4 }}>
-          ✨ 主动提醒
+          ✨ 主动提醒{item.source ? ` · ${item.source}` : ''}
         </Text>
         <View style={[styles.bubble, { backgroundColor: palette.bubbleAgent }]}>
           <Text style={{ color: palette.bubbleAgentText, fontSize: 15, lineHeight: 21 }}>{item.text}</Text>
@@ -333,9 +540,13 @@ export function TranscriptRow({ item, palette }: { item: TranscriptItem; palette
     <AgentRow>
       {item.kind === 'agent-text' ? (
         item.streaming ? (
-          <StreamingText text={item.text} palette={palette} />
+          <StreamingText
+            text={item.text}
+            palette={palette}
+            isFirstInGroup={item.isFirstInGroup}
+          />
         ) : (
-          <PlainText text={item.text} palette={palette} />
+          <PlainText text={item.text} palette={palette} isFirstInGroup={item.isFirstInGroup} />
         )
       ) : item.kind === 'tool' ? (
         <ToolPill message={item.message} palette={palette} />
@@ -343,6 +554,8 @@ export function TranscriptRow({ item, palette }: { item: TranscriptItem; palette
         <ApprovalCard approval={item.approval} palette={palette} />
       ) : item.kind === 'browser' ? (
         <BrowserCard live={item.live} palette={palette} />
+      ) : item.kind === 'a2ui' ? (
+        <A2UISurfaceRenderer surfaceId={item.surfaceId} />
       ) : (
         <ArtifactCard artifact={item.artifact} palette={palette} />
       )}
@@ -353,8 +566,15 @@ export function TranscriptRow({ item, palette }: { item: TranscriptItem; palette
 const styles = StyleSheet.create({
   agentRow: { marginBottom: 6, paddingHorizontal: 20, alignItems: 'flex-start' },
   agentBody: { width: RAIL_WIDTH, gap: 6 },
-  userRow: { alignItems: 'flex-end', marginBottom: 10, paddingLeft: 20, paddingRight: 20 },
-  userBubble: { maxWidth: USER_WIDTH, borderRadius: FlatRadii.bubble, borderBottomRightRadius: 6, paddingHorizontal: 14, paddingVertical: 10 },
+  userRow: { alignItems: 'flex-end', marginBottom: 4, paddingLeft: 20, paddingRight: 20 },
+  userRowFirst: { marginTop: 10 },
+  userBubble: {
+    maxWidth: USER_WIDTH,
+    borderRadius: FlatRadii.bubble,
+    borderBottomRightRadius: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
   bubble: { borderRadius: FlatRadii.bubble, borderTopLeftRadius: 6, paddingHorizontal: 14, paddingVertical: 10 },
   bodyText: { fontSize: 15, lineHeight: 21, marginBottom: 2 },
   cursor: { width: 7, height: 14, borderRadius: 2, marginTop: 2 },
@@ -363,16 +583,17 @@ const styles = StyleSheet.create({
   statusDot: { width: 7, height: 7, borderRadius: 4 },
   stepRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
   railCard: { borderWidth: 1, borderRadius: 16, padding: 13 },
-  cardHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  cardHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   tinyTag: { borderRadius: FlatRadii.pill, paddingHorizontal: 7, paddingVertical: 2 },
   insetBlock: { borderRadius: 11, padding: 10, marginTop: 10, gap: 6 },
   detailRow: { flexDirection: 'row', justifyContent: 'space-between' },
-  scopeRow: { flexDirection: 'row', gap: 5, marginTop: 10 },
+  scopeRow: { flexDirection: 'row', gap: 5, marginTop: 10, flexWrap: 'wrap' },
   scopePill: { borderRadius: FlatRadii.pill, borderWidth: 1, paddingHorizontal: 9, paddingVertical: 4 },
   actionRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
   rejectButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, borderRadius: 11, paddingVertical: 10 },
   approveButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, borderRadius: 11, paddingVertical: 10 },
-  domainRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  spinner: { width: 12, height: 12, borderRadius: 6, borderWidth: 1.5, borderTopColor: 'transparent' },
+  domainRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
   liveTag: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   liveDot: { width: 5, height: 5, borderRadius: 3 },
   takeover: { alignSelf: 'flex-end', flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: FlatRadii.pill, borderWidth: 1, paddingHorizontal: 11, paddingVertical: 5, marginTop: 10 },

@@ -44,8 +44,11 @@ export function setByPointer(obj: unknown, pointer: string, value: unknown): unk
 
 export function resolveBinding<T = unknown>(
   dataModel: unknown,
-  binding: { path?: string; literalString?: string; literalNumber?: number; literalBoolean?: boolean },
+  binding:
+    | { path?: string; literalString?: string; literalNumber?: number; literalBoolean?: boolean }
+    | undefined,
 ): T | undefined {
+  if (!binding) return undefined;
   if (binding.path !== undefined) return getByPointer<T>(dataModel, binding.path);
   if (binding.literalString !== undefined) return binding.literalString as unknown as T;
   if (binding.literalNumber !== undefined) return binding.literalNumber as unknown as T;

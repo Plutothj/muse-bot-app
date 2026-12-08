@@ -1,4 +1,5 @@
 import { BlurView } from 'expo-blur';
+import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { AudioLines, PanelLeft, SlidersHorizontal } from 'lucide-react-native';
@@ -50,12 +51,15 @@ export function MuseHeader({
   badgeColor,
   showBadge = false,
   backToChat = false,
+  title,
 }: {
   onActivityPress?: () => void;
   onDrawerPress?: () => void;
   badgeColor?: string;
   showBadge?: boolean;
   backToChat?: boolean;
+  /** Overrides the Muse name row when a side chat is active. */
+  title?: string | null;
 }) {
   const scheme = useColorScheme();
   const palette = Colors[scheme];
@@ -71,7 +75,10 @@ export function MuseHeader({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="打开导航"
-          onPress={onDrawerPress}
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            onDrawerPress?.();
+          }}
           style={[styles.iconButton, { backgroundColor: palette.bgSurfaceElevated }]}>
           <PanelLeft size={19} color={palette.textSecondary} strokeWidth={1.8} />
           {showBadge ? (
@@ -82,7 +89,10 @@ export function MuseHeader({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="活动与权限"
-          onPress={onActivityPress}
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            onActivityPress?.();
+          }}
           style={styles.identity}>
           {running ? (
             <View style={[styles.aura, Shadows.sm, { borderColor: palette.accentPrimary }]}>
@@ -92,7 +102,9 @@ export function MuseHeader({
             <View style={Shadows.sm}>{avatar}</View>
           )}
           <View style={styles.identityText}>
-            <Text style={[styles.name, { color: palette.textPrimary }]}>Muse</Text>
+            <Text style={[styles.name, { color: palette.textPrimary }]} numberOfLines={1}>
+              {title ?? 'Muse'}
+            </Text>
             <View style={styles.statusRow}>
               <StatusDot palette={palette} state={status.state} />
               <MotiView

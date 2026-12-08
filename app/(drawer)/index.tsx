@@ -1,4 +1,5 @@
 import { LegendList } from '@legendapp/list/react-native';
+import * as Haptics from 'expo-haptics';
 import { Redirect, router, useNavigation } from 'expo-router';
 import { AnimatePresence, MotiView } from 'moti';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -7,16 +8,20 @@ import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ActivitySheet } from '@/src/components/ActivitySheet';
-import { SideChatSheet } from '@/src/components/SideChatSheet';
 import {
   buildTranscript,
   TranscriptRow,
   type TranscriptItem,
 } from '@/src/components/chat/Transcript';
-import { MultiFunctionalComposer, type ComposerAttachment } from '@/src/components/chat/composer/MultiFunctionalComposer';
+import {
+  MultiFunctionalComposer,
+  type ComposerAttachment,
+} from '@/src/components/chat/composer/MultiFunctionalComposer';
 import { MuseHeader } from '@/src/components/MuseHeader';
+import { readClipboardSignal } from '@/src/services/context/SensorHub';
 import { useMuseChat } from '@/src/services/useMuseChat';
 import { useMuseStore } from '@/src/store/useMuseStore';
+import { useContextStore } from '@/src/store/useContextStore';
 import { loadOnboarding } from '@/src/store/useOnboardingStore';
 import { FlatRadii, useFlatPalette } from '@/src/theme/flat';
 import { MotionPresets } from '@/src/theme/motion';
@@ -54,23 +59,77 @@ export default function ChatScreen() {
   const navigation = useNavigation<any>();
   const { hasCompletedOnboarding } = loadOnboarding();
   const insets = useSafeAreaInsets();
-  const history = useMuseStore((s) => s.messages);
+
+  const activeThreadId = useMuseStore((s) => s.activeThreadId);
+  const allMessages = useMuseStore((s) => s.messages);
+  const sideChats = useMuseStore((s) => s.sideChats);
+  const addMessage = useMuseStore((s) => s.addMessage);
+
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [showJumpPill, setShowJumpPill] = useState(false);
+  const [clipboardHint, setClipboardHint] = useState<string | null>(null);
   const listRef = useRef<any>(null);
   const isAtBottomRef = useRef(true);
   const lastLengthRef = useRef(0);
   const activityRef = useRef<any>(null);
-  const sideChatRef = useRef<any>(null);
 
-  const { messages, sendMessage, status: chatStatus, error, stop } = useMuseChat();
+  const { messages, sendMessage, status: chatStatus, error, stop } = useMuseChat(activeThreadId);
   const isStreaming = chatStatus === 'streaming' || chatStatus === 'submitted';
   const agentStatus = useMuseStore((s) => s.status);
   const feed = useMuseStore((s) => s.feed);
 
+  /**
+   * Persists completed agent replies. The live AI SDK list only holds the
+   * in-flight turn; without this the reply vanishes on the next send and side
+   * chats never accumulate history.
+   */
+  const persistedAssistantIds = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (isStreaming) return;
+
+    for (const message of messages) {
+      if (message.role !== 'assistant') continue;
+      if (persistedAssistantIds.current.has(message.id)) continue;
+
+      const text = (message.parts ?? [])
+        .filter((part) => part.type === 'text' && 'text' in part)
+        .map((part) => (part as { text: string }).text)
+        .join('');
+      if (!text) continue;
+
+      persistedAssistantIds.current.add(message.id);
+      addMessage({
+        id: message.id,
+        threadId: activeThreadId,
+        role: 'agent',
+        kind: 'text',
+        content: text,
+        createdAt: new Date().toISOString(),
+      });
+    }
+  }, [messages, isStreaming, activeThreadId, addMessage]);
+
+  // Only this thread's persisted history feeds the list.
+  const history = useMemo(
+    () => allMessages.filter((message) => message.threadId === activeThreadId),
+    [allMessages, activeThreadId],
+  );
+
   const liveMessages = useMemo(() => messages.filter((message) => message.role !== 'system'), [messages]);
   const items = useMemo(() => buildTranscript(history, liveMessages), [history, liveMessages]);
+
+  const activeSideChat = sideChats.find((chat) => chat.id === activeThreadId);
+  const threadTitle = activeThreadId === 'main' ? null : activeSideChat?.title ?? '侧边对话';
+
+  // Switching threads must reset the scroll anchor so we don't inherit the
+  // previous conversation's "at bottom" state.
+  useEffect(() => {
+    isAtBottomRef.current = true;
+    lastLengthRef.current = 0;
+    setShowJumpPill(false);
+    requestAnimationFrame(() => listRef.current?.scrollToEnd?.({ animated: false }));
+  }, [activeThreadId]);
 
   const scrollToBottom = useCallback((animated = true) => {
     listRef.current?.scrollToEnd?.({ animated });
@@ -91,17 +150,50 @@ export default function ChatScreen() {
     }
   }, [items, lastItem, scrollToBottom]);
 
+  // Clipboard is only inspected on foreground and only locally; the user must
+  // tap the pill before anything is sent (privacy red line).
+  useEffect(() => {
+    const clipboardEnabled = useContextStore.getState().settings.clipboard;
+    if (!clipboardEnabled) return;
+    let cancelled = false;
+
+    void readClipboardSignal().then((match) => {
+      if (!cancelled && match) setClipboardHint(match);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeThreadId]);
+
   async function handleSend({ text }: { text: string }) {
     const value = text.trim();
     if (!value) return;
     setInput('');
     setAttachments([]);
     isAtBottomRef.current = true;
-    await sendMessage({ text: value });
+
+    // Persist the user's line immediately: the queue must never block on the
+    // agent, and the message has to survive a failed/offline request.
+    addMessage({
+      id: `user-${Date.now()}`,
+      threadId: activeThreadId,
+      role: 'user',
+      kind: 'text',
+      content: value,
+      createdAt: new Date().toISOString(),
+      deliveryState: isStreaming ? 'queued' : 'sent',
+    });
+
+    try {
+      await sendMessage({ text: value });
+    } catch {
+      // The error banner below already surfaces transport failures.
+    }
   }
 
   const renderItem = useCallback(
-    ({ item, index }: { item: TranscriptItem; index: number }) => (
+    ({ item }: { item: TranscriptItem }) => (
       <MotiView
         from={{ opacity: 0, translateY: 10, scale: 0.98 }}
         animate={{ opacity: 1, translateY: 0, scale: 1 }}
@@ -109,7 +201,7 @@ export default function ChatScreen() {
         <TranscriptRow item={item} palette={palette} />
       </MotiView>
     ),
-    [items, palette],
+    [palette],
   );
 
   if (!hasCompletedOnboarding) {
@@ -119,8 +211,12 @@ export default function ChatScreen() {
   return (
     <View style={styles.container}>
       <MuseHeader
-        onActivityPress={() => activityRef.current?.present()}
+        onActivityPress={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          activityRef.current?.present();
+        }}
         onDrawerPress={() => navigation.openDrawer()}
+        title={threadTitle}
         showBadge={agentStatus.pendingApprovalCount > 0 || feed.some((item) => !item.isRead)}
         badgeColor={agentStatus.pendingApprovalCount > 0 ? palette.warning : palette.primary}
       />
@@ -137,8 +233,8 @@ export default function ChatScreen() {
             if (isAtBottomRef.current) setShowJumpPill(false);
           }}
           scrollEventThrottle={16}>
-          {items.map((item, index) => (
-            <View key={item.id}>{renderItem({ item, index })}</View>
+          {items.map((item) => (
+            <View key={item.id}>{renderItem({ item })}</View>
           ))}
         </ScrollView>
       ) : (
@@ -185,7 +281,7 @@ export default function ChatScreen() {
 
       <KeyboardStickyView style={{ paddingBottom: Math.max(insets.bottom, 12) }}>
         <MultiFunctionalComposer
-          threadId="main"
+          threadId={activeThreadId}
           value={input}
           onChangeText={setInput}
           isAgentStreaming={isStreaming}
@@ -201,11 +297,17 @@ export default function ChatScreen() {
           onOpenRealtimeVoice={() => router.push('/voice' as never)}
           onPickImage={pickImages}
           onPickFile={pickFiles}
+          clipboardHint={clipboardHint}
+          onAcceptClipboard={() => {
+            if (!clipboardHint) return;
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            setInput((current) => `帮我查一下 ${clipboardHint} 的动态。${current}`);
+            setClipboardHint(null);
+          }}
         />
       </KeyboardStickyView>
 
       <ActivitySheet ref={activityRef} />
-      <SideChatSheet ref={sideChatRef} />
     </View>
   );
 }
@@ -213,7 +315,8 @@ export default function ChatScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   list: { flex: 1 },
-  listContent: { paddingTop: 12, paddingBottom: 16 },  errorBar: { marginHorizontal: 16, marginBottom: 6, borderRadius: 10, padding: 8 },
+  listContent: { paddingTop: 12, paddingBottom: 16 },
+  errorBar: { marginHorizontal: 16, marginBottom: 6, borderRadius: 10, padding: 8 },
   jumpWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   jumpPill: { borderRadius: FlatRadii.pill, paddingHorizontal: 16, paddingVertical: 8 },
 });

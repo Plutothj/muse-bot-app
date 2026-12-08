@@ -19,6 +19,7 @@ class MuseAccessibilityService : AccessibilityService() {
 
   companion object {
     private var instance: MuseAccessibilityService? = null
+    private var floatingBar: FloatingControlBar? = null
     private const val MAX_STEPS = 15
     private val sessionActive = AtomicBoolean(false)
 
@@ -65,6 +66,10 @@ class MuseAccessibilityService : AccessibilityService() {
       sessionActive.set(true)
       var steps = 0
       var lastHash: String? = null
+
+      // The emergency-stop pill is mandatory whenever the agent is driving
+      // the screen: it is the user's only way to abort mid-task.
+      showFloatingBar(context, "Muse 正在操作")
 
       try {
         for (action in actions) {
@@ -138,11 +143,13 @@ class MuseAccessibilityService : AccessibilityService() {
             "done" -> return mapOf("ok" to true, "steps" to steps)
           }
           steps += 1
+          floatingBar?.update("Muse 正在操作 · $steps/${actions.size} 步")
           // Debounce: let the screen settle before the next observation.
           Thread.sleep(700)
         }
       } finally {
         sessionActive.set(false)
+        hideFloatingBar()
       }
 
       return mapOf("ok" to true, "steps" to steps)
@@ -150,6 +157,23 @@ class MuseAccessibilityService : AccessibilityService() {
 
     fun stopSession() {
       sessionActive.set(false)
+      hideFloatingBar()
+    }
+
+    private fun showFloatingBar(context: Context?, label: String) {
+      val ctx = context ?: return
+      val bar = floatingBar ?: FloatingControlBar(ctx).also { floatingBar = it }
+      // Emergency stop: abort the queue immediately and drop execution rights.
+      bar.show {
+        sessionActive.set(false)
+        hideFloatingBar()
+      }
+      bar.update(label)
+    }
+
+    private fun hideFloatingBar() {
+      floatingBar?.hide()
+      floatingBar = null
     }
 
     private fun findNodeById(root: AccessibilityNodeInfo?, id: Int): AccessibilityNodeInfo? {
@@ -178,10 +202,12 @@ class MuseAccessibilityService : AccessibilityService() {
 
   override fun onInterrupt() {
     sessionActive.set(false)
+    hideFloatingBar()
   }
 
   override fun onDestroy() {
     instance = null
+    hideFloatingBar()
     super.onDestroy()
   }
 }

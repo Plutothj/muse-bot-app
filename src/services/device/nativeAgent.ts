@@ -30,8 +30,9 @@ function loadNativeAgent(): NativeAgent | null {
   if (Platform.OS !== 'android') return null;
   try {
     // Resolved lazily so web/iOS bundles never try to load a native module.
+    // Path is relative to this file: src/services/device → ../../../modules.
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const mod = require('../../modules/muse-android-agent/src');
+    const mod = require('../../../modules/muse-android-agent/src');
     return (mod?.default ?? mod) as NativeAgent;
   } catch {
     return null;

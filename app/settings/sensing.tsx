@@ -7,7 +7,9 @@ import { Switch } from '@/components/ui/switch';
 import { Text } from '@/components/ui/text';
 import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher';
 import { simulateDeviceToolCall } from '@/src/services/context/DeviceChannel';
+import { deliverProactiveMessage } from '@/src/services/context/deliverProactive';
 import { readClipboardSignal, syncDeviceSnapshot } from '@/src/services/context/SensorHub';
+import { readUiTree } from '@/src/services/device/nativeAgent';
 import { scenarios, useContextStore } from '@/src/store/useContextStore';
 import type { SensingSettings } from '@/src/types/context';
 
@@ -183,6 +185,41 @@ export default function SensingScreen() {
             }}>
             <Text>读取今日使用时长摘要</Text>
           </Button>
+
+          <Button
+            variant="outline"
+            onPress={async () => {
+              const tree = await readUiTree();
+              if (!tree) {
+                Alert.alert('无法读取 UI 树', '请先在 Android 权限页开启无障碍服务');
+                return;
+              }
+              const summary = (tree.nodes as Array<{ type?: string; text?: string }>)
+                .slice(0, 8)
+                .map((node) => `${node.type ?? '?'}: ${node.text ?? ''}`)
+                .join('\n');
+              Alert.alert(
+                `UI 树 · ${tree.packageName}`,
+                `${tree.nodes.length} 个可交互节点 · hash ${tree.screenHash}\n\n${summary}`,
+              );
+            }}>
+            <Text>测试读取当前 UI 树</Text>
+          </Button>
+
+          <Button
+            variant="outline"
+            onPress={async () => {
+              const result = await dispatchDeviceTool({
+                callId: `dev-perm-${Date.now()}`,
+                tool: 'device.android_permission_status',
+                args: {},
+                requiresUserConfirm: false,
+                expiresAt: new Date(Date.now() + 60_000).toISOString(),
+              });
+              Alert.alert('原生权限状态', result.message);
+            }}>
+            <Text>检查无障碍 / 通知 / 使用统计权限</Text>
+          </Button>
         </CardContent>
       </Card>
 
@@ -222,12 +259,17 @@ export default function SensingScreen() {
                       size="sm"
                       onPress={() => {
                         const decision = simulateScenario(scenario);
-                        Alert.alert(
-                          decision.suppressed ? '静默处理' : decision.title ?? '主动提醒',
-                          decision.suppressed
-                            ? `未触达：${decision.reason ?? 'Tier 0'}`
-                            : `${decision.body ?? ''}\n\nTier ${decision.tier}`,
-                        );
+                        void deliverProactiveMessage({
+                          decision,
+                          source: scenario.group,
+                        }).then((delivered) => {
+                          Alert.alert(
+                            delivered ? decision.title ?? '主动提醒' : '静默处理',
+                            delivered
+                              ? `${decision.body ?? ''}\n\n已插入对话流 · Tier ${decision.tier}`
+                              : `未触达：${decision.reason ?? 'Tier 0'}`,
+                          );
+                        });
                       }}>
                       <Text className="text-xs">{scenario.label}</Text>
                     </Button>

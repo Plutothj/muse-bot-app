@@ -1,24 +1,66 @@
+import * as Haptics from 'expo-haptics';
+import { router } from 'expo-router';
 import { Bookmark, MessageCircle } from 'lucide-react-native';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { useColorScheme } from '@/components/useColorScheme';
 import { DrawerPageHeader } from '@/src/components/navigation/DrawerPageHeader';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { Colors, Radius, Spacing, Typography } from '@/src/theme/tokens';
+import type { FeedEdition } from '@/src/types/muse';
 
 export default function FeedScreen() {
   const scheme = useColorScheme();
   const palette = Colors[scheme];
   const feed = useMuseStore((s) => s.feed);
+  const markFeedRead = useMuseStore((s) => s.markFeedRead);
+  const addArtifact = useMuseStore((s) => s.addArtifact);
+  const addMessage = useMuseStore((s) => s.addMessage);
+  const setActiveThread = useMuseStore((s) => s.setActiveThread);
+
+  function openChatWith(edition: FeedEdition) {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    markFeedRead(edition.id);
+    // Seed the main thread with the追问 prompt so the agent has context.
+    addMessage({
+      id: `feed-${edition.id}-${Date.now()}`,
+      threadId: 'main',
+      role: 'user',
+      kind: 'text',
+      content: `关于「${edition.title}」这份简报，我想再了解：`,
+      createdAt: new Date().toISOString(),
+      deliveryState: 'sent',
+    });
+    setActiveThread('main');
+    router.navigate('/' as never);
+  }
+
+  function saveToLibrary(edition: FeedEdition) {
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    markFeedRead(edition.id);
+    addArtifact({
+      id: `feed-artifact-${edition.id}`,
+      title: edition.title,
+      type: 'document',
+      summary: edition.summaryBullets.join(' · ').slice(0, 120),
+      updatedAt: new Date().toISOString(),
+    });
+    router.navigate('/library' as never);
+  }
 
   return (
-    <ScrollView style={[styles.container, { backgroundColor: palette.bgSubtle }]} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={[styles.container, { backgroundColor: palette.bgSubtle }]}
+      contentContainerStyle={styles.content}>
       <DrawerPageHeader />
       <Text style={[styles.title, { color: palette.textPrimary }]}>动态</Text>
       <Text style={[styles.subtitle, { color: palette.textSecondary }]}>Muse 为你整理的定时简报</Text>
 
       {feed.map((edition) => (
-        <View key={edition.id} style={[styles.card, { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle }]}>
+        <Pressable
+          key={edition.id}
+          onPress={() => markFeedRead(edition.id)}
+          style={[styles.card, { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle }]}>
           <View style={styles.cardTop}>
             <Text style={[styles.edition, { color: palette.accentPrimary }]}>{edition.editionLabel}</Text>
             {!edition.isRead && <View style={[styles.unread, { backgroundColor: palette.statusRunning }]} />}
@@ -31,16 +73,16 @@ export default function FeedScreen() {
             </View>
           ))}
           <View style={styles.actions}>
-            <View style={styles.action}>
-              <MessageCircle size={15} color={palette.textSecondary} />
-              <Text style={[styles.actionText, { color: palette.textSecondary }]}>追问 Muse</Text>
-            </View>
-            <View style={styles.action}>
+            <Pressable onPress={() => openChatWith(edition)} style={styles.action}>
+              <MessageCircle size={15} color={palette.accentPrimary} />
+              <Text style={[styles.actionText, { color: palette.accentPrimary }]}>追问 Muse</Text>
+            </Pressable>
+            <Pressable onPress={() => saveToLibrary(edition)} style={styles.action}>
               <Bookmark size={15} color={palette.textSecondary} />
               <Text style={[styles.actionText, { color: palette.textSecondary }]}>收藏</Text>
-            </View>
+            </Pressable>
           </View>
-        </View>
+        </Pressable>
       ))}
     </ScrollView>
   );
@@ -61,5 +103,5 @@ const styles = StyleSheet.create({
   bulletText: { ...Typography.bodyChat, flex: 1 },
   actions: { flexDirection: 'row', gap: Spacing.lg, marginTop: Spacing.md },
   action: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  actionText: { ...Typography.caption },
+  actionText: { ...Typography.caption, fontWeight: '600' },
 });

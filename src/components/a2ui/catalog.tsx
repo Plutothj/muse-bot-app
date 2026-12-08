@@ -78,7 +78,7 @@ const Node = memo(function Node({
       return <View style={[styles.divider, { backgroundColor: palette.border }]} />;
 
     case 'Text': {
-      const text = String(resolveBinding(component.text, surface.dataModel) ?? '');
+      const text = String(resolveBinding(surface.dataModel, component.text) ?? '');
       const hint = component.usageHint ?? 'body';
       const size = hint === 'h1' ? 22 : hint === 'h2' ? 18 : hint === 'h3' ? 16 : hint === 'caption' ? 12 : 14;
       const weight = hint === 'h1' || hint === 'h2' || hint === 'h3' ? '700' : '400';
@@ -96,7 +96,7 @@ const Node = memo(function Node({
     }
 
     case 'Button': {
-      const label = String(resolveBinding(component.label, surface.dataModel) ?? '');
+      const label = String(resolveBinding(surface.dataModel, component.label) ?? '');
       const primary = component.variant !== 'borderless' && component.variant !== 'secondary';
       return (
         <Pressable
@@ -104,7 +104,7 @@ const Node = memo(function Node({
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
             const context: Record<string, unknown> = {};
             for (const [key, binding] of Object.entries(component.action?.context ?? {})) {
-              context[key] = resolveBinding(binding, surface.dataModel);
+              context[key] = resolveBinding(surface.dataModel, binding);
             }
             onAction(component.action?.name ?? 'unknown', context);
           }}
@@ -130,7 +130,7 @@ const Node = memo(function Node({
     case 'Checkbox': {
       const path = (component.value as { path?: string })?.path;
       const checked = Boolean(nestedValue(surface, component.value as never));
-      const label = String(resolveBinding(component.label, surface.dataModel) ?? '');
+      const label = String(resolveBinding(surface.dataModel, component.label) ?? '');
       return (
         <Pressable
           onPress={() => {
@@ -157,11 +157,11 @@ const Node = memo(function Node({
     case 'ChoicePicker': {
       const path = (component.selection as { path?: string })?.path;
       const selected = String(nestedValue(surface, component.selection as never) ?? '');
-      const label = String(resolveBinding(component.label, surface.dataModel) ?? '');
+      const label = String(resolveBinding(surface.dataModel, component.label) ?? '');
       const options = (component.options ?? []).map((option) =>
         typeof option === 'string'
           ? { label: option, value: option }
-          : { label: String(resolveBinding(option.label, surface.dataModel) ?? ''), value: option.value },
+          : { label: String(resolveBinding(surface.dataModel, option.label) ?? ''), value: option.value },
       );
       return (
         <View style={styles.fieldGroup}>
@@ -205,7 +205,7 @@ const Node = memo(function Node({
     case 'TextField': {
       const path = (component.value as { path?: string })?.path;
       const value = String(nestedValue(surface, component.value as never) ?? '');
-      const label = String(resolveBinding(component.label, surface.dataModel) ?? '');
+      const label = String(resolveBinding(surface.dataModel, component.label) ?? '');
       return (
         <View style={styles.fieldGroup}>
           {label ? <Text style={{ color: palette.textSecondary, fontSize: 12 }}>{label}</Text> : null}
@@ -234,7 +234,7 @@ const Node = memo(function Node({
       const value = Number(nestedValue(surface, component.value as never) ?? component.min ?? 0);
       const min = component.min ?? 0;
       const max = component.max ?? 10;
-      const label = String(resolveBinding(component.label, surface.dataModel) ?? '');
+      const label = String(resolveBinding(surface.dataModel, component.label) ?? '');
       const steps = Math.max(1, Math.round((max - min) / (component.step ?? 1)));
       return (
         <View style={styles.fieldGroup}>
@@ -270,7 +270,7 @@ const Node = memo(function Node({
     }
 
     case 'Image': {
-      const uri = String(resolveBinding(component.src, surface.dataModel) ?? '');
+      const uri = String(resolveBinding(surface.dataModel, component.src) ?? '');
       if (!uri) return null;
       return (
         <View style={[styles.imagePlaceholder, { backgroundColor: palette.surfaceAlt }]}>
@@ -336,7 +336,7 @@ function TabsNode({
   const [activeIndex, setActiveIndex] = useState(0);
   const labels = ids.map((id) => {
     const component = surface.componentsMap[id];
-    return String(resolveBinding(component?.label ?? component?.text, surface.dataModel) ?? id);
+    return String(resolveBinding(surface.dataModel, component?.label ?? component?.text) ?? id);
   });
 
   return (

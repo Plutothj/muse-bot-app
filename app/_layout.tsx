@@ -17,8 +17,10 @@ import { ComposerUiProvider } from '@/src/components/chat/composer/ComposerUi';
 import { FlatThemeProvider } from '@/src/theme/flat';
 import { useAgentStatusPolling } from '@/src/services/agentStatus';
 import { connectDeviceChannel } from '@/src/services/context/DeviceChannel';
+import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher';
+import { dropPendingCall, takePendingCall } from '@/src/services/context/pendingDeviceCalls';
 import { onApprovalAction, registerApprovalCategory } from '@/src/notifications';
-import { useMuseStore } from '@/src/store/useMuseStore';
+import { registerApprovalOutcomeHandler, useMuseStore } from '@/src/store/useMuseStore';
 
 export { ErrorBoundary } from 'expo-router';
 
@@ -55,6 +57,21 @@ export default function RootLayout() {
   useEffect(() => {
     registerApprovalCategory();
     connectDeviceChannel();
+
+    // Approving a card must actually execute the cloud device call that was
+    // parked when it arrived. Rejecting (or a missing call) just clears it.
+    registerApprovalOutcomeHandler((approvalId, status) => {
+      const call = takePendingCall(approvalId);
+      if (!call) return;
+      if (status === 'rejected') {
+        dropPendingCall(approvalId);
+        return;
+      }
+      // Re-dispatch with the confirmation bit set: the native layer refuses
+      // these tools otherwise.
+      void dispatchDeviceTool({ ...call, requiresUserConfirm: true });
+    });
+
     const subscription = onApprovalAction((action) => {
       useMuseStore.getState().setApprovalStatus('a1', action === 'approve' ? 'approved' : 'rejected');
     });

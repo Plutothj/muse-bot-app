@@ -15,6 +15,7 @@ import {
 import type {
   ActivityEntry,
   AgentStatus,
+  ApprovalPayload,
   ArtifactRef,
   ChatMessage,
   FeedEdition,
@@ -31,6 +32,15 @@ const storage = createJSONStorage(() => ({
   removeItem: (name: string) => mmkv.remove(name),
 }));
 
+export type SideChat = {
+  id: string;
+  title: string;
+  /** Last message preview for the drawer list. */
+  preview?: string;
+  state: 'idle' | 'running' | 'waiting';
+  createdAt: string;
+};
+
 type MuseState = {
   status: AgentStatus;
   messages: ChatMessage[];
@@ -40,15 +50,63 @@ type MuseState = {
   artifacts: ArtifactRef[];
   activities: ActivityEntry[];
   permissions: PermissionGrant[];
+  sideChats: SideChat[];
   activeThreadId: string;
   setActiveThread: (threadId: string) => void;
   addMessage: (message: ChatMessage) => void;
+  markFeedRead: (id: string) => void;
+  addSideChat: (chat: SideChat) => void;
+  renameSideChat: (id: string, title: string) => void;
+  removeSideChat: (id: string) => void;
   dismissIdea: (id: string) => void;
   addIdea: (idea: IdeaCard) => void;
   toggleGoalStep: (goalId: string, stepId: string) => void;
+  addGoal: (goal: GoalItem) => void;
+  addArtifact: (artifact: ArtifactRef) => void;
   setApprovalStatus: (approvalId: string, status: 'approved' | 'rejected') => void;
+  setApprovalScope: (approvalId: string, scope: ApprovalPayload['selectedScope']) => void;
   revokePermission: (id: string) => void;
 };
+
+const defaultSideChats: SideChat[] = [
+  {
+    id: 'side-trip',
+    title: '东京 5 日赏樱行程',
+    preview: '比价完成，等待你确认酒店',
+    state: 'running',
+    createdAt: new Date().toISOString(),
+  },
+  {
+    id: 'side-audit',
+    title: '12 月订阅与账单审计',
+    preview: '发现 2 笔重复订阅',
+    state: 'waiting',
+    createdAt: new Date().toISOString(),
+  },
+  {
+    id: 'side-run',
+    title: '半马训练配速复盘',
+    preview: '上周配速提升 8 秒',
+    state: 'idle',
+    createdAt: new Date().toISOString(),
+  },
+];
+
+export type ApprovalOutcomeHandler = (
+  approvalId: string,
+  status: 'approved' | 'rejected',
+) => void;
+
+/**
+ * Set by the services layer so approving a card can actually run the pending
+ * device tool. Kept as a hook rather than an import to avoid a store ⇄
+ * dispatcher cycle.
+ */
+let approvalOutcomeHandler: ApprovalOutcomeHandler | null = null;
+
+export function registerApprovalOutcomeHandler(handler: ApprovalOutcomeHandler): void {
+  approvalOutcomeHandler = handler;
+}
 
 export const useMuseStore = create<MuseState>()(
   persist(
@@ -61,25 +119,59 @@ export const useMuseStore = create<MuseState>()(
       artifacts: mockArtifacts,
       activities: mockActivities,
       permissions: mockPermissions,
+      sideChats: defaultSideChats,
       activeThreadId: 'main',
       setActiveThread: (activeThreadId) => set({ activeThreadId }),
-      addMessage: (message) => set((state) => ({ messages: [...state.messages, message] })),
+      addMessage: (message) => {
+        set((state) => {
+          const messages = [...state.messages, message];
+          // Keep side-chat previews in sync so the drawer list stays useful.
+          const sideChats =
+            message.threadId === 'main'
+              ? state.sideChats
+              : state.sideChats.map((chat) =>
+                  chat.id === message.threadId
+                    ? { ...chat, preview: (message.content ?? '').slice(0, 40) || chat.preview }
+                    : chat,
+                );
+          return { messages, sideChats };
+        });
+      },
+      markFeedRead: (id) =>
+        set((state) => ({
+          feed: state.feed.map((edition) =>
+            edition.id === id ? { ...edition, isRead: true } : edition,
+          ),
+        })),
+      addSideChat: (chat) => set((state) => ({ sideChats: [chat, ...state.sideChats] })),
+      renameSideChat: (id, title) =>
+        set((state) => ({
+          sideChats: state.sideChats.map((chat) => (chat.id === id ? { ...chat, title } : chat)),
+        })),
+      removeSideChat: (id) =>
+        set((state) => ({
+          sideChats: state.sideChats.filter((chat) => chat.id !== id),
+          messages: state.messages.filter((message) => message.threadId !== id),
+          activeThreadId: state.activeThreadId === id ? 'main' : state.activeThreadId,
+        })),
       dismissIdea: (id) => set((state) => ({ ideas: state.ideas.filter((idea) => idea.id !== id) })),
       addIdea: (idea) => set((state) => ({ ideas: [idea, ...state.ideas] })),
       toggleGoalStep: (goalId, stepId) =>
         set((state) => ({
-          goals: state.goals.map((goal) =>
-            goal.id === goalId
-              ? {
-                  ...goal,
-                  steps: goal.steps.map((step) =>
-                    step.id === stepId ? { ...step, done: !step.done } : step,
-                  ),
-                }
-              : goal,
-          ),
+          goals: state.goals.map((goal) => {
+            if (goal.id !== goalId) return goal;
+            const steps = goal.steps.map((step) =>
+              step.id === stepId ? { ...step, done: !step.done } : step,
+            );
+            // Progress is derived from the checklist so the ring always matches.
+            const done = steps.filter((step) => step.done).length;
+            const progress = steps.length === 0 ? goal.progress : Math.round((done / steps.length) * 100);
+            return { ...goal, steps, progress };
+          }),
         })),
-      setApprovalStatus: (approvalId, approvalStatus) =>
+      addGoal: (goal) => set((state) => ({ goals: [goal, ...state.goals] })),
+      addArtifact: (artifact) => set((state) => ({ artifacts: [artifact, ...state.artifacts] })),
+      setApprovalStatus: (approvalId, approvalStatus) => {
         set((state) => ({
           messages: state.messages.map((message) =>
             message.approval?.approvalId === approvalId
@@ -93,12 +185,23 @@ export const useMuseStore = create<MuseState>()(
             approvalStatus === 'approved'
               ? { ...state.status, state: 'working', pendingApprovalCount: 0 }
               : { ...state.status, state: 'idle', pendingApprovalCount: 0 },
+        }));
+        // Fire after state is committed so the handler can read the new status.
+        approvalOutcomeHandler?.(approvalId, approvalStatus);
+      },
+      setApprovalScope: (approvalId, scope) =>
+        set((state) => ({
+          messages: state.messages.map((message) =>
+            message.approval?.approvalId === approvalId
+              ? { ...message, approval: { ...message.approval, selectedScope: scope } }
+              : message,
+          ),
         })),
       revokePermission: (id) =>
         set((state) => ({ permissions: state.permissions.filter((item) => item.id !== id) })),
     }),
     {
-      name: 'muse-store-v2',
+      name: 'muse-store-v3',
       storage,
     },
   ),
