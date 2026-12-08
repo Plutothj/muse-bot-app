@@ -87,6 +87,9 @@ export const MarkdownBody = memo(function MarkdownBody({
   palette: FlatColorScheme;
 }) {
   const styles = useMemo(() => buildStyles(palette), [palette]);
-  const nodes = useMarkdown(text, { styles });
+  // Non-selectable on purpose: RN's Text selection turns every scroll gesture
+  // that starts on a bubble into a long-press drag, leaving grey highlight
+  // bands across paragraphs. Copy happens through the message menu instead.
+  const nodes = useMarkdown(text, { styles, selectable: false });
   return <View>{nodes}</View>;
 });

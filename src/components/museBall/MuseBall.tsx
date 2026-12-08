@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Reanimated, {
   Easing as REasing,
+  useAnimatedProps,
   useAnimatedStyle,
   useFrameCallback,
   useSharedValue,
@@ -91,6 +92,36 @@ function EyeMark({ geometry, smile }: { geometry: EyeGeometry; smile: boolean })
     );
   }
   return <Ellipse cx={cx} cy={cy} rx={rx} ry={ry} fill="#FFFFFF" />;
+}
+
+const AnimatedCircle = Reanimated.createAnimatedComponent(Circle);
+
+/**
+ * Spinning dashed arc for the working/thinking states.
+ *
+ * Rotation runs on the UI thread; a JS-driven tick would re-render the whole
+ * header 60x/s just to move a ring.
+ */
+function OrbitArc() {
+  const angle = useSharedValue(0);
+  useEffect(() => {
+    angle.value = withRepeat(withTiming(360, { duration: 2400, easing: REasing.linear }), -1, false);
+  }, [angle]);
+  const animatedProps = useAnimatedProps(() => ({ rotation: angle.value, originX: 50, originY: 50 }));
+  return (
+    <AnimatedCircle
+      cx={50}
+      cy={50}
+      r={41}
+      fill="none"
+      stroke="#FFFFFF"
+      strokeOpacity={0.55}
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeDasharray="46 212"
+      animatedProps={animatedProps}
+    />
+  );
 }
 
 function SvgZzz({ x, y, opacity }: { x: number; y: number; opacity: number }) {
@@ -480,21 +511,9 @@ export function MuseBall({
 
           <Ellipse cx={34} cy={25} rx={17} ry={11} fill={`url(#${uid}-spec)`} />
 
-          {/* Agent working states: orbiting arc. */}
-          {spec.body.orbit ? (
-            <Circle
-              cx={50}
-              cy={50}
-              r={41}
-              fill="none"
-              stroke="#FFFFFF"
-              strokeOpacity={0.55}
-              strokeWidth={1.8}
-              strokeLinecap="round"
-              strokeDasharray="46 212"
-              transform="rotate(-90 50 50)"
-            />
-          ) : null}
+          {/* Agent working states: orbiting arc. The arc spins on the UI thread
+              so 思考中 / 执行中 read as alive even when nothing else moves. */}
+          {spec.body.orbit ? <OrbitArc /> : null}
         </Svg>
 
         {/* Face layer: translated/squashed independently for the 3D turn. */}
