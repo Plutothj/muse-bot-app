@@ -1,4 +1,4 @@
-import { getDb } from './schema';
+import { getDb, serializeWrite } from './schema';
 
 /**
  * Durable queue for device context events.
@@ -51,16 +51,18 @@ export async function enqueueContextEvent(event: {
   payload: Record<string, unknown>;
   occurredAt: string;
 }): Promise<void> {
-  const db = await getDb();
-  await db.runAsync(
-    `INSERT INTO context_queue (event_id, type, payload_json, occurred_at, attempts)
-     VALUES (?, ?, ?, ?, 0)
-     ON CONFLICT(event_id) DO NOTHING`,
-    event.eventId,
-    event.type,
-    JSON.stringify(event.payload ?? {}),
-    event.occurredAt,
-  );
+  return serializeWrite(async () => {
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT INTO context_queue (event_id, type, payload_json, occurred_at, attempts)
+       VALUES (?, ?, ?, ?, 0)
+       ON CONFLICT(event_id) DO NOTHING`,
+      event.eventId,
+      event.type,
+      JSON.stringify(event.payload ?? {}),
+      event.occurredAt,
+    );
+  });
 }
 
 export async function listContextEvents(limit = 50): Promise<QueuedContextEvent[]> {
@@ -74,18 +76,22 @@ export async function listContextEvents(limit = 50): Promise<QueuedContextEvent[
 
 export async function removeContextEvents(eventIds: string[]): Promise<void> {
   if (eventIds.length === 0) return;
-  const db = await getDb();
-  const placeholders = eventIds.map(() => '?').join(', ');
-  await db.runAsync(`DELETE FROM context_queue WHERE event_id IN (${placeholders})`, ...eventIds);
+  return serializeWrite(async () => {
+    const db = await getDb();
+    const placeholders = eventIds.map(() => '?').join(', ');
+    await db.runAsync(`DELETE FROM context_queue WHERE event_id IN (${placeholders})`, ...eventIds);
+  });
 }
 
 export async function markContextFailure(eventId: string, error: string): Promise<void> {
-  const db = await getDb();
-  await db.runAsync(
-    'UPDATE context_queue SET attempts = attempts + 1, last_error = ? WHERE event_id = ?',
-    error.slice(0, 300),
-    eventId,
-  );
+  return serializeWrite(async () => {
+    const db = await getDb();
+    await db.runAsync(
+      'UPDATE context_queue SET attempts = attempts + 1, last_error = ? WHERE event_id = ?',
+      error.slice(0, 300),
+      eventId,
+    );
+  });
 }
 
 export async function contextQueueCount(): Promise<number> {
@@ -96,7 +102,9 @@ export async function contextQueueCount(): Promise<number> {
 
 /** Drops events that exhausted their retries, to stop unbounded growth. */
 export async function pruneDeadContextEvents(maxAttempts = 5): Promise<number> {
-  const db = await getDb();
-  const result = await db.runAsync('DELETE FROM context_queue WHERE attempts >= ?', maxAttempts);
-  return result.changes ?? 0;
+  return serializeWrite(async () => {
+    const db = await getDb();
+    const result = await db.runAsync('DELETE FROM context_queue WHERE attempts >= ?', maxAttempts);
+    return result.changes ?? 0;
+  });
 }

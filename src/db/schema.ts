@@ -113,6 +113,24 @@ export function getDb(): Promise<SQLiteTypes.SQLiteDatabase> {
   return dbPromise;
 }
 
+/**
+ * Serialises writes on the shared connection.
+ *
+ * expo-sqlite hands every caller the same connection, so a batch wrapped in
+ * `withTransactionAsync` and a concurrent single-row write collide with
+ *   "cannot start a transaction within a transaction"
+ * and the loser's changes are silently dropped. Queueing guarantees at most one
+ * statement or transaction is in flight.
+ */
+let writeChain: Promise<unknown> = Promise.resolve();
+
+export function serializeWrite<T>(task: () => Promise<T>): Promise<T> {
+  const next = writeChain.then(task, task);
+  // Keep the chain usable after a rejected task.
+  writeChain = next.catch(() => undefined);
+  return next;
+}
+
 /** Test/repair hook: drops every table and re-runs the migration. */
 export async function resetLocalDb(): Promise<void> {
   const db = await getDb();

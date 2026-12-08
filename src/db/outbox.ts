@@ -1,4 +1,4 @@
-import { getDb } from './schema';
+import { getDb, serializeWrite } from './schema';
 
 /**
  * Offline outbox.
@@ -46,27 +46,29 @@ export async function enqueueOutbox(input: {
   text: string;
   clientMessageId: string;
 }): Promise<OutboxItem> {
-  const db = await getDb();
-  const item: OutboxItem = {
-    id: `outbox-${input.clientMessageId}`,
-    threadId: input.threadId,
-    text: input.text,
-    clientMessageId: input.clientMessageId,
-    createdAt: new Date().toISOString(),
-    attempts: 0,
-  };
+  return serializeWrite(async () => {
+    const db = await getDb();
+    const item: OutboxItem = {
+      id: `outbox-${input.clientMessageId}`,
+      threadId: input.threadId,
+      text: input.text,
+      clientMessageId: input.clientMessageId,
+      createdAt: new Date().toISOString(),
+      attempts: 0,
+    };
 
-  await db.runAsync(
-    `INSERT INTO outbox (id, thread_id, text, client_message_id, created_at, attempts)
-     VALUES (?, ?, ?, ?, ?, 0)
-     ON CONFLICT(id) DO NOTHING`,
-    item.id,
-    item.threadId,
-    item.text,
-    item.clientMessageId,
-    item.createdAt,
-  );
-  return item;
+    await db.runAsync(
+      `INSERT INTO outbox (id, thread_id, text, client_message_id, created_at, attempts)
+       VALUES (?, ?, ?, ?, ?, 0)
+       ON CONFLICT(id) DO NOTHING`,
+      item.id,
+      item.threadId,
+      item.text,
+      item.clientMessageId,
+      item.createdAt,
+    );
+    return item;
+  });
 }
 
 /** Oldest first: a queue must preserve the user's typing order. */
@@ -80,17 +82,21 @@ export async function listOutbox(limit = 50): Promise<OutboxItem[]> {
 }
 
 export async function removeOutbox(id: string): Promise<void> {
+  return serializeWrite(async () => {
   const db = await getDb();
   await db.runAsync('DELETE FROM outbox WHERE id = ?', id);
+  });
 }
 
 export async function markOutboxFailure(id: string, error: string): Promise<void> {
+  return serializeWrite(async () => {
   const db = await getDb();
   await db.runAsync(
     'UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?',
     error.slice(0, 300),
     id,
   );
+  });
 }
 
 export async function outboxCount(): Promise<number> {

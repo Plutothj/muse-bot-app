@@ -1,5 +1,5 @@
 import type { ChatMessage } from '@/src/types/muse';
-import { getDb } from './schema';
+import { getDb, serializeWrite } from './schema';
 
 /**
  * Chat message persistence.
@@ -89,18 +89,17 @@ function fromRow(row: MessageRow): ChatMessage {
   };
 }
 
-/** Inserts or replaces one message (stream updates rewrite the same row). */
-export async function saveMessage(message: ChatMessage): Promise<void> {
-  const db = await getDb();
+const UPSERT_SQL = `INSERT INTO messages (id, thread_id, role, kind, content, payload_json, created_at, is_proactive, delivery_state)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+   ON CONFLICT(id) DO UPDATE SET
+     content = excluded.content,
+     payload_json = excluded.payload_json,
+     kind = excluded.kind,
+     delivery_state = excluded.delivery_state`;
+
+function upsertArgs(message: ChatMessage) {
   const row = toRow(message);
-  await db.runAsync(
-    `INSERT INTO messages (id, thread_id, role, kind, content, payload_json, created_at, is_proactive, delivery_state)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET
-       content = excluded.content,
-       payload_json = excluded.payload_json,
-       kind = excluded.kind,
-       delivery_state = excluded.delivery_state`,
+  return [
     row.id,
     row.threadId,
     row.role,
@@ -110,34 +109,26 @@ export async function saveMessage(message: ChatMessage): Promise<void> {
     row.createdAt,
     row.isProactive,
     row.deliveryState,
-  );
+  ] as const;
+}
+
+/** Inserts or replaces one message (stream updates rewrite the same row). */
+export async function saveMessage(message: ChatMessage): Promise<void> {
+  return serializeWrite(async () => {
+    const db = await getDb();
+    await db.runAsync(UPSERT_SQL, ...upsertArgs(message));
+  });
 }
 
 export async function saveMessages(messages: ChatMessage[]): Promise<void> {
   if (messages.length === 0) return;
-  const db = await getDb();
-  await db.withTransactionAsync(async () => {
-    for (const message of messages) {
-      const row = toRow(message);
-      await db.runAsync(
-        `INSERT INTO messages (id, thread_id, role, kind, content, payload_json, created_at, is_proactive, delivery_state)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           content = excluded.content,
-           payload_json = excluded.payload_json,
-           kind = excluded.kind,
-           delivery_state = excluded.delivery_state`,
-        row.id,
-        row.threadId,
-        row.role,
-        row.kind,
-        row.content,
-        row.payload,
-        row.createdAt,
-        row.isProactive,
-        row.deliveryState,
-      );
-    }
+  return serializeWrite(async () => {
+    const db = await getDb();
+    await db.withTransactionAsync(async () => {
+      for (const message of messages) {
+        await db.runAsync(UPSERT_SQL, ...upsertArgs(message));
+      }
+    });
   });
 }
 
