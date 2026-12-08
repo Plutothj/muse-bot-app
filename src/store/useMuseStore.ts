@@ -2,16 +2,6 @@ import { createMMKV } from 'react-native-mmkv';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
-import {
-  mockActivities,
-  mockArtifacts,
-  mockFeed,
-  mockGoals,
-  mockIdeas,
-  mockMessages,
-  mockPermissions,
-  mockStatus,
-} from './mockData';
 import type {
   ActivityEntry,
   AgentStatus,
@@ -64,6 +54,8 @@ type MuseState = {
   mergeMessages: (threadId: string, incoming: ChatMessage[]) => void;
   markFeedRead: (id: string) => void;
   addSideChat: (chat: SideChat) => void;
+  /** Replaces the side-chat list with the server's threads. */
+  setSideChats: (chats: SideChat[]) => void;
   renameSideChat: (id: string, title: string) => void;
   removeSideChat: (id: string) => void;
   dismissIdea: (id: string) => void;
@@ -81,29 +73,16 @@ type MuseState = {
   revokePermission: (id: string) => void;
 };
 
-const defaultSideChats: SideChat[] = [
-  {
-    id: 'side-trip',
-    title: '东京 5 日赏樱行程',
-    preview: '比价完成，等待你确认酒店',
-    state: 'running',
-    createdAt: new Date().toISOString(),
-  },
-  {
-    id: 'side-audit',
-    title: '12 月订阅与账单审计',
-    preview: '发现 2 笔重复订阅',
-    state: 'waiting',
-    createdAt: new Date().toISOString(),
-  },
-  {
-    id: 'side-run',
-    title: '半马训练配速复盘',
-    preview: '上周配速提升 8 秒',
-    state: 'idle',
-    createdAt: new Date().toISOString(),
-  },
-];
+/** Idle agent, zero tasks — the shape the server reports on a fresh session. */
+const emptyStatus: AgentStatus = {
+  state: 'idle',
+  statusText: '在线 · 随时待命',
+  activeTaskCount: 0,
+  pendingApprovalCount: 0,
+};
+
+// Populated from GET /v1/threads; no placeholder chats.
+const defaultSideChats: SideChat[] = [];
 
 export type ApprovalOutcomeHandler = (
   approvalId: string,
@@ -124,14 +103,16 @@ export function registerApprovalOutcomeHandler(handler: ApprovalOutcomeHandler):
 export const useMuseStore = create<MuseState>()(
   persist(
     (set) => ({
-      status: mockStatus,
-      messages: mockMessages,
-      ideas: mockIdeas,
-      goals: mockGoals,
-      feed: mockFeed,
-      artifacts: mockArtifacts,
-      activities: mockActivities,
-      permissions: mockPermissions,
+      // No seed data: every space is filled by the backend. Showing demo rows
+      // here made real responses look interleaved with fake ones.
+      status: emptyStatus,
+      messages: [],
+      ideas: [],
+      goals: [],
+      feed: [],
+      artifacts: [],
+      activities: [],
+      permissions: [],
       sideChats: defaultSideChats,
       activeThreadId: 'main',
       workflows: [],
@@ -171,6 +152,7 @@ export const useMuseStore = create<MuseState>()(
           ),
         })),
       addSideChat: (chat) => set((state) => ({ sideChats: [chat, ...state.sideChats] })),
+      setSideChats: (chats) => set({ sideChats: chats }),
       renameSideChat: (id, title) =>
         set((state) => ({
           sideChats: state.sideChats.map((chat) => (chat.id === id ? { ...chat, title } : chat)),
@@ -248,7 +230,9 @@ export const useMuseStore = create<MuseState>()(
         set((state) => ({ permissions: state.permissions.filter((item) => item.id !== id) })),
     }),
     {
-      name: 'muse-store-v3',
+      // v4: the seed mock data was removed. Bumping the key drops any cached
+      // transcript that still contains those fake rows.
+      name: 'muse-store-v4',
       storage,
     },
   ),

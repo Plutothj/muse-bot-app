@@ -100,6 +100,17 @@ export default function IdeasScreen() {
           ))}
         </ScrollView>
 
+        {visible.length === 0 ? (
+          <View style={styles.emptyState}>
+            <Text style={[styles.emptyTitle, { color: palette.textSecondary }]}>
+              暂时没有新想法
+            </Text>
+            <Text style={[styles.emptyBody, { color: palette.textTertiary }]}>
+              Muse 会在有值得做的事时提醒你
+            </Text>
+          </View>
+        ) : null}
+
         <AnimatePresence>
           {visible.map((idea) => (
             <SwipeableIdeaCard
@@ -257,6 +268,9 @@ const styles = StyleSheet.create({
   runText: { color: '#FFFFFF', ...Typography.caption, fontWeight: '600' },
   dismissButton: { paddingVertical: Spacing.sm },
   dismissText: { ...Typography.caption },
+  emptyState: { alignItems: 'center', paddingVertical: 64, gap: 8 },
+  emptyTitle: { fontSize: 15, fontWeight: '600' },
+  emptyBody: { fontSize: 13 },
   undoToast: {
     position: 'absolute',
     left: Spacing.md,

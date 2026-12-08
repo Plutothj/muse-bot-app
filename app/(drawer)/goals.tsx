@@ -117,6 +117,17 @@ export default function GoalsScreen() {
         </Pressable>
       </View>
 
+      {goals.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Text style={[styles.emptyTitle, { color: palette.textSecondary }]}>
+            还没有目标
+          </Text>
+          <Text style={[styles.emptyBody, { color: palette.textTertiary }]}>
+            在对话里告诉 Muse 你想达成什么，它会帮你拆解追踪
+          </Text>
+        </View>
+      ) : null}
+
       {goals.map((goal) => {
         const expanded = expandedId === goal.id;
         const linked = artifacts.filter((artifact) => goal.linkedArtifactIds.includes(artifact.id));
@@ -270,6 +281,9 @@ const styles = StyleSheet.create({
   title: { ...Typography.pageTitle },
   subtitle: { ...Typography.caption, marginTop: 4 },
   addButton: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  emptyState: { alignItems: 'center', paddingVertical: 64, gap: 8, paddingHorizontal: 24 },
+  emptyTitle: { fontSize: 15, fontWeight: '600' },
+  emptyBody: { fontSize: 13, textAlign: 'center', lineHeight: 20 },
   card: { borderWidth: 1, borderRadius: Radius.card, padding: Spacing.md, marginTop: Spacing.md },
   cardTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   cardTitle: { ...Typography.cardTitle },

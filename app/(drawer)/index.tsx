@@ -283,6 +283,21 @@ export default function ChatScreen() {
     }
   }
 
+  const emptyState = useMemo(
+    () =>
+      items.length === 0 ? (
+        <View style={styles.emptyChat}>
+          <Text style={[styles.emptyChatTitle, { color: palette.textSecondary }]}>
+            开始你的第一次对话
+          </Text>
+          <Text style={[styles.emptyChatBody, { color: palette.textTertiary }]}>
+            告诉我你想完成什么，剩下的交给我
+          </Text>
+        </View>
+      ) : null,
+    [items.length, palette.textSecondary, palette.textTertiary],
+  );
+
   const renderItem = useCallback(
     ({ item }: { item: TranscriptItem }) => (
       <MotiView
@@ -329,6 +344,7 @@ export default function ChatScreen() {
             if (isAtBottomRef.current) setShowJumpPill(false);
           }}
           scrollEventThrottle={16}>
+          {emptyState}
           {items.map((item) => (
             <View key={item.id}>{renderItem({ item })}</View>
           ))}
@@ -340,6 +356,7 @@ export default function ChatScreen() {
           renderItem={renderItem}
           keyExtractor={(item) => item.id}
           estimatedItemSize={72}
+          ListEmptyComponent={emptyState}
           style={styles.list}
           contentContainerStyle={[styles.listContent, { paddingTop: headerClearance }]}
           showsVerticalScrollIndicator={false}
@@ -441,4 +458,7 @@ const styles = StyleSheet.create({
   jumpWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   jumpPill: { borderRadius: FlatRadii.pill, paddingHorizontal: 16, paddingVertical: 8 },
   bottomFade: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  emptyChat: { alignItems: 'center', paddingTop: 120, paddingHorizontal: 40, gap: 8 },
+  emptyChatTitle: { fontSize: 15.5, fontWeight: '600' },
+  emptyChatBody: { fontSize: 13, textAlign: 'center', lineHeight: 20 },
 });

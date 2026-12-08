@@ -56,6 +56,17 @@ export default function FeedScreen() {
       <Text style={[styles.title, { color: palette.textPrimary }]}>动态</Text>
       <Text style={[styles.subtitle, { color: palette.textSecondary }]}>Muse 为你整理的定时简报</Text>
 
+      {feed.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Text style={[styles.emptyTitle, { color: palette.textSecondary }]}>
+            还没有简报
+          </Text>
+          <Text style={[styles.emptyBody, { color: palette.textTertiary }]}>
+            定时简报会在这里按时间归档
+          </Text>
+        </View>
+      ) : null}
+
       {feed.map((edition) => (
         <Pressable
           key={edition.id}
@@ -93,6 +104,9 @@ const styles = StyleSheet.create({
   content: { padding: Spacing.md, paddingBottom: 120 },
   title: { ...Typography.pageTitle },
   subtitle: { ...Typography.caption, marginTop: 4, marginBottom: Spacing.md },
+  emptyState: { alignItems: 'center', paddingVertical: 64, gap: 8 },
+  emptyTitle: { fontSize: 15, fontWeight: '600' },
+  emptyBody: { fontSize: 13 },
   card: { borderWidth: 1, borderRadius: Radius.card, padding: Spacing.md, marginBottom: Spacing.md },
   cardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   edition: { ...Typography.caption },
