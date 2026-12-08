@@ -50,7 +50,7 @@ export default function VoiceScreen() {
   const pulse = useSharedValue(0.9);
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const recorderState = useAudioRecorderState(recorder);
-  const { sendMessage, messages, status } = useMuseChat('main');
+  const { sendMessage, messages, status } = useMuseChat('main', 'voice');
 
   const playerRef = useRef<ReturnType<typeof createAudioPlayer> | null>(null);
   const phaseRef = useRef<Phase>('idle');
