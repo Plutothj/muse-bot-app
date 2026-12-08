@@ -9,13 +9,17 @@ import { useMuseStore } from '@/src/store/useMuseStore';
  * The store seeds itself from mock data so the UI is demoable offline; this hook
  * overwrites each space only when a real response arrives, so a failed request
  * never blanks the screen.
+ *
+ * Pass `enabled: false` before onboarding finishes: firing a dozen requests on
+ * the welcome screen surfaced transport errors as a toast on top of content the
+ * user hasn't opted into yet.
  */
-export function useServerSpacesSync(): void {
-  const ideas = useIdeasQuery();
-  const goals = useGoalsQuery();
-  const feed = useFeedQuery();
-  const library = useLibraryQuery();
-  const workflows = useWorkflowsQuery();
+export function useServerSpacesSync(enabled = true): void {
+  const ideas = useIdeasQuery(enabled);
+  const goals = useGoalsQuery(enabled);
+  const feed = useFeedQuery(enabled);
+  const library = useLibraryQuery(enabled);
+  const workflows = useWorkflowsQuery(enabled);
 
   useEffect(() => {
     if (ideas.data?.length) useMuseStore.setState({ ideas: ideas.data });

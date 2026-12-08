@@ -9,7 +9,9 @@ export const Colors = {
     textPrimary: '#111318',
     textSecondary: '#5B6270',
     textTertiary: '#8E96A4',
-    bubbleUserBg: '#111318',
+    // Muse blue per the interaction spec; was charcoal (#111318), which read
+    // as a generic "black button" instead of the brand.
+    bubbleUserBg: '#007AFF',
     bubbleUserText: '#FFFFFF',
     bubbleAgentBg: '#F3F4F6',
     bubbleAgentText: '#111318',

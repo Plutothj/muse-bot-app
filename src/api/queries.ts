@@ -55,9 +55,10 @@ export function useMessagesQuery(threadId: string, enabled = true) {
   });
 }
 
-export function useWorkflowsQuery() {
+export function useWorkflowsQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.workflows,
+    enabled,
     queryFn: async () => {
       const payload = await apiFetch<{ items?: WorkflowRecord[] }>('/v1/workflows');
       return payload.items ?? [];
@@ -85,33 +86,37 @@ export function useAgentStatusQuery(enabled = true) {
   });
 }
 
-export function useGoalsQuery() {
+export function useGoalsQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.goals,
+    enabled,
     queryFn: async () => unwrap(await apiFetch<ListResponse<GoalItem>>('/v1/goals')),
     retry: 1,
   });
 }
 
-export function useIdeasQuery() {
+export function useIdeasQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.ideas,
+    enabled,
     queryFn: async () => unwrap(await apiFetch<ListResponse<IdeaCard>>('/v1/ideas')),
     retry: 1,
   });
 }
 
-export function useFeedQuery() {
+export function useFeedQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.feed,
+    enabled,
     queryFn: async () => unwrap(await apiFetch<ListResponse<FeedEdition>>('/v1/feed')),
     retry: 1,
   });
 }
 
-export function useLibraryQuery() {
+export function useLibraryQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.library,
+    enabled,
     queryFn: async () => unwrap(await apiFetch<ListResponse<ArtifactRef>>('/v1/library')),
     retry: 1,
   });

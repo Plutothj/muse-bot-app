@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, StyleSheet, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { StyleSheet, View } from 'react-native';
 import Reanimated, {
   Easing as REasing,
   useAnimatedStyle,
+  useFrameCallback,
   useSharedValue,
   withRepeat,
+  withSequence,
+  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import Svg, {
@@ -33,49 +37,64 @@ export type MuseBallProps = {
 
 const BRAND_ORB = '#0A6BFF';
 
-/** Per-eye shape: openness 0..1 maps to the vertical radius. */
-function eyeRadii(side: EmotionEyeSide | undefined, base: EmotionEyeSide | undefined, blink: number) {
+/** Emotions that read as "smiling" get arc eyes instead of solid ovals. */
+const SMILE_IDS = new Set(['10', '33', '19']);
+
+/**
+ * Natural resting points the eyes drift between when nothing else is
+ * happening. Coordinates are in the 0..100 viewBox space.
+ *
+ * Amplitudes are deliberately larger than the per-emotion `anims` sine: this is
+ * the layer that reads as "the orb is turning its head to look around".
+ */
+const GLANCE_TARGETS = [
+  { x: 0, y: 0 }, // look at you
+  { x: 13, y: -3 }, // turn right
+  { x: -13, y: -4 }, // turn left
+  { x: 7, y: 5 }, // look down-right
+  { x: -7, y: 4 }, // look down-left
+  { x: 2, y: -9 }, // look up, thinking
+];
+
+type EyeGeometry = { cx: number; cy: number; rx: number; ry: number };
+
+function eyeGeometry(
+  cx: number,
+  side: EmotionEyeSide | undefined,
+  base: EmotionEyeSide | undefined,
+  fallbackOpenness: number,
+): EyeGeometry {
   const merged = { ...(base ?? {}), ...(side ?? {}) };
-  const openness = merged.open ?? 1;
+  const openness = merged.open ?? fallbackOpenness;
   const rx = 5.2 * (merged.scaleX ?? 1) * (0.92 + openness * 0.08);
-  const ry = 7.4 * (merged.scaleY ?? 1) * openness * blink;
-  return { rx: Math.max(0.6, rx), ry: Math.max(0.5, ry) };
+  const ry = 7.4 * (merged.scaleY ?? 1) * openness;
+  return {
+    cx: cx + (merged.x ?? 0) + (merged.lookX ?? 0) * 0.6,
+    cy: 47 + (merged.y ?? 0) + (merged.lookY ?? 0) * 0.6,
+    rx: Math.max(0.6, rx),
+    ry: Math.max(0.5, ry),
+  };
 }
 
-function EyeShape({
-  cx,
-  side,
-  base,
-  blink,
-  offsetX,
-  offsetY,
-}: {
-  cx: number;
-  side?: EmotionEyeSide;
-  base?: EmotionEyeSide;
-  blink: number;
-  offsetX: number;
-  offsetY: number;
-}) {
-  const merged = { ...(base ?? {}), ...(side ?? {}) };
-  const { rx, ry } = eyeRadii(side, base, blink);
-  const x = cx + (merged.x ?? 0) + (merged.lookX ?? 0) * 0.6 + offsetX;
-  const y = 47 + (merged.y ?? 0) + (merged.lookY ?? 0) * 0.6 + offsetY;
-  const rotate = merged.rotate ?? 0;
+function EyeMark({ geometry, smile }: { geometry: EyeGeometry; smile: boolean }) {
+  const { cx, cy, rx, ry } = geometry;
+  if (smile) {
+    // An upturned arc: the classic closed-happy-eye shape.
+    return (
+      <Path
+        d={`M${cx - rx} ${cy + ry * 0.45} Q${cx} ${cy - ry * 0.75} ${cx + rx} ${cy + ry * 0.45}`}
+        stroke="#FFFFFF"
+        strokeWidth={2.4}
+        strokeLinecap="round"
+        fill="none"
+      />
+    );
+  }
+  return <Ellipse cx={cx} cy={cy} rx={rx} ry={ry} fill="#FFFFFF" />;
+}
 
-  // `transform` string keeps rotation working on both native and web
-  // (`origin`/`rotation` props emit an invalid DOM attribute on web).
-  const transform = rotate ? `rotate(${rotate} ${x} ${y})` : undefined;
-
+function SvgZzz({ x, y, opacity }: { x: number; y: number; opacity: number }) {
   return (
-    <G transform={transform}>
-      <Ellipse cx={x} cy={y} rx={rx} ry={ry} fill="#FFFFFF" />
-    </G>
-  );
-}
-
-/** Two diagonal strokes — used for error/pained brows. */
-function SvgZzz({ x, y, opacity }: { x: number; y: number; opacity: number }) {  return (
     <G opacity={opacity}>
       <Path
         d={`M${x} ${y} h7 l-7 7 h7`}
@@ -101,11 +120,13 @@ function SvgZzz({ x, y, opacity }: { x: number; y: number; opacity: number }) { 
 function Confetti({ strength }: { strength: number }) {
   const rays = Array.from({ length: 10 }, (_, index) => {
     const angle = (Math.PI * 2 * index) / 10 - Math.PI / 2;
-    const inner = 50 + Math.cos(angle) * 49;
-    const innerY = 50 + Math.sin(angle) * 49;
-    const outer = 50 + Math.cos(angle) * 56;
-    const outerY = 50 + Math.sin(angle) * 56;
-    return { inner, innerY, outer, outerY, index };
+    return {
+      index,
+      inner: 50 + Math.cos(angle) * 49,
+      innerY: 50 + Math.sin(angle) * 49,
+      outer: 50 + Math.cos(angle) * 56,
+      outerY: 50 + Math.sin(angle) * 56,
+    };
   });
 
   return (
@@ -137,41 +158,192 @@ export function MuseBall({
 }: MuseBallProps) {
   const spec: Emotion = emotionById(emotion);
   const shades = orbShades(color);
-  const [blink, setBlink] = useState(1);
-  const [gaze, setGaze] = useState({ x: 0, y: 0 });
-  const [breathScale, setBreathScale] = useState(1);
-  const breath = useRef(new Animated.Value(1)).current;
-  const [layout, setLayout] = useState({ width: size, height: size });
   const [uid] = useState(() => `mb${(gradientSeed += 1)}`);
+  const [pressed, setPressed] = useState(false);
 
-  const breatheAmount = spec.body.breathe ?? 0.012;
-  const eyeOpenness = (spec.eyes.both?.open ?? 1);
-  const hasZzz = Boolean(spec.body.zzz);
-  const confetti = spec.body.confetti ?? 0;
+  const smile = SMILE_IDS.has(spec.id);
+  const eyeFallbackOpenness = spec.openness ?? 1;
+  const leftEye = eyeGeometry(38.5, spec.eyes.left ?? spec.eyes.both, spec.eyes.both, eyeFallbackOpenness);
+  const rightEye = eyeGeometry(61.5, spec.eyes.right ?? spec.eyes.both, spec.eyes.both, eyeFallbackOpenness);
 
-  // Gaze drift and the sleeping "zzz" fade are continuous animations, so they
-  // run on the UI thread via Reanimated instead of setInterval + setState
-  // (AGENTS.md forbids timer-driven animation).
-  const rollX = useSharedValue(0);
+  // ---------------------------------------------------------------------------
+  // Shared values — every animation below is driven on the UI thread. Nothing
+  // here triggers a React re-render, which matters because the header orb is
+  // mounted for the whole session.
+  // ---------------------------------------------------------------------------
+
+  /** Breathing scale, 1 → 1 + amplitude. */
+  const breath = useSharedValue(1);
+  /** Random-glance target offsets (viewBox units). */
+  const glanceX = useSharedValue(0);
+  const glanceY = useSharedValue(0);
+  /** Contributions coming from the emotion's declarative `anims` table. */
+  const animX = useSharedValue(0);
+  const animY = useSharedValue(0);
+  const animRot = useSharedValue(0);
+  const animJitterX = useSharedValue(0);
+  const animPulse = useSharedValue(1);
+  /** 1 = open, ~0.06 = closed. */
+  const blink = useSharedValue(1);
+  /** Tap squash & stretch. */
+  const squashX = useSharedValue(1);
+  const squashY = useSharedValue(1);
+  /** 1 while the finger is dragging the gaze, so idle glancing yields. */
+  const pointerActive = useSharedValue(0);
   const zzzOpacity = useSharedValue(0);
-  const idleDrift = useSharedValue(0);
 
+  const unit = size / 100;
+
+  // --- breathing -------------------------------------------------------------
   useEffect(() => {
-    if (!interactive || gaze.x !== 0 || gaze.y !== 0) {
-      // Pointer is driving the gaze; stop drifting.
-      idleDrift.value = withTiming(0, { duration: 200 });
-      return;
-    }
-    if (spec.gaze === false) return;
-    idleDrift.value = withRepeat(
-      withTiming(1, { duration: 2400, easing: REasing.inOut(REasing.ease) }),
+    const amplitude = Math.max(0.004, spec.body.breathe ?? 0.012);
+    breath.value = withRepeat(
+      withTiming(1 + amplitude * 3, {
+        duration: 2200,
+        easing: REasing.inOut(REasing.ease),
+      }),
       -1,
       true,
     );
-  }, [interactive, spec.gaze, gaze.x, gaze.y, idleDrift]);
+  }, [breath, spec.body.breathe]);
 
+  // --- declarative anims (sine / scan / jitter / pulse) ----------------------
+  // The 32 emotion entries each carry an `anims` list describing how they move
+  // (glance, scan, jitter, pulse). These were previously declared but never
+  // executed, which is why the orb read as a static sticker.
+  const anims = spec.anims;
+  useFrameCallback((info) => {
+    if (anims.length === 0) {
+      animX.value = 0;
+      animY.value = 0;
+      animRot.value = 0;
+      animJitterX.value = 0;
+      animPulse.value = 1;
+      return;
+    }
+
+    const t = (info.timestamp ?? 0) / 1000;
+    let x = 0;
+    let y = 0;
+    let rot = 0;
+    let jitter = 0;
+    let pulse = 1;
+
+    for (const anim of anims) {
+      const amp = anim.amp ?? 0;
+      const phase = anim.phase ?? 0;
+
+      if (anim.type === 'sine' || anim.type === 'scan') {
+        const period = Math.max(0.2, (anim.period ?? 3000) / 1000);
+        const wave = Math.sin((t / period) * Math.PI * 2 + phase) * amp;
+        if (anim.prop === 'lookX') x += wave;
+        else if (anim.prop === 'lookY') y += wave;
+        else if (anim.prop === 'y') y += wave;
+        else if (anim.prop === 'x') jitter += wave;
+        else if (anim.prop === 'rotate') rot += wave;
+      } else if (anim.type === 'jitter') {
+        const speed = anim.speed ?? 8;
+        // Two out-of-phase waves approximate a jitter without a random source.
+        const wave = (Math.sin(t * speed) + Math.sin(t * speed * 1.7 + phase)) * 0.5 * amp;
+        if (anim.prop === 'x') jitter += wave;
+        else if (anim.prop === 'rotate') rot += wave;
+        else if (anim.prop === 'lookX') x += wave;
+        else if (anim.prop === 'lookY') y += wave;
+      } else if (anim.type === 'pulse') {
+        const period = Math.max(0.2, (anim.period ?? 1000) / 1000);
+        pulse += Math.sin((t / period) * Math.PI * 2) * (anim.amp ?? 0.05);
+      }
+    }
+
+    animX.value = x;
+    animY.value = y;
+    animRot.value = rot;
+    animJitterX.value = jitter;
+    animPulse.value = pulse;
+  }, anims.length > 0);
+
+  // --- random glance state machine ------------------------------------------
+  // Runs on the JS thread but only *schedules* springs; the movement itself is
+  // interpolated by Reanimated on the UI thread.
+  const glanceIndex = useRef(0);
   useEffect(() => {
-    if (!hasZzz) {
+    if (spec.gaze === false) return;
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const schedule = () => {
+      if (cancelled) return;
+      // Walk the target list with a little randomness so the rhythm never
+      // feels metronomic.
+      glanceIndex.current = Math.floor(Math.random() * GLANCE_TARGETS.length);
+      const target = GLANCE_TARGETS[glanceIndex.current];
+
+      glanceX.value = withSpring(target.x, { damping: 16, stiffness: 85, mass: 1 });
+      glanceY.value = withSpring(target.y, { damping: 16, stiffness: 85, mass: 1 });
+
+      // Hold, then drift back toward the viewer before the next glance.
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        glanceX.value = withSpring(target.x * 0.35, { damping: 18, stiffness: 70 });
+        glanceY.value = withSpring(target.y * 0.35, { damping: 18, stiffness: 70 });
+        timer = setTimeout(schedule, 700 + Math.random() * 900);
+      }, 900 + Math.random() * 900);
+    };
+
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [spec.gaze, glanceX, glanceY]);
+
+  // --- blink loop ------------------------------------------------------------
+  useEffect(() => {
+    if (spec.blinkMs === null) {
+      // Emotion wants the lids held at a fixed openness.
+      blink.value = eyeFallbackOpenness < 0.2 ? 0.08 : 1;
+      return;
+    }
+
+    const [minMs, maxMs] = spec.blinkMs ?? [6000, 14000];
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const closeOnce = () => {
+      // Fast close, slight overshoot on the way back open — reads as physical.
+      blink.value = withSequence(
+        withTiming(0.06, { duration: 70, easing: REasing.in(REasing.quad) }),
+        withTiming(1.08, { duration: 90, easing: REasing.out(REasing.quad) }),
+        withTiming(1, { duration: 80 }),
+      );
+    };
+
+    const schedule = () => {
+      if (cancelled) return;
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        closeOnce();
+        // Roughly one blink in seven is a double blink.
+        if (Math.random() < 0.15) {
+          setTimeout(() => {
+            if (!cancelled) closeOnce();
+          }, 220);
+        }
+        schedule();
+      }, minMs + Math.random() * Math.max(1, maxMs - minMs));
+    };
+
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [spec.blinkMs, eyeFallbackOpenness, blink]);
+
+  // --- sleeping zzz ----------------------------------------------------------
+  useEffect(() => {
+    if (!spec.body.zzz) {
       zzzOpacity.value = withTiming(0, { duration: 300 });
       return;
     }
@@ -180,98 +352,71 @@ export function MuseBall({
       -1,
       true,
     );
-  }, [hasZzz, zzzOpacity]);
+  }, [spec.body.zzz, zzzOpacity]);
 
-  // Breathing loop, amplitude driven by the emotion's `breathe` value.
-  useEffect(() => {
-    const amplitude = Math.max(0.004, breatheAmount);
-    const animation = Animated.loop(
-      Animated.sequence([
-        Animated.timing(breath, {
-          toValue: 1 + amplitude * 3,
-          duration: 2200,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-        Animated.timing(breath, {
-          toValue: 1,
-          duration: 2200,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-      ]),
+  // --- tap: haptic + squash & stretch ---------------------------------------
+  const bounce = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    squashX.value = withSequence(
+      withTiming(1.12, { duration: 90 }),
+      withTiming(0.95, { duration: 110 }),
+      withTiming(1, { duration: 130 }),
     );
-    animation.start();
-    return () => animation.stop();
-  }, [breath, breatheAmount]);
+    squashY.value = withSequence(
+      withTiming(0.88, { duration: 90 }),
+      withTiming(1.06, { duration: 110 }),
+      withTiming(1, { duration: 130 }),
+    );
+    // Eyes widen briefly — the classic "boop" reaction.
+    blink.value = withSequence(
+      withTiming(1.25, { duration: 100 }),
+      withTiming(1, { duration: 180 }),
+    );
+  }, [blink, squashX, squashY]);
 
-  useEffect(() => {
-    breath.stopAnimation((value) => setBreathScale(value));
-    const id = breath.addListener(({ value }) => setBreathScale(value));
-    return () => breath.removeListener(id);
-  }, [breath]);
-
-  // Idle blink loop. Longer intervals for calm/sleep states.
-  useEffect(() => {
-    const [minMs, maxMs] = spec.blinkMs ?? [9000, 14000];
-    if (spec.blinkMs === null) {
-      setBlink(eyeOpenness < 0.2 ? 0.16 : 1);
-      return;
-    }
-    let hideTimer: ReturnType<typeof setTimeout> | undefined;
-    let blinkTimer: ReturnType<typeof setTimeout> | undefined;
-    const schedule = () => {
-      blinkTimer = setTimeout(() => {
-        setBlink(0.12);
-        hideTimer = setTimeout(() => {
-          setBlink(1);
-          schedule();
-        }, 120);
-      }, minMs + Math.random() * Math.max(1, maxMs - minMs));
+  // --- styles ----------------------------------------------------------------
+  const bodyStyle = useAnimatedStyle(() => {
+    const baseRotate = spec.body.rotate ?? 0;
+    // Eyes leading the turn tug the whole head a few degrees behind them —
+    // this eye/head coupling is what sells the "turning" illusion.
+    const headTilt = glanceX.value * 0.85;
+    return {
+      transform: [
+        { translateX: (animJitterX.value + glanceX.value * 0.22) * unit },
+        { translateY: ((spec.body.y ?? 0) + glanceY.value * 0.18) * unit },
+        { scaleX: squashX.value },
+        { scaleY: squashY.value * breath.value * (spec.body.scale ?? 1) },
+        { rotate: `${baseRotate + animRot.value + headTilt}deg` },
+      ],
     };
-    schedule();
-    return () => {
-      if (blinkTimer) clearTimeout(blinkTimer);
-      if (hideTimer) clearTimeout(hideTimer);
+  });
+
+  const eyeStyle = useAnimatedStyle(() => {
+    const x = glanceX.value + animX.value;
+    const y = glanceY.value + animY.value;
+    // Foreshortening: looking to one side compresses the eye pair slightly,
+    // which is what sells the "sphere turning" illusion.
+    const squash = 1 - Math.min(0.12, Math.abs(x) * 0.012);
+    const pulse = animPulse.value;
+    return {
+      transform: [
+        { translateX: x * unit },
+        { translateY: y * unit },
+        { scaleX: squash * pulse },
+        { scaleY: blink.value * pulse },
+      ],
     };
-  }, [spec.blinkMs, eyeOpenness]);
-
-  // Idle gaze drifting (glance pattern), unless the pointer is driving it.
-
-  // zzz fades in for sleeping states.
-
-  const bodyRotate = (spec.body.rotate ?? 0) + (gaze.x * 0.6);
-  const bodyY = spec.body.y ?? 0;
-  const bodyScale = (spec.body.scale ?? 1) * breathScale;
-
-  // Roll is applied on the UI thread; the static rotation stays in style.
-  const bodyStyle = useAnimatedStyle(() => ({
-    transform: [
-      { scale: bodyScale },
-      { rotate: `${bodyRotate + idleDrift.value * 1.2}deg` },
-      { translateY: bodyY },
-    ],
-  }));
+  });
 
   const zzzStyle = useAnimatedStyle(() => ({ opacity: zzzOpacity.value }));
 
   return (
-    <View
-      style={{ width: size, height: size }}
-      onLayout={(event) => setLayout(event.nativeEvent.layout)}
-      onTouchMove={(event) => {
-        if (!interactive || spec.gaze === false) return;
-        const { locationX, locationY } = event.nativeEvent;
-        setGaze({
-          x: Math.max(-1, Math.min(1, (locationX / layout.width - 0.5) * 2)),
-          y: Math.max(-1, Math.min(1, (locationY / layout.height - 0.5) * 2)),
-        });
-      }}
-      onTouchEnd={() => setGaze({ x: 0, y: 0 })}>
+    <View style={{ width: size, height: size }}>
       <Reanimated.View style={[{ flex: 1 }, bodyStyle]}>
+        {/* Sphere, shadow and highlight. Eyes live in their own layer so they
+            can move independently of the body's rotation. */}
         <Svg width="100%" height="100%" viewBox="0 0 100 100">
           <Defs>
-            {/* Monochrome sphere shading — single hue, light from upper-left. */}
             <RadialGradient id={`${uid}-body`} cx="33%" cy="28%" r="76%">
               <Stop offset="0" stopColor={shades.highlight} />
               <Stop offset="0.38" stopColor={shades.light} />
@@ -287,12 +432,16 @@ export function MuseBall({
 
           <Ellipse cx={50} cy={92} rx={26} ry={4.5} fill="#000000" fillOpacity={0.09} />
 
-          {confetti > 0 ? <Confetti strength={confetti} /> : null}
+          {spec.body.confetti ? <Confetti strength={spec.body.confetti} /> : null}
 
           <Circle cx={50} cy={50} r={46} fill={`url(#${uid}-body)`} />
 
           {/* Terminator crescent on the lower-right edge. */}
-          <Path d="M50 4 A46 46 0 0 1 50 96 A46 46 0 0 0 50 4" fill={shades.deepest} fillOpacity={0.26} />
+          <Path
+            d="M50 4 A46 46 0 0 1 50 96 A46 46 0 0 0 50 4"
+            fill={shades.deepest}
+            fillOpacity={0.26}
+          />
 
           {/* Lit rim. */}
           <Path
@@ -320,34 +469,55 @@ export function MuseBall({
               transform="rotate(-90 50 50)"
             />
           ) : null}
-
-          <EyeShape
-            cx={38.5}
-            side={spec.eyes.left ?? spec.eyes.both}
-            base={spec.eyes.both}
-            blink={blink}
-            offsetX={gaze.x * 1.8}
-            offsetY={gaze.y * 1.2}
-          />
-          <EyeShape
-            cx={61.5}
-            side={spec.eyes.right ?? spec.eyes.both}
-            base={spec.eyes.both}
-            blink={blink}
-            offsetX={gaze.x * 1.8}
-            offsetY={gaze.y * 1.2}
-          />
         </Svg>
 
-        {/* Sleep glyph lives outside the Svg so it isn't clipped by the viewBox. */}
-        {hasZzz ? (
-          <Reanimated.View style={[styles.zzz, zzzStyle]} pointerEvents="none">
-            <Svg width="28" height="22" viewBox="0 0 28 22">
-              <SvgZzz x={2} y={14} opacity={1} />
-            </Svg>
-          </Reanimated.View>
-        ) : null}
+        {/* Face layer: translated/squashed independently for the 3D turn. */}
+        <Reanimated.View
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFill, eyeStyle]}>
+          <Svg width="100%" height="100%" viewBox="0 0 100 100">
+            <EyeMark geometry={leftEye} smile={smile} />
+            <EyeMark geometry={rightEye} smile={smile} />
+          </Svg>
+        </Reanimated.View>
       </Reanimated.View>
+
+      {/* Sleep glyph lives outside the body so it isn't tilted by the head. */}
+      {spec.body.zzz ? (
+        <Reanimated.View style={[styles.zzz, zzzStyle]} pointerEvents="none">
+          <Svg width="28" height="22" viewBox="0 0 28 22">
+            <SvgZzz x={2} y={14} opacity={1} />
+          </Svg>
+        </Reanimated.View>
+      ) : null}
+
+      {/* Touch target: drag to lead the gaze, tap to bounce. */}
+      <View
+        style={StyleSheet.absoluteFill}
+        onStartShouldSetResponder={() => interactive}
+        onResponderGrant={() => {
+          pointerActive.value = 1;
+          setPressed(true);
+        }}
+        onResponderMove={(event) => {
+          if (!interactive || spec.gaze === false) return;
+          const { locationX, locationY } = event.nativeEvent;
+          const nx = Math.max(-1, Math.min(1, (locationX / size - 0.5) * 2));
+          const ny = Math.max(-1, Math.min(1, (locationY / size - 0.5) * 2));
+          // Drag pulls the gaze around; cancel any in-flight glance spring.
+          glanceX.value = withSpring(nx * 9, { damping: 20, stiffness: 220 });
+          glanceY.value = withSpring(ny * 7, { damping: 20, stiffness: 220 });
+        }}
+        onResponderRelease={() => {
+          pointerActive.value = 0;
+          if (pressed) bounce();
+          setPressed(false);
+        }}
+        onResponderTerminate={() => {
+          pointerActive.value = 0;
+          setPressed(false);
+        }}
+      />
     </View>
   );
 }

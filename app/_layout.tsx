@@ -4,9 +4,9 @@ import { BottomSheetModalProvider } from '@gorhom/bottom-sheet';
 import { PortalHost } from '@rn-primitives/portal';
 import { ThemeProvider } from '@react-navigation/native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Stack } from 'expo-router';
+import { Stack, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 
@@ -23,6 +23,7 @@ import { dropPendingCall, takePendingCall } from '@/src/services/context/pending
 import { onApprovalAction, registerApprovalCategory } from '@/src/notifications';
 import { resolveCloudApproval } from '@/src/services/context/resolveCloudApproval';
 import { registerApprovalOutcomeHandler, useMuseStore } from '@/src/store/useMuseStore';
+import { loadOnboarding } from '@/src/store/useOnboardingStore';
 
 export { ErrorBoundary } from 'expo-router';
 
@@ -98,9 +99,18 @@ export default function RootLayout() {
  * useQuery, and a hook invoked above the provider cannot see its context.
  */
 function AppShell({ colorScheme }: { colorScheme: 'light' | 'dark' }) {
-  useAgentStatusPolling(5000);
+  const pathname = usePathname();
+
+  // The onboarding flag lives in MMKV, not in a store, so re-read it whenever
+  // the route changes — finishing onboarding ends with router.replace('/'),
+  // which is enough to flip this without a subscription.
+  const onboarded = useMemo(() => loadOnboarding().hasCompletedOnboarding, [pathname]);
+
+  useAgentStatusPolling(5000, onboarded);
   // Server is the source of truth for the drawer spaces once reachable.
-  useServerSpacesSync();
+  // Held back until onboarding finishes: a dozen failing requests on the
+  // welcome screen only produced a transport-error toast over the UI.
+  useServerSpacesSync(onboarded);
 
   return (
     <BottomSheetModalProvider>

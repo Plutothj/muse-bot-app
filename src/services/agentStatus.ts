@@ -25,8 +25,9 @@ export async function fetchAgentStatus(): Promise<AgentStatusPayload | null> {
   }
 }
 
-export function useAgentStatusPolling(intervalMs = 5000): void {
+export function useAgentStatusPolling(intervalMs = 5000, enabled = true): void {
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
 
     async function tick() {
@@ -49,5 +50,5 @@ export function useAgentStatusPolling(intervalMs = 5000): void {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [intervalMs]);
+  }, [intervalMs, enabled]);
 }
