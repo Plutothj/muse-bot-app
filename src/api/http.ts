@@ -132,4 +132,23 @@ export function apiStream(path: string, options: ApiRequestOptions = {}): Promis
     body: buildBody(options),
     signal,
   });
+}
+
+/**
+ * Raw authenticated fetch, for binary and multipart endpoints.
+ *
+ * `apiFetch` assumes JSON in both directions, which breaks on audio streams and
+ * FormData uploads. This returns the untouched Response so callers can read
+ * `.arrayBuffer()` (TTS) or `.json()` (ASR) themselves.
+ */
+export function fetchWithAuth(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers: Record<string, string> = {
+    ...(init.headers as Record<string, string> | undefined),
+  };
+  const token = authTokenProvider();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  // Never set Content-Type for FormData: fetch must add the boundary itself.
+  if (init.body instanceof FormData) delete headers['Content-Type'];
+
+  return expoFetch(`${BASE_URL}${path}`, { ...init, headers });
 }
