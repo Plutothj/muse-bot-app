@@ -1,3 +1,8 @@
+import { createContext, useContext, useMemo, useRef, type ComponentRef, type RefObject } from 'react';
+import type { View } from 'react-native';
+
+/** The view instance type for the transcript container (New Architecture). */
+type BlurTargetInstance = ComponentRef<typeof View>;
 import { create } from 'zustand';
 
 type ComposerUiState = {
@@ -56,8 +61,23 @@ export function useComposerUi() {
   };
 }
 
+/**
+ * Carries the ref of the BlurTargetView that the composer's BlurView samples.
+ *
+ * expo-blur on Android needs an explicit `blurTarget` ref; without one it logs
+ * a warning and silently falls back to no blur at all. The chat screen wraps
+ * its transcript in <BlurTargetView> and publishes the ref here.
+ */
+const BlurTargetContext = createContext<RefObject<BlurTargetInstance | null> | null>(null);
+
+export function useComposerBlurTarget(): RefObject<BlurTargetInstance | null> | null {
+  return useContext(BlurTargetContext);
+}
+
 export function ComposerUiProvider({ children }: { children: React.ReactNode }) {
-  return <>{children}</>;
+  const blurTargetRef = useRef<BlurTargetInstance | null>(null);
+  const value = useMemo(() => blurTargetRef, []);
+  return <BlurTargetContext.Provider value={value}>{children}</BlurTargetContext.Provider>;
 }
 
 export const LayoutMetrics = {

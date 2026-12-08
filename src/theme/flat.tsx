@@ -4,15 +4,17 @@ export const FlatPalette = {
   light: {
     canvas: '#FFFFFF',
     surface: '#FFFFFF',
-    surfaceAlt: '#F5F6F8',
+    surfaceAlt: '#F3F5F8',
     bubbleUser: '#0A6BFF',
     bubbleUserText: '#FFFFFF',
-    bubbleAgent: '#F5F6F8',
+    // Cool grey on the white canvas: enough separation to read as a bubble,
+    // no border — three layers of grey was what made the screen feel muddy.
+    bubbleAgent: '#F3F5F8',
     bubbleAgentText: '#111318',
     text: '#111318',
     textSecondary: '#6B7280',
     textTertiary: '#9AA0AA',
-    border: '#E9EBEF',
+    border: '#EAECEF',
     borderStrong: '#D7DAE0',
     primary: '#0A6BFF',
     primaryPressed: '#0052CC',
@@ -23,6 +25,13 @@ export const FlatPalette = {
     warningSoft: '#FFF4E0',
     danger: '#E5484D',
     tabActive: '#EAF1FF',
+    /** Floating composer: frosted white pill over the scrolling transcript. */
+    glassFill: 'rgba(255,255,255,0.78)',
+    glassBorder: 'rgba(255,255,255,0.95)',
+    glassRim: 'rgba(15,23,42,0.06)',
+    glassShadow: '#0F172A',
+    /** Bottom fade so messages dissolve under the composer instead of clipping. */
+    fadeTo: 'rgba(255,255,255,0.92)',
   },
   dark: {
     canvas: '#0B0C0F',
@@ -46,6 +55,11 @@ export const FlatPalette = {
     warningSoft: '#2A2113',
     danger: '#F87171',
     tabActive: '#15233A',
+    glassFill: 'rgba(24,27,34,0.72)',
+    glassBorder: 'rgba(255,255,255,0.12)',
+    glassRim: 'rgba(255,255,255,0.08)',
+    glassShadow: '#000000',
+    fadeTo: 'rgba(11,12,15,0.92)',
   },
 } as const;
 

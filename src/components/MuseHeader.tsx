@@ -5,7 +5,8 @@ import { router } from 'expo-router';
 import { AudioLines, PanelLeft, SlidersHorizontal } from 'lucide-react-native';
 import { MotiView } from 'moti';
 import type React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { MuseBall } from '@/src/components/museBall/MuseBall';
 import { emotionForState } from '@/src/services/agentStatus';
@@ -63,6 +64,7 @@ export function MuseHeader({
 }) {
   const scheme = useColorScheme();
   const palette = Colors[scheme];
+  const insets = useSafeAreaInsets();
   const status = useMuseStore((s) => s.status);
   const running = status.state === 'thinking' || status.state === 'working';
   const waiting = status.state === 'waiting_approval';
@@ -70,8 +72,26 @@ export function MuseHeader({
   const avatar = <MuseBall emotion={emotionForState(status.state)} size={38} />;
 
   return (
-    <BlurView intensity={70} tint={scheme === 'dark' ? 'dark' : 'light'} style={styles.header}>
-      <View style={[styles.content, { borderBottomColor: palette.borderSubtle }]}>
+    <BlurView
+      intensity={60}
+      tint={scheme === 'dark' ? 'dark' : 'light'}
+      blurMethod={Platform.OS === 'android' ? 'dimezisBlurView' : undefined}
+      style={[
+        styles.header,
+        {
+          // The blur material must extend all the way under the status bar;
+          // padding on the header (not on the row) is what stops the system
+          // clock from being clipped by a white band.
+          paddingTop: insets.top,
+          backgroundColor:
+            scheme === 'dark' ? 'rgba(11,12,15,0.78)' : 'rgba(255,255,255,0.82)',
+        },
+      ]}>
+      <View
+        style={[
+          styles.content,
+          { borderBottomColor: palette.borderSubtle },
+        ]}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="打开导航"
@@ -109,16 +129,17 @@ export function MuseHeader({
               <StatusDot palette={palette} state={status.state} />
               <MotiView
                 key={status.statusText}
-                from={{ opacity: 0, translateY: 8 }}
+                from={{ opacity: 0, translateY: 4 }}
                 animate={{ opacity: 1, translateY: 0 }}
-                transition={{ type: 'timing', duration: 220 } as any}
-                style={{ flex: 1 }}>
+                transition={{ type: 'timing', duration: 200 } as any}
+                style={{ flex: 1, minWidth: 0 }}>
                 <Text
                   style={[
                     styles.status,
                     { color: waiting ? palette.statusWarning : palette.textSecondary },
                   ]}
-                  numberOfLines={1}>
+                  numberOfLines={1}
+                  ellipsizeMode="tail">
                   {status.statusText}
                 </Text>
               </MotiView>
@@ -138,9 +159,10 @@ export function MuseHeader({
 }
 
 const styles = StyleSheet.create({
-  header: { width: '100%' },
+  header: { width: '100%', overflow: 'hidden' },
   content: {
-    height: 64,
+    minHeight: 56,
+    paddingVertical: 8,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: Spacing.md,
@@ -161,12 +183,22 @@ const styles = StyleSheet.create({
   identity: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: Spacing.sm },
   // Single-hue running ring: a solid brand-colored outline, no gradient sweep.
   aura: { padding: 2, borderRadius: Radius.pill, borderWidth: 2 },
-  avatar: { width: 38, height: 38, borderRadius: 19, overflow: 'hidden' },
-  avatarInner: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  avatarText: { color: '#FFFFFF', fontSize: 17, fontWeight: '700', letterSpacing: -0.5 },
-  identityText: { flex: 1 },
-  name: { fontSize: 17, fontWeight: '700', letterSpacing: -0.3 },
+  identityText: { flex: 1, justifyContent: 'center', minWidth: 0 },
+  name: {
+    fontSize: 17,
+    lineHeight: 21,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+    includeFontPadding: false,
+  },
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
   dot: { width: 6, height: 6, borderRadius: 3 },
-  status: { ...Typography.headerStatus, flex: 1 },
+  status: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '500',
+    // `flex: 1` inside a column MotiView collapsed the text box and clipped the
+    // descenders; the row above already owns the horizontal flex.
+    includeFontPadding: false,
+  },
 });

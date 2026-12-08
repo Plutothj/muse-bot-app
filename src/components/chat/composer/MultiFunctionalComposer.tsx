@@ -1,3 +1,4 @@
+import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
 import {
   ExpoSpeechRecognitionModule,
@@ -35,7 +36,8 @@ import {
 } from 'react-native';
 import Animated, { LinearTransition } from 'react-native-reanimated';
 
-import { LayoutMetrics, useComposerUi } from './ComposerUi';
+import { useColorScheme } from '@/components/useColorScheme';
+import { LayoutMetrics, useComposerBlurTarget, useComposerUi } from './ComposerUi';
 import { FlatRadii, useFlatPalette } from '@/src/theme/flat';
 import { MotionPresets } from '@/src/theme/motion';
 
@@ -125,6 +127,8 @@ export function MultiFunctionalComposer({
   onAcceptClipboard,
 }: Props) {
   const palette = useFlatPalette();
+  const isDark = useColorScheme() === 'dark';
+  const blurTarget = useComposerBlurTarget();
   const ui = useComposerUi();
   const [focused, setFocused] = useState(false);
   const [transcript, setTranscript] = useState('');
@@ -405,21 +409,47 @@ export function MultiFunctionalComposer({
         )}
       </AnimatePresence>
 
-      <Animated.View
-        layout={LinearTransition.springify().damping(24).stiffness(320)}
+      {/* Floating frosted capsule.
+          On Android, expo-blur only blurs when `blurMethod` is set — the
+          default 'none' renders a flat translucent rectangle, which is why the
+          composer previously looked like a plain grey box. */}
+      <View
         style={[
-          styles.bar,
-          {
-            backgroundColor: palette.surfaceAlt,
-            borderColor: focused ? palette.primary : palette.border,
-          },
+          styles.barShadow,
+          { shadowColor: palette.glassShadow },
+          focused && { shadowOpacity: 0.14 },
         ]}>
+        <Animated.View
+          layout={LinearTransition.springify().damping(24).stiffness(320)}
+          style={[
+            styles.bar,
+            {
+              borderColor: focused ? palette.primary : palette.glassBorder,
+            },
+          ]}>
+          <BlurView
+            intensity={60}
+            tint={isDark ? 'dark' : 'light'}
+            blurMethod={Platform.OS === 'android' ? 'dimezisBlurView' : undefined}
+            blurTarget={blurTarget ?? undefined}
+            style={[StyleSheet.absoluteFill, styles.barBlur]}
+          />
+          {/* Tint sits *above* the blur so the capsule keeps its brightness. */}
+          <View
+            pointerEvents="none"
+            style={[StyleSheet.absoluteFill, styles.barTint, { backgroundColor: palette.glassFill }]}
+          />
+          <View
+            pointerEvents="none"
+            style={[StyleSheet.absoluteFill, styles.barRim, { borderColor: palette.glassRim }]}
+          />
+
         <Pressable
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
             ui.setAttachOpen(!ui.attachOpen);
           }}
-          style={styles.plusButton}>
+          style={[styles.plusButton, { backgroundColor: palette.glassRim }]}>
           <MotiView
             animate={{ rotate: ui.attachOpen ? '45deg' : '0deg' }}
             transition={MotionPresets.springSnappy}>
@@ -523,7 +553,8 @@ export function MultiFunctionalComposer({
             </MotiView>
           )}
         </AnimatePresence>
-      </Animated.View>
+        </Animated.View>
+      </View>
     </View>
   );
 }
@@ -543,16 +574,29 @@ const styles = StyleSheet.create({
   attachPanel: { flexDirection: 'row', justifyContent: 'space-around', borderWidth: 1, borderRadius: 20, paddingVertical: 14 },
   attachItem: { alignItems: 'center', gap: 6 },
   attachItemIcon: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
+  barShadow: {
+    borderRadius: 28,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.1,
+    shadowRadius: 18,
+    // elevation needs an opaque background on Android; the BlurView inside
+    // provides it, so the shadow lands on the capsule silhouette.
+    elevation: 10,
+  },
   bar: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     minHeight: LayoutMetrics.COMPOSER_MIN_HEIGHT,
-    borderRadius: 26,
+    borderRadius: 28,
     borderWidth: 1,
     paddingHorizontal: 6,
     paddingVertical: 6,
     gap: 4,
+    overflow: 'hidden',
   },
+  barBlur: { borderRadius: 28 },
+  barTint: { borderRadius: 28 },
+  barRim: { borderRadius: 28, borderWidth: 1 },
   plusButton: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   input: { flex: 1, minHeight: 36, maxHeight: 116, fontSize: 15, lineHeight: 20, paddingVertical: 8 },
   micButton: { width: 34, height: 36, alignItems: 'center', justifyContent: 'center' },

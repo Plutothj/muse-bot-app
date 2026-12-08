@@ -1,5 +1,7 @@
 import { LegendList } from '@legendapp/list/react-native';
+import { BlurTargetView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Redirect, router, useNavigation } from 'expo-router';
 import { AnimatePresence, MotiView } from 'moti';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -17,6 +19,7 @@ import {
   MultiFunctionalComposer,
   type ComposerAttachment,
 } from '@/src/components/chat/composer/MultiFunctionalComposer';
+import { useComposerBlurTarget } from '@/src/components/chat/composer/ComposerUi';
 import { MuseHeader } from '@/src/components/MuseHeader';
 import { readClipboardSignal } from '@/src/services/context/SensorHub';
 import { useMuseChat } from '@/src/services/useMuseChat';
@@ -59,6 +62,7 @@ export default function ChatScreen() {
   const palette = useFlatPalette();
   const navigation = useNavigation<any>();
   const { hasCompletedOnboarding } = loadOnboarding();
+  const blurTargetRef = useComposerBlurTarget();
   const insets = useSafeAreaInsets();
 
   const activeThreadId = useMuseStore((s) => s.activeThreadId);
@@ -222,6 +226,11 @@ export default function ChatScreen() {
         badgeColor={agentStatus.pendingApprovalCount > 0 ? palette.warning : palette.primary}
       />
 
+      {/* Wrapping the transcript in BlurTargetView is what lets the composer's
+          BlurView actually sample the scrolling content underneath it on
+          Android. Without this ref expo-blur falls back to no blur.
+          `box-none` keeps the wrapper from swallowing taps meant for cards. */}
+      <BlurTargetView ref={blurTargetRef} style={styles.list} pointerEvents="box-none">
       {Platform.OS === 'web' ? (
         <ScrollView
           style={styles.list}
@@ -256,6 +265,7 @@ export default function ChatScreen() {
           }}
         />
       )}
+      </BlurTargetView>
 
       {error ? (
         <View style={[styles.errorBar, { backgroundColor: palette.surfaceAlt }]}>
@@ -279,6 +289,14 @@ export default function ChatScreen() {
           </MotiView>
         )}
       </AnimatePresence>
+
+      {/* Bottom fade: messages dissolve under the floating composer instead of
+          being hard-clipped by it. */}
+      <LinearGradient
+        pointerEvents="none"
+        colors={['transparent', palette.fadeTo]}
+        style={[styles.bottomFade, { height: Math.max(insets.bottom, 12) + 116 }]}
+      />
 
       <KeyboardStickyView style={{ paddingBottom: Math.max(insets.bottom, 12) }}>
         <MultiFunctionalComposer
@@ -319,10 +337,13 @@ export default function ChatScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, backgroundColor: '#FFFFFF' },
   list: { flex: 1 },
-  listContent: { paddingTop: 12, paddingBottom: 16 },
+  // Extra bottom padding so the last bubble can scroll clear of the floating
+  // composer; the composer is absolutely positioned over the list.
+  listContent: { paddingTop: 12, paddingBottom: 112 },
   errorBar: { marginHorizontal: 16, marginBottom: 6, borderRadius: 10, padding: 8 },
   jumpWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   jumpPill: { borderRadius: FlatRadii.pill, paddingHorizontal: 16, paddingVertical: 8 },
+  bottomFade: { position: 'absolute', left: 0, right: 0, bottom: 0 },
 });

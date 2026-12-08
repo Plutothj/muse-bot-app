@@ -3,14 +3,17 @@ import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import {
   Check,
+  CheckCircle2,
   ChevronDown,
   ExternalLink,
   Globe,
   LayoutDashboard,
   ShieldAlert,
   X,
+  XCircle,
 } from 'lucide-react-native';
 import { AnimatePresence, MotiView } from 'moti';
+import Animated, { LinearTransition } from 'react-native-reanimated';
 import { memo, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -309,6 +312,12 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
   const steps = message.toolSteps ?? [];
   const running = steps.some((step) => step.status === 'running');
 
+  // An empty summary rendered as a hollow capsule with just a dot and a
+  // chevron, which reads as a bug. Fall back to a step count.
+  const summary =
+    message.content?.trim() ||
+    (steps.length > 0 ? `${running ? '正在执行' : '已完成'} ${steps.length} 步` : '工具调用');
+
   return (
     <Pressable
       onPress={() => {
@@ -318,7 +327,7 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
       style={[styles.pill, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
       <View style={styles.pillRow}>
         <View style={[styles.statusDot, { backgroundColor: running ? palette.warning : palette.success }]} />
-        <Text style={{ color: palette.textSecondary, fontSize: 12.5, flex: 1 }}>{message.content}</Text>
+        <Text style={{ color: palette.textSecondary, fontSize: 12.5, flex: 1 }}>{summary}</Text>
         <MotiView animate={{ rotate: expanded ? '180deg' : '0deg' }} transition={MotionPresets.springSmooth}>
           <ChevronDown size={14} color={palette.textTertiary} />
         </MotiView>
@@ -363,6 +372,40 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
   }
 
   return (
+    resolved ? (
+      // Collapsed confirmation bar: the full card is ~210px of details and two
+      // buttons; keeping it after the fact wastes half the screen.
+      <MotiView
+        layout={LinearTransition.springify().damping(24)}
+        from={{ opacity: 0.6 }}
+        animate={{ opacity: 1 }}
+        style={[
+          styles.resolvedBar,
+          {
+            backgroundColor: palette.surface,
+            borderColor: approval.status === 'approved' ? palette.success : palette.border,
+          },
+        ]}>
+        {approval.status === 'approved' ? (
+          <CheckCircle2 size={15} color={palette.success} />
+        ) : (
+          <XCircle size={15} color={palette.danger} />
+        )}
+        <Text
+          numberOfLines={1}
+          style={{ color: palette.text, fontSize: 13, fontWeight: '500', flex: 1 }}>
+          {approval.title}
+        </Text>
+        <Text
+          style={{
+            color: approval.status === 'approved' ? palette.success : palette.danger,
+            fontSize: 12,
+            fontWeight: '600',
+          }}>
+          {approval.status === 'approved' ? '已批准' : '已拒绝'}
+        </Text>
+      </MotiView>
+    ) : (
     <View style={[styles.railCard, { backgroundColor: palette.surface, borderColor: palette.warning }]}>
       <View style={styles.cardHeaderRow}>
         <ShieldAlert size={16} color={palette.warning} />
@@ -382,9 +425,7 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
         ))}
       </View>
 
-      {!resolved ? (
-        <>
-          <View style={styles.scopeRow}>
+      <View style={styles.scopeRow}>
             {approval.allowedScopes.map((scope) => {
               const active = scope === approval.selectedScope;
               return (
@@ -444,19 +485,8 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
               </Text>
             </Pressable>
           </View>
-        </>
-      ) : (
-        <Text
-          style={{
-            color: approval.status === 'approved' ? palette.success : palette.danger,
-            fontSize: 12.5,
-            fontWeight: '600',
-            marginTop: 10,
-          }}>
-          {approval.status === 'approved' ? '✓ 已批准' : '✕ 已拒绝'}
-        </Text>
-      )}
     </View>
+    )
   );
 }
 
@@ -621,5 +651,14 @@ const styles = StyleSheet.create({
   artifactRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   artifactIcon: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   openTag: { borderRadius: FlatRadii.pill, paddingHorizontal: 11, paddingVertical: 5 },
+  resolvedBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
   dividerWrap: { alignItems: 'center', marginVertical: 12 },
 });
