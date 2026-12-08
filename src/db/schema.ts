@@ -1,4 +1,4 @@
-import * as SQLite from 'expo-sqlite';
+import type * as SQLiteTypes from 'expo-sqlite';
 
 /**
  * Local SQLite store.
@@ -8,6 +8,34 @@ import * as SQLite from 'expo-sqlite';
  * degrades badly past a few hundred messages and cannot support paging or
  * offline queues.
  *
+ * expo-sqlite is resolved lazily and typed loosely on purpose: it is a native
+ * module, so importing it eagerly at module scope crashes the whole store (and
+ * therefore the app) on any binary that predates the dependency — including
+ * every dev-client build made before it was added. Callers treat a missing
+ * module as "no local cache" rather than an error.
+ */
+
+type SQLiteModule = typeof SQLiteTypes;
+
+let sqliteModule: SQLiteModule | null = null;
+let sqliteLoadFailed = false;
+
+/** Returns the native module, or null when the build does not bundle it. */
+export function getSQLite(): SQLiteModule | null {
+  if (sqliteModule) return sqliteModule;
+  if (sqliteLoadFailed) return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    sqliteModule = require('expo-sqlite') as SQLiteModule;
+    return sqliteModule;
+  } catch (error) {
+    sqliteLoadFailed = true;
+    console.warn('[db] expo-sqlite unavailable; running without local cache', error);
+    return null;
+  }
+}
+
+/*
  * Four concerns live here, matching the four things the app actually needs to
  * survive a cold start or a network drop:
  *   1. messages      — per-thread chat history, pageable
@@ -18,11 +46,18 @@ import * as SQLite from 'expo-sqlite';
 
 const DB_NAME = 'muse.db';
 
-let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
+let dbPromise: Promise<SQLiteTypes.SQLiteDatabase> | null = null;
 
-/** Opens (once) and migrates the local database. */
-export function getDb(): Promise<SQLite.SQLiteDatabase> {
+/**
+ * Opens (once) and migrates the local database.
+ *
+ * Rejects when expo-sqlite is not in the binary; callers catch and continue
+ * without a cache.
+ */
+export function getDb(): Promise<SQLiteTypes.SQLiteDatabase> {
   dbPromise ??= (async () => {
+    const SQLite = getSQLite();
+    if (!SQLite) throw new Error('expo-sqlite is not available in this build');
     const db = await SQLite.openDatabaseAsync(DB_NAME);
     // WAL keeps reads from blocking the write that streams a reply.
     await db.execAsync(`
