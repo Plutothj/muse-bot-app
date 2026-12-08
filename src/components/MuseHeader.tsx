@@ -5,7 +5,7 @@ import { router } from 'expo-router';
 import { AudioLines, PanelLeft, SlidersHorizontal } from 'lucide-react-native';
 import { MotiView } from 'moti';
 import type React from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { MuseBall } from '@/src/components/museBall/MuseBall';
@@ -13,6 +13,7 @@ import { emotionForState } from '@/src/services/agentStatus';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { Colors, Palette, Radius, Shadows, Spacing, Typography } from '@/src/theme/tokens';
+import { Hairline, HeaderMetrics } from '@/src/theme/surfaces';
 
 function StatusDot({ palette, state }: { palette: Palette; state: string }) {
   const color =
@@ -40,7 +41,10 @@ function IconButton({
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
-      style={[styles.iconButton, { backgroundColor: palette.bgSurfaceElevated }]}>
+      style={({ pressed }) => [
+        styles.iconButton,
+        { backgroundColor: pressed ? palette.bgSurfaceElevated : 'transparent' },
+      ]}>
       {children}
     </Pressable>
   );
@@ -73,25 +77,21 @@ export function MuseHeader({
 
   return (
     <BlurView
-      intensity={60}
+      intensity={55}
       tint={scheme === 'dark' ? 'dark' : 'light'}
-      blurMethod={Platform.OS === 'android' ? 'dimezisBlurView' : undefined}
       style={[
         styles.header,
         {
-          // The blur material must extend all the way under the status bar;
-          // padding on the header (not on the row) is what stops the system
-          // clock from being clipped by a white band.
-          paddingTop: insets.top,
+          // Floats above the transcript so content scrolls underneath and the
+          // blur picks up its colour. paddingTop (not the row) owns the status
+          // bar height, otherwise the system clock gets clipped.
+          paddingTop: insets.top + HeaderMetrics.contentPaddingTop,
+          paddingBottom: HeaderMetrics.contentPaddingBottom,
           backgroundColor:
-            scheme === 'dark' ? 'rgba(11,12,15,0.78)' : 'rgba(255,255,255,0.82)',
+            scheme === 'dark' ? 'rgba(11,12,15,0.74)' : 'rgba(255,255,255,0.78)',
         },
       ]}>
-      <View
-        style={[
-          styles.content,
-          { borderBottomColor: palette.borderSubtle },
-        ]}>
+      <View style={[styles.content, { borderBottomColor: Hairline[scheme] }]}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="打开导航"
@@ -99,7 +99,7 @@ export function MuseHeader({
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
             onDrawerPress?.();
           }}
-          style={[styles.iconButton, { backgroundColor: palette.bgSurfaceElevated }]}>
+          style={[styles.iconButton]}>
           <PanelLeft size={19} color={palette.textSecondary} strokeWidth={1.8} />
           {showBadge ? (
             <View style={[styles.drawerBadge, { backgroundColor: badgeColor ?? palette.accentPrimary }]} />
@@ -159,10 +159,9 @@ export function MuseHeader({
 }
 
 const styles = StyleSheet.create({
-  header: { width: '100%', overflow: 'hidden' },
+  header: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 20, overflow: 'hidden' },
   content: {
-    minHeight: 56,
-    paddingVertical: 8,
+    minHeight: HeaderMetrics.minRowHeight,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: Spacing.md,

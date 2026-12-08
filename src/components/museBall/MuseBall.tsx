@@ -161,7 +161,10 @@ export function MuseBall({
   const [uid] = useState(() => `mb${(gradientSeed += 1)}`);
   const [pressed, setPressed] = useState(false);
 
-  const smile = SMILE_IDS.has(spec.id);
+  // A poke briefly forces the happy-eye arc even on neutral emotions.
+  const [pokeSmile, setPokeSmile] = useState(false);
+  const pokeSmileTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const smile = SMILE_IDS.has(spec.id) || pokeSmile;
   const eyeFallbackOpenness = spec.openness ?? 1;
   const leftEye = eyeGeometry(38.5, spec.eyes.left ?? spec.eyes.both, spec.eyes.both, eyeFallbackOpenness);
   const rightEye = eyeGeometry(61.5, spec.eyes.right ?? spec.eyes.both, spec.eyes.both, eyeFallbackOpenness);
@@ -279,16 +282,16 @@ export function MuseBall({
       glanceIndex.current = Math.floor(Math.random() * GLANCE_TARGETS.length);
       const target = GLANCE_TARGETS[glanceIndex.current];
 
-      glanceX.value = withSpring(target.x, { damping: 16, stiffness: 85, mass: 1 });
-      glanceY.value = withSpring(target.y, { damping: 16, stiffness: 85, mass: 1 });
+      glanceX.value = withSpring(target.x, { damping: 18, stiffness: 160 });
+      glanceY.value = withSpring(target.y, { damping: 18, stiffness: 160 });
 
       // Hold, then drift back toward the viewer before the next glance.
       timer = setTimeout(() => {
         if (cancelled) return;
-        glanceX.value = withSpring(target.x * 0.35, { damping: 18, stiffness: 70 });
-        glanceY.value = withSpring(target.y * 0.35, { damping: 18, stiffness: 70 });
-        timer = setTimeout(schedule, 700 + Math.random() * 900);
-      }, 900 + Math.random() * 900);
+        glanceX.value = withSpring(target.x * 0.35, { damping: 18, stiffness: 140 });
+        glanceY.value = withSpring(target.y * 0.35, { damping: 18, stiffness: 140 });
+        timer = setTimeout(schedule, 500 + Math.random() * 900);
+      }, 900 + Math.random() * 1000);
     };
 
     schedule();
@@ -306,16 +309,16 @@ export function MuseBall({
       return;
     }
 
-    const [minMs, maxMs] = spec.blinkMs ?? [6000, 14000];
+    const [minMs, maxMs] = spec.blinkMs ?? [3000, 6500];
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const closeOnce = () => {
       // Fast close, slight overshoot on the way back open — reads as physical.
       blink.value = withSequence(
-        withTiming(0.06, { duration: 70, easing: REasing.in(REasing.quad) }),
-        withTiming(1.08, { duration: 90, easing: REasing.out(REasing.quad) }),
-        withTiming(1, { duration: 80 }),
+        withTiming(0.06, { duration: 65, easing: REasing.in(REasing.quad) }),
+        withTiming(1.08, { duration: 85, easing: REasing.out(REasing.quad) }),
+        withTiming(1, { duration: 75 }),
       );
     };
 
@@ -328,7 +331,7 @@ export function MuseBall({
         if (Math.random() < 0.15) {
           setTimeout(() => {
             if (!cancelled) closeOnce();
-          }, 220);
+          }, 140);
         }
         schedule();
       }, minMs + Math.random() * Math.max(1, maxMs - minMs));
@@ -354,13 +357,20 @@ export function MuseBall({
     );
   }, [spec.body.zzz, zzzOpacity]);
 
+  useEffect(
+    () => () => {
+      if (pokeSmileTimer.current) clearTimeout(pokeSmileTimer.current);
+    },
+    [],
+  );
+
   // --- tap: haptic + squash & stretch ---------------------------------------
   const bounce = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     squashX.value = withSequence(
-      withTiming(1.12, { duration: 90 }),
-      withTiming(0.95, { duration: 110 }),
-      withTiming(1, { duration: 130 }),
+      withTiming(1.12, { duration: 85 }),
+      withTiming(0.95, { duration: 105 }),
+      withTiming(1, { duration: 125 }),
     );
     squashY.value = withSequence(
       withTiming(0.88, { duration: 90 }),
@@ -372,7 +382,13 @@ export function MuseBall({
       withTiming(1.25, { duration: 100 }),
       withTiming(1, { duration: 180 }),
     );
+    // Turn the eye pair into happy arcs for a beat, then relax back.
+    setPokeSmile(true);
+    if (pokeSmileTimer.current) clearTimeout(pokeSmileTimer.current);
+    pokeSmileTimer.current = setTimeout(() => setPokeSmile(false), 1200);
   }, [blink, squashX, squashY]);
+
+
 
   // --- styles ----------------------------------------------------------------
   const bodyStyle = useAnimatedStyle(() => {
@@ -408,10 +424,21 @@ export function MuseBall({
     };
   });
 
+  const groundShadowStyle = useAnimatedStyle(() => {
+    // Counter-scale the shadow against the inhale so the orb looks like it is
+    // lifting off the surface rather than just growing.
+    const squash = 2 - breath.value;
+    return {
+      transform: [{ scaleX: squash }],
+      opacity: 0.09 * (2 - breath.value),
+    };
+  });
+
   const zzzStyle = useAnimatedStyle(() => ({ opacity: zzzOpacity.value }));
 
   return (
     <View style={{ width: size, height: size }}>
+      <Reanimated.View style={[styles.groundShadow, groundShadowStyle]} pointerEvents="none" />
       <Reanimated.View style={[{ flex: 1 }, bodyStyle]}>
         {/* Sphere, shadow and highlight. Eyes live in their own layer so they
             can move independently of the body's rotation. */}
@@ -430,7 +457,6 @@ export function MuseBall({
             </RadialGradient>
           </Defs>
 
-          <Ellipse cx={50} cy={92} rx={26} ry={4.5} fill="#000000" fillOpacity={0.09} />
 
           {spec.body.confetti ? <Confetti strength={spec.body.confetti} /> : null}
 
@@ -524,4 +550,13 @@ export function MuseBall({
 
 const styles = StyleSheet.create({
   zzz: { position: 'absolute', top: 2, right: 2, width: 28, height: 22 },
+  groundShadow: {
+    position: 'absolute',
+    left: '26%',
+    right: '26%',
+    bottom: '2%',
+    height: '5%',
+    backgroundColor: '#000000',
+    borderRadius: 999,
+  },
 });

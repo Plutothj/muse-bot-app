@@ -99,7 +99,16 @@ type PreDividerItem = Exclude<TranscriptItem, { kind: 'divider' }>;
  * the persisted ones by content and skipped once their quota is used up — the
  * message renders once, in its persisted position.
  */
-export function buildTranscript(history: ChatMessage[], live: UIMessage[]): TranscriptItem[] {
+export function buildTranscript(
+  history: ChatMessage[],
+  live: UIMessage[],
+  /**
+   * Whether the live agent turn is still streaming. Without this the blinking
+   * caret stayed on the last assistant bubble forever: every live message was
+   * hard-coded as `streaming: true`.
+   */
+  isStreaming = false,
+): TranscriptItem[] {
   const items: PreDividerItem[] = [];
 
   const persistedUserTexts = new Map<string, number>();
@@ -186,7 +195,7 @@ export function buildTranscript(history: ChatMessage[], live: UIMessage[]): Tran
     // Already persisted once the stream finished.
     if (persistedIds.has(message.id)) continue;
 
-    items.push({ kind: 'agent-text', id: message.id, text, createdAt, streaming: true });
+    items.push({ kind: 'agent-text', id: message.id, text, createdAt, streaming: isStreaming });
   }
 
   const withDividers: TranscriptItem[] = [];
@@ -561,7 +570,7 @@ export function TranscriptRow({ item, palette }: { item: TranscriptItem; palette
             { backgroundColor: palette.bubbleUser },
             item.isFirstInGroup === false && { borderTopRightRadius: 6 },
           ]}>
-          <Text style={{ color: palette.bubbleUserText, fontSize: 15, lineHeight: 21 }}>{item.text}</Text>
+          <Text style={{ color: palette.bubbleUserText, fontSize: 15.5, lineHeight: 23.5, includeFontPadding: false }}>{item.text}</Text>
         </View>
         {item.deliveryState === 'queued' ? (
           <Text style={{ color: palette.textTertiary, fontSize: 10.5, marginTop: 3 }}>已排队</Text>
@@ -577,7 +586,7 @@ export function TranscriptRow({ item, palette }: { item: TranscriptItem; palette
           ✨ 主动提醒{item.source ? ` · ${item.source}` : ''}
         </Text>
         <View style={[styles.bubble, { backgroundColor: palette.bubbleAgent }]}>
-          <Text style={{ color: palette.bubbleAgentText, fontSize: 15, lineHeight: 21 }}>{item.text}</Text>
+          <Text style={{ color: palette.bubbleAgentText, fontSize: 15.5, lineHeight: 23.5, includeFontPadding: false }}>{item.text}</Text>
         </View>
       </AgentRow>
     );
@@ -627,19 +636,19 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   bubble: { borderRadius: FlatRadii.bubble, borderTopLeftRadius: 6, paddingHorizontal: 14, paddingVertical: 10 },
-  bodyText: { fontSize: 15, lineHeight: 21, marginBottom: 2 },
+  bodyText: { fontSize: 15.5, lineHeight: 23.5, includeFontPadding: false, marginBottom: 2 },
   cursor: { width: 7, height: 14, borderRadius: 2, marginTop: 2 },
-  pill: { alignSelf: 'flex-start', borderWidth: 1, borderRadius: FlatRadii.pill, paddingHorizontal: 12, paddingVertical: 8 },
+  pill: { alignSelf: 'flex-start', borderWidth: StyleSheet.hairlineWidth, borderRadius: FlatRadii.pill, paddingHorizontal: 12, paddingVertical: 8 },
   pillRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   statusDot: { width: 7, height: 7, borderRadius: 4 },
   stepRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
-  railCard: { borderWidth: 1, borderRadius: 16, padding: 13 },
+  railCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 20, padding: 14 },
   cardHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   tinyTag: { borderRadius: FlatRadii.pill, paddingHorizontal: 7, paddingVertical: 2 },
   insetBlock: { borderRadius: 11, padding: 10, marginTop: 10, gap: 6 },
   detailRow: { flexDirection: 'row', justifyContent: 'space-between' },
   scopeRow: { flexDirection: 'row', gap: 5, marginTop: 10, flexWrap: 'wrap' },
-  scopePill: { borderRadius: FlatRadii.pill, borderWidth: 1, paddingHorizontal: 9, paddingVertical: 4 },
+  scopePill: { borderRadius: FlatRadii.pill, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 9, paddingVertical: 4 },
   actionRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
   rejectButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, borderRadius: 11, paddingVertical: 10 },
   approveButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, borderRadius: 11, paddingVertical: 10 },
@@ -647,7 +656,7 @@ const styles = StyleSheet.create({
   domainRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
   liveTag: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   liveDot: { width: 5, height: 5, borderRadius: 3 },
-  takeover: { alignSelf: 'flex-end', flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: FlatRadii.pill, borderWidth: 1, paddingHorizontal: 11, paddingVertical: 5, marginTop: 10 },
+  takeover: { alignSelf: 'flex-end', flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: FlatRadii.pill, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 11, paddingVertical: 5, marginTop: 10 },
   artifactRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   artifactIcon: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   openTag: { borderRadius: FlatRadii.pill, paddingHorizontal: 11, paddingVertical: 5 },
@@ -657,6 +666,7 @@ const styles = StyleSheet.create({
     gap: 8,
     borderWidth: 1,
     borderRadius: 14,
+    minHeight: 48,
     paddingHorizontal: 12,
     paddingVertical: 10,
   },

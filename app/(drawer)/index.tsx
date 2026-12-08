@@ -28,6 +28,7 @@ import { useMuseStore } from '@/src/store/useMuseStore';
 import { useContextStore } from '@/src/store/useContextStore';
 import { loadOnboarding } from '@/src/store/useOnboardingStore';
 import { FlatRadii, useFlatPalette } from '@/src/theme/flat';
+import { ComposerMetrics, HeaderMetrics } from '@/src/theme/surfaces';
 import { MotionPresets } from '@/src/theme/motion';
 
 const BOTTOM_THRESHOLD = 80;
@@ -64,6 +65,13 @@ export default function ChatScreen() {
   const { hasCompletedOnboarding } = loadOnboarding();
   const blurTargetRef = useComposerBlurTarget();
   const insets = useSafeAreaInsets();
+  // The header floats over the transcript, so the list has to start below it.
+  const headerClearance =
+    insets.top +
+    HeaderMetrics.contentPaddingTop +
+    HeaderMetrics.minRowHeight +
+    HeaderMetrics.contentPaddingBottom +
+    12;
 
   const activeThreadId = useMuseStore((s) => s.activeThreadId);
   const allMessages = useMuseStore((s) => s.messages);
@@ -122,7 +130,10 @@ export default function ChatScreen() {
   );
 
   const liveMessages = useMemo(() => messages.filter((message) => message.role !== 'system'), [messages]);
-  const items = useMemo(() => buildTranscript(history, liveMessages), [history, liveMessages]);
+  const items = useMemo(
+    () => buildTranscript(history, liveMessages, isStreaming),
+    [history, liveMessages, isStreaming],
+  );
 
   const activeSideChat = sideChats.find((chat) => chat.id === activeThreadId);
   const threadTitle = activeThreadId === 'main' ? null : activeSideChat?.title ?? '侧边对话';
@@ -234,7 +245,7 @@ export default function ChatScreen() {
       {Platform.OS === 'web' ? (
         <ScrollView
           style={styles.list}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={[styles.listContent, { paddingTop: headerClearance }]}
           showsVerticalScrollIndicator={false}
           onScroll={(event) => {
             const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
@@ -255,7 +266,7 @@ export default function ChatScreen() {
           keyExtractor={(item) => item.id}
           estimatedItemSize={72}
           style={styles.list}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={[styles.listContent, { paddingTop: headerClearance }]}
           showsVerticalScrollIndicator={false}
           onScroll={(event) => {
             const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
@@ -295,10 +306,11 @@ export default function ChatScreen() {
       <LinearGradient
         pointerEvents="none"
         colors={['transparent', palette.fadeTo]}
-        style={[styles.bottomFade, { height: Math.max(insets.bottom, 12) + 116 }]}
+        style={[styles.bottomFade, { height: ComposerMetrics.fadeHeight }]}
       />
 
-      <KeyboardStickyView style={{ paddingBottom: Math.max(insets.bottom, 12) }}>
+      <KeyboardStickyView
+        style={{ paddingBottom: Math.max(insets.bottom, ComposerMetrics.bottomGap) }}>
         <MultiFunctionalComposer
           threadId={activeThreadId}
           value={input}
@@ -341,7 +353,7 @@ const styles = StyleSheet.create({
   list: { flex: 1 },
   // Extra bottom padding so the last bubble can scroll clear of the floating
   // composer; the composer is absolutely positioned over the list.
-  listContent: { paddingTop: 12, paddingBottom: 112 },
+  listContent: { paddingBottom: ComposerMetrics.listPaddingBottom },
   errorBar: { marginHorizontal: 16, marginBottom: 6, borderRadius: 10, padding: 8 },
   jumpWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   jumpPill: { borderRadius: FlatRadii.pill, paddingHorizontal: 16, paddingVertical: 8 },
