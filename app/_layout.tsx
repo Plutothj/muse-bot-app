@@ -16,6 +16,7 @@ import { AuroraBackground } from '@/src/components/AuroraBackground';
 import { ComposerUiProvider } from '@/src/components/chat/composer/ComposerUi';
 import { FlatThemeProvider } from '@/src/theme/flat';
 import { useAgentStatusPolling } from '@/src/services/agentStatus';
+import { diagnostics } from '@/src/services/diagnostics';
 import { useServerSpacesSync } from '@/src/services/useServerSpacesSync';
 import { startLocalFirst } from '@/src/services/localFirst';
 import { ShareIntentProvider } from 'expo-share-intent';
@@ -66,6 +67,26 @@ export default function RootLayout() {
   useEffect(() => {
     registerApprovalCategory();
     connectDeviceChannel();
+
+    // Global JS error capture. Without this the diagnostics console only ever
+    // showed transport failures, which is the least useful half of a crash
+    // report — an uncaught render error left no trace at all.
+    const errorUtils = (
+      globalThis as unknown as {
+        ErrorUtils?: {
+          getGlobalHandler?: () => (error: unknown, isFatal?: boolean) => void;
+          setGlobalHandler?: (handler: (error: unknown, isFatal?: boolean) => void) => void;
+        };
+      }
+    ).ErrorUtils;
+    const previousHandler = errorUtils?.getGlobalHandler?.();
+    errorUtils?.setGlobalHandler?.((error, isFatal) => {
+      diagnostics.error('crash', isFatal ? '致命错误' : '未捕获异常', {
+        message: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack?.slice(0, 1500) : undefined,
+      });
+      previousHandler?.(error, isFatal);
+    });
 
     // Flushes the device context queue on foreground, on a timer, and once at
     // startup for anything left over from the last session.

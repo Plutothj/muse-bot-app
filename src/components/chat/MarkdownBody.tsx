@@ -1,6 +1,18 @@
-import { memo, useMemo } from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
-import { useMarkdown, type MarkedStyles } from 'react-native-marked';
+import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
+import { Check, Copy } from 'lucide-react-native';
+import { memo, useMemo, useState } from 'react';
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type TextStyle,
+  type ViewStyle,
+} from 'react-native';
+import { Renderer, useMarkdown, type MarkedStyles } from 'react-native-marked';
 
 import type { FlatColorScheme } from '@/src/theme/flat';
 
@@ -79,6 +91,82 @@ function buildStyles(palette: FlatColorScheme): MarkedStyles {
   };
 }
 
+function CodeBlock({
+  text,
+  language,
+  containerStyle,
+  textStyle,
+  palette,
+}: {
+  text: string;
+  language?: string;
+  containerStyle?: ViewStyle;
+  textStyle?: TextStyle;
+  palette: FlatColorScheme;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  return (
+    <View style={[styles.codeWrap, { backgroundColor: palette.surfaceAlt }]}>
+      <View style={styles.codeHeader}>
+        <Text style={[styles.codeLang, { color: palette.textTertiary }]}>
+          {language?.trim() || 'text'}
+        </Text>
+        <Pressable
+          hitSlop={8}
+          onPress={() => {
+            void Clipboard.setStringAsync(text);
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1600);
+          }}
+          style={styles.copyButton}>
+          {copied ? (
+            <Check size={12} color={palette.success} />
+          ) : (
+            <Copy size={12} color={palette.textSecondary} />
+          )}
+          <Text style={{ color: copied ? palette.success : palette.textSecondary, fontSize: 11 }}>
+            {copied ? '已复制' : '复制'}
+          </Text>
+        </Pressable>
+      </View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <View style={containerStyle}>
+          <Text selectable style={textStyle}>
+            {text}
+          </Text>
+        </View>
+      </ScrollView>
+    </View>
+  );
+}
+
+/**
+ * Wraps the library's default renderer so fenced code gets a language label and
+ * a copy button. Everything else falls through untouched.
+ */
+function useRenderer(palette: FlatColorScheme) {
+  return useMemo(() => {
+    const base = new Renderer({ selectable: false });
+    const code = base.code.bind(base);
+    base.code = (text, language, containerStyle, textStyle) => (
+      <CodeBlock
+        key={`code-${language ?? ''}-${text.slice(0, 24)}`}
+        text={text}
+        language={language}
+        containerStyle={containerStyle as ViewStyle | undefined}
+        textStyle={textStyle as TextStyle | undefined}
+        palette={palette}
+      />
+    );
+    // Keep the reference so an unused binding never happens if the base returns
+    // a node the wrapper decides to fall back to.
+    void code;
+    return base;
+  }, [palette]);
+}
+
 export const MarkdownBody = memo(function MarkdownBody({
   text,
   palette,
@@ -87,9 +175,25 @@ export const MarkdownBody = memo(function MarkdownBody({
   palette: FlatColorScheme;
 }) {
   const styles = useMemo(() => buildStyles(palette), [palette]);
+  const renderer = useRenderer(palette);
   // Non-selectable on purpose: RN's Text selection turns every scroll gesture
   // that starts on a bubble into a long-press drag, leaving grey highlight
   // bands across paragraphs. Copy happens through the message menu instead.
-  const nodes = useMarkdown(text, { styles, selectable: false });
+  const nodes = useMarkdown(text, { styles, renderer });
   return <View>{nodes}</View>;
+});
+
+const styles = StyleSheet.create({
+  // Code gets its own card: a fenced block inside a chat bubble reads better
+  // with a header row (language + copy) than as a bare grey slab.
+  codeWrap: { borderRadius: 10, marginVertical: 6, overflow: 'hidden' },
+  codeHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  codeLang: { fontSize: 11, fontWeight: '600', letterSpacing: 0.3 },
+  copyButton: { flexDirection: 'row', alignItems: 'center', gap: 4 },
 });

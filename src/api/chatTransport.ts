@@ -1,6 +1,7 @@
 import { DefaultChatTransport, type UIMessage } from 'ai';
 
 import { apiStream } from '@/src/api/http';
+import { diagnostics } from '@/src/services/diagnostics';
 import { forgetRunId, rememberRunId } from '@/src/api/runControl';
 import { createMockChatResponse, type MockChatBody } from '@/src/api/mockChatStream';
 import { interceptA2UIStream } from '@/src/components/a2ui/interceptA2UIStream';
@@ -45,16 +46,23 @@ export function createMuseChatTransport(threadId: string) {
         // Remember the server run so the stop button can abort it too.
         rememberRunId(response.headers.get('X-Muse-Run-Id'));
         if (!response.ok) {
-          console.warn('[chat] stream failed', response.status, await safeTextPreview(response));
+          const preview = await safeTextPreview(response);
+          console.warn('[chat] stream failed', response.status, preview);
+          diagnostics.error('chat', `流式请求失败 ${response.status}`, { threadId, preview });
           forgetRunId();
         } else if (!response.body) {
           // The AI SDK throws "The response body is empty." on this, with no
           // hint of which request produced it.
           console.warn('[chat] stream response has no body', response.status);
+          diagnostics.warn('chat', '流式响应没有 body', { threadId, status: response.status });
         }
         return interceptA2UIStream(response, threadId);
       } catch (error) {
         console.warn('[chat] transport error', error);
+        diagnostics.error('chat', '传输层异常', {
+          threadId,
+          message: error instanceof Error ? error.message : String(error),
+        });
         if (!MOCK_FALLBACK) throw error;
         return createMockChatResponse(requestBody as MockChatBody, threadId);
       }

@@ -9,6 +9,7 @@ export default function SettingsLayout() {
       <Stack.Screen name="proactivity" options={{ title: '主动性' }} />
       <Stack.Screen name="sensing" options={{ title: '感知与上下文' }} />
       <Stack.Screen name="android-permissions" options={{ title: 'Android 权限' }} />
+      <Stack.Screen name="diagnostics" options={{ title: '诊断日志' }} />
     </Stack>
   );
 }
