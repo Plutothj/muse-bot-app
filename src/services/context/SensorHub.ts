@@ -7,6 +7,7 @@ import { Platform } from 'react-native';
 
 import { mergeSnapshot } from '@/src/services/context/ContextEngine';
 import { syncMotionSnapshot } from '@/src/services/context/MotionTracker';
+import { resolveLocation } from '@/src/services/context/amapClient';
 import { useContextStore } from '@/src/store/useContextStore';
 import type { LiveContextSnapshot } from '@/src/types/context';
 
@@ -51,11 +52,22 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
       const permission = await Location.requestForegroundPermissionsAsync();
       if (permission.granted) {
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+
+        // Resolve the coordinate into an address and a semantic tag. Without
+        // this every proactive rule saw placeTag:'unknown' and stayed silent.
+        const resolved = await resolveLocation({
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+        });
+
         patch.location = {
           precision: state.settings.locationPrecision,
           lat: state.settings.locationPrecision === 'exact' ? position.coords.latitude : undefined,
           lng: state.settings.locationPrecision === 'exact' ? position.coords.longitude : undefined,
-          placeTag: 'unknown',
+          placeTag: resolved?.placeTag ?? 'unknown',
+          placeName: resolved?.poiName ?? resolved?.address,
+          city: resolved?.city,
+          district: resolved?.district,
           isMoving: false,
         };
       }

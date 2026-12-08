@@ -10,6 +10,7 @@ import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher'
 import { simulateDeviceToolCall } from '@/src/services/context/DeviceChannel';
 import { deliverProactiveMessage } from '@/src/services/context/deliverProactive';
 import { readClipboardSignal, syncDeviceSnapshot } from '@/src/services/context/SensorHub';
+import { searchNearby, localWeather, type NearbyPlace } from '@/src/services/context/amapClient';
 import {
   geofenceAtCurrentLocation,
   listGeofences,
@@ -58,6 +59,42 @@ export default function SensingScreen() {
   async function removeFence(id: string) {
     await removeGeofence(id);
     setFences(listGeofences());
+  }
+
+  // Amap probes: prove the location stack works without leaving this screen.
+  const [nearby, setNearby] = useState<NearbyPlace[]>([]);
+  const [amapBusy, setAmapBusy] = useState<string | null>(null);
+
+  async function probeNearby(keywords: string) {
+    const current = snapshot.location;
+    if (current?.lat === undefined || current?.lng === undefined) {
+      Alert.alert('没有坐标', '先在上面点「同步设备快照」获取当前位置');
+      return;
+    }
+    setAmapBusy(keywords);
+    try {
+      const results = await searchNearby({
+        lat: current.lat,
+        lng: current.lng,
+        keywords,
+        radius: 3000,
+        limit: 5,
+      });
+      setNearby(results);
+      if (results.length === 0) Alert.alert('没有结果', '附近没找到匹配地点，或高德 Key 未配置');
+    } finally {
+      setAmapBusy(null);
+    }
+  }
+
+  async function probeWeather() {
+    setAmapBusy('weather');
+    try {
+      const text = await localWeather({ city: snapshot.location?.city });
+      Alert.alert('本地天气', text ?? '拿不到天气：检查高德 Key 或城市');
+    } finally {
+      setAmapBusy(null);
+    }
   }
 
   async function reapplyFences() {
@@ -272,6 +309,53 @@ export default function SensingScreen() {
         </CardContent>
       </Card>
 
+      <Card className="border-border bg-card">
+        <CardHeader>
+          <CardTitle>位置与本地生活（高德）</CardTitle>
+        </CardHeader>
+        <CardContent className="gap-3">
+          <Text className="text-xs text-muted-foreground">
+            当前：{snapshot.location?.placeName ?? "未知"}
+            {snapshot.location?.city ? ` · ${snapshot.location.city}` : ""}
+            {snapshot.location?.placeTag ? ` · ${snapshot.location.placeTag}` : ""}
+          </Text>
+          <View className="flex-row flex-wrap gap-2">
+            {["咖啡", "餐饮", "超市", "药店"].map((keyword) => (
+              <Button
+                key={keyword}
+                variant="outline"
+                size="sm"
+                disabled={amapBusy !== null}
+                onPress={() => void probeNearby(keyword)}>
+                <Text>{amapBusy === keyword ? "查询中…" : `附近${keyword}`}</Text>
+              </Button>
+            ))}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={amapBusy !== null}
+              onPress={() => void probeWeather()}>
+              <Text>{amapBusy === "weather" ? "查询中…" : "本地天气"}</Text>
+            </Button>
+          </View>
+          {nearby.length > 0 ? (
+            <View className="gap-1">
+              {nearby.map((place) => (
+                <View key={place.id} className="flex-row items-center gap-2">
+                  <Text className="flex-1 text-xs text-foreground" numberOfLines={1}>
+                    {place.name}
+                  </Text>
+                  <Text className="text-xs text-muted-foreground">
+                    {place.distance >= 1000
+                      ? `${(place.distance / 1000).toFixed(1)}km`
+                      : `${Math.round(place.distance)}m`}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </CardContent>
+      </Card>
       <Card className="border-border bg-card">
         <CardHeader>
           <CardTitle>地理围栏</CardTitle>
