@@ -1,0 +1,106 @@
+import { createMMKV } from 'react-native-mmkv';
+import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
+
+import { defaultSnapshot, mergeSnapshot } from '@/src/services/context/ContextEngine';
+import { decideProactive } from '@/src/services/context/ProactiveEngine';
+import { scenarios, toEnvelope, type Scenario } from '@/src/services/context/scenarios';
+import type {
+  ContextEventEnvelope,
+  ContextSyncState,
+  LiveContextSnapshot,
+  ProactiveDecision,
+  ProactivityLevel,
+  QuietHours,
+  SensingSettings,
+} from '@/src/types/context';
+
+const mmkv = createMMKV();
+
+const storage = createJSONStorage(() => ({
+  getItem: (name: string) => mmkv.getString(name) ?? null,
+  setItem: (name: string, value: string) => mmkv.set(name, value),
+  removeItem: (name: string) => mmkv.remove(name),
+}));
+
+const defaultSettings: SensingSettings = {
+  locationPrecision: 'city',
+  motion: true,
+  health: false,
+  device: true,
+  calendar: true,
+  clipboard: true,
+  nfc: false,
+  shareIntent: true,
+  hiddenMode: false,
+};
+
+const defaultQuietHours: QuietHours = { enabled: true, start: '22:30', end: '07:30' };
+
+type ContextState = {
+  snapshot: LiveContextSnapshot;
+  events: ContextEventEnvelope[];
+  decisions: ProactiveDecision[];
+  settings: SensingSettings;
+  proactivity: ProactivityLevel;
+  quietHours: QuietHours;
+  lastDelivered: Record<string, number>;
+  sync: ContextSyncState;
+  simulateScenario: (scenario: Scenario) => ProactiveDecision;
+  setSettings: (patch: Partial<SensingSettings>) => void;
+  setProactivity: (level: ProactivityLevel) => void;
+  setQuietHours: (patch: Partial<QuietHours>) => void;
+  clearEvents: () => void;
+};
+
+export const useContextStore = create<ContextState>()(
+  persist(
+    (set, get) => ({
+      snapshot: defaultSnapshot,
+      events: [],
+      decisions: [],
+      settings: defaultSettings,
+      proactivity: 'balanced',
+      quietHours: defaultQuietHours,
+      lastDelivered: {},
+      sync: { online: true, pending: 0 },
+      simulateScenario: (scenario) => {
+        const state = get();
+        const event = toEnvelope(scenario);
+        const snapshot = mergeSnapshot(state.snapshot, scenario.snapshotDelta);
+        const decision = decideProactive({
+          event,
+          snapshot,
+          settings: state.settings,
+          proactivity: state.proactivity,
+          quietHours: state.quietHours,
+          lastDelivered: state.lastDelivered,
+        });
+        set({
+          snapshot,
+          events: [event, ...state.events].slice(0, 100),
+          decisions: [decision, ...state.decisions].slice(0, 50),
+          lastDelivered:
+            decision.suppressed || decision.tier === 0
+              ? state.lastDelivered
+              : { ...state.lastDelivered, [event.type]: Date.now() },
+          sync: {
+            online: true,
+            pending: Math.max(0, state.sync.pending - 1),
+            lastSyncedAt: new Date().toISOString(),
+          },
+        });
+        return decision;
+      },
+      setSettings: (patch) =>
+        set((state) => ({ settings: { ...state.settings, ...patch } })),
+      setProactivity: (proactivity) => set({ proactivity }),
+      setQuietHours: (patch) =>
+        set((state) => ({ quietHours: { ...state.quietHours, ...patch } })),
+      clearEvents: () => set({ events: [], decisions: [], lastDelivered: {} }),
+    }),
+    { name: 'muse-context', storage },
+  ),
+);
+
+export { scenarios };

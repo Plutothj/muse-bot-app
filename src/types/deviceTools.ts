@@ -1,0 +1,64 @@
+export type DeviceToolName =
+  | 'device.get_precise_location'
+  | 'device.read_health_summary'
+  | 'device.schedule_local_reminder'
+  | 'device.open_deep_link'
+  | 'device.speak_briefing'
+  | 'device.update_live_activity'
+  | 'device.save_parking_pin'
+  | 'device.create_shopping_checklist'
+  // L1: calendar / alarm / contacts
+  | 'device.calendar_list_events'
+  | 'device.calendar_upsert_event'
+  | 'device.calendar_delete_event'
+  | 'device.set_alarm_or_timer'
+  | 'device.search_contact'
+  // L2: notification reply / usage stats
+  | 'device.reply_notification'
+  | 'device.get_usage_summary'
+  // L3: accessibility automation
+  | 'device.android_phone_use'
+  | 'device.android_permission_status';
+
+export type DeviceToolCallRequest = {
+  callId: string;
+  tool: DeviceToolName;
+  args: Record<string, unknown>;
+  /** Sensitive tools must be approved in chat before the native layer runs them. */
+  requiresUserConfirm: boolean;
+  expiresAt: string;
+};
+
+/** Tools that are hard-blocked at the native layer without an approval. */
+export const APPROVAL_REQUIRED_TOOLS: DeviceToolName[] = [
+  'device.reply_notification',
+  'device.calendar_delete_event',
+];
+
+export type PhoneUseAction =
+  | { action: 'open_app'; packageName: string }
+  | { action: 'click_node'; nodeId: number }
+  | { action: 'tap'; x: number; y: number }
+  | { action: 'type_text'; nodeId: number; text: string; clearFirst?: boolean }
+  | { action: 'swipe'; startX: number; startY: number; endX: number; endY: number; durationMs?: number }
+  | { action: 'global'; key: 'BACK' | 'HOME' | 'RECENTS' }
+  | { action: 'wait'; durationMs: number }
+  | { action: 'request_human_takeover'; reason: string }
+  | { action: 'done'; summary: string };
+
+export type UiNode = {
+  id: number;
+  type: string;
+  text?: string;
+  bounds: [number, number, number, number];
+  clickable?: boolean;
+  editable?: boolean;
+  scrollable?: boolean;
+  checkable?: boolean;
+};
+
+export type CompressedUiTree = {
+  packageName: string;
+  screenHash: string;
+  nodes: UiNode[];
+};

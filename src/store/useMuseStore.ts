@@ -44,6 +44,7 @@ type MuseState = {
   setActiveThread: (threadId: string) => void;
   addMessage: (message: ChatMessage) => void;
   dismissIdea: (id: string) => void;
+  addIdea: (idea: IdeaCard) => void;
   toggleGoalStep: (goalId: string, stepId: string) => void;
   setApprovalStatus: (approvalId: string, status: 'approved' | 'rejected') => void;
   revokePermission: (id: string) => void;
@@ -64,6 +65,7 @@ export const useMuseStore = create<MuseState>()(
       setActiveThread: (activeThreadId) => set({ activeThreadId }),
       addMessage: (message) => set((state) => ({ messages: [...state.messages, message] })),
       dismissIdea: (id) => set((state) => ({ ideas: state.ideas.filter((idea) => idea.id !== id) })),
+      addIdea: (idea) => set((state) => ({ ideas: [idea, ...state.ideas] })),
       toggleGoalStep: (goalId, stepId) =>
         set((state) => ({
           goals: state.goals.map((goal) =>
@@ -96,7 +98,7 @@ export const useMuseStore = create<MuseState>()(
         set((state) => ({ permissions: state.permissions.filter((item) => item.id !== id) })),
     }),
     {
-      name: 'muse-store',
+      name: 'muse-store-v2',
       storage,
     },
   ),

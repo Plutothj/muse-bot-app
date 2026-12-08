@@ -11,6 +11,9 @@ import type {
 
 const now = new Date().toISOString();
 
+// Staggered timestamps so the transcript renders realistic time dividers.
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
 export const mockStatus: AgentStatus = {
   state: 'working',
   statusText: '正在比价机票 · 后台 2 项任务',
@@ -19,10 +22,10 @@ export const mockStatus: AgentStatus = {
 };
 
 export const mockMessages: ChatMessage[] = [
-  { id: 'm1', threadId: 'main', role: 'user', kind: 'text', content: '帮我把这周的开销整理一下', createdAt: now },
+  { id: 'm1', threadId: 'main', role: 'user', kind: 'text', content: '帮我把这周的开销整理一下', createdAt: minutesAgo(42) },
   {
     id: 'm2', threadId: 'main', role: 'agent', kind: 'tool_progress',
-    content: '已查阅 Gmail 与日历 · 3 步', createdAt: now,
+    content: '已查阅 Gmail 与日历 · 3 步', createdAt: minutesAgo(41),
     toolSteps: [
       { id: 's1', label: '读取账单邮件', status: 'done' },
       { id: 's2', label: '匹配日历行程', status: 'done' },
@@ -31,30 +34,30 @@ export const mockMessages: ChatMessage[] = [
   },
   {
     id: 'm3', threadId: 'main', role: 'agent', kind: 'text',
-    content: '我已经找到 12 笔本周开销，正在生成可交互的开支追踪表。', createdAt: now,
+    content: '我已经找到 12 笔本周开销，正在生成可交互的开支追踪表。', createdAt: minutesAgo(41),
   },
   {
-    id: 'm4', threadId: 'main', role: 'agent', kind: 'browser_live', createdAt: now,
+    id: 'm4', threadId: 'main', role: 'agent', kind: 'browser_live', createdAt: minutesAgo(40),
     browserLive: {
       sessionId: 'b1', url: 'https://amctheatres.com', domain: 'amctheatres.com',
       stepCaption: '正在选择周六晚 19:30 的中间座位…', isLive: true,
     },
   },
   {
-    id: 'm5', threadId: 'main', role: 'agent', kind: 'approval_request', createdAt: now,
+    id: 'm5', threadId: 'main', role: 'agent', kind: 'approval_request', createdAt: minutesAgo(18),
     approval: {
-      approvalId: 'a1', actionType: 'purchase', serviceName: 'Stripe Virtual Card',
-      title: '批准一次性虚拟卡支付', riskLevel: 'high',
+      approvalId: 'a1', actionType: 'calendar_write', serviceName: 'Google Calendar',
+      title: '批准修改周六日程', riskLevel: 'medium',
       details: [
-        { label: '商户', value: 'amctheatres.com' },
-        { label: '金额', value: '$42.50' },
-        { label: '用途', value: '周六电影票 2 张' },
+        { label: '事项', value: '电影《沙丘 3》' },
+        { label: '时间', value: '周六 19:30–22:10' },
+        { label: '地点', value: 'amctheatres.com · 3 号厅' },
       ],
       allowedScopes: ['once', 'task', 'always'], selectedScope: 'once', status: 'pending',
     },
   },
   {
-    id: 'm6', threadId: 'main', role: 'agent', kind: 'artifact_card', createdAt: now,
+    id: 'm6', threadId: 'main', role: 'agent', kind: 'artifact_card', createdAt: minutesAgo(17),
     content: '已生成可交互的开支追踪器。',
     artifact: {
       id: 'art1', title: '2026 Q4 家庭开支追踪器', type: 'interactive_web',
@@ -63,7 +66,7 @@ export const mockMessages: ChatMessage[] = [
   },
   {
     id: 'm7', threadId: 'main', role: 'agent', kind: 'proactive_notice',
-    content: '快递已进入派送阶段，预计今天 18:00 前送达。', createdAt: now,
+    content: '快递已进入派送阶段，预计今天 18:00 前送达。', createdAt: minutesAgo(2),
     isProactive: true, proactiveSource: '目标：等待新设备',
   },
 ];
@@ -96,10 +99,10 @@ export const mockArtifacts: ArtifactRef[] = [
 export const mockActivities: ActivityEntry[] = [
   { id: 'ac1', label: '读取 Gmail 账单邮件', detail: '找到 8 月 12 笔交易', at: now, status: 'done' },
   { id: 'ac2', label: '比价机票', detail: '正在检查 3 家平台', at: now, status: 'running' },
-  { id: 'ac3', label: '等待支付审批', detail: '$42.50 一次性虚拟卡', at: now, status: 'waiting' },
+  { id: 'ac3', label: '等待日程审批', detail: '周六 19:30 电影日程', at: now, status: 'waiting' },
 ];
 
 export const mockPermissions: PermissionGrant[] = [
   { id: 'p1', service: 'Gmail', scope: '仅读取', duration: '持续有效' },
-  { id: 'p2', service: 'Stripe', scope: '一次性虚拟卡支付', duration: '本次任务' },
+  { id: 'p2', service: 'Notion', scope: '仅读取', duration: '持续有效' },
 ];

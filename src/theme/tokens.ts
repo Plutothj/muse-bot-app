@@ -39,7 +39,8 @@ export const Colors = {
     statusWarning: '#FBBF24',
     statusDanger: '#F87171',
   },
-  museAuraGradient: ['#4F46E5', '#06B6D4', '#A855F7'] as const,
+  // Single brand hue. Depth comes from shading/opacity, never from mixing hues.
+  museOrbColor: '#0A6BFF',
 } as const;
 
 export type Palette = typeof Colors.light | typeof Colors.dark;
@@ -57,12 +58,37 @@ export const Spacing = { xs: 4, sm: 8, md: 16, lg: 24, xl: 32 } as const;
 
 export const Radius = {
   sm: 10,
+  md: 16,
   bubble: 20,
   bubbleTail: 6,
   card: 20,
   composer: 26,
   composerExpanded: 22,
   pill: 9999,
+} as const;
+
+export const Shadows = {
+  sm: {
+    shadowColor: '#0B0C0F',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    elevation: 3,
+  },
+  md: {
+    shadowColor: '#0B0C0F',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.1,
+    shadowRadius: 24,
+    elevation: 10,
+  },
+  lg: {
+    shadowColor: '#0B0C0F',
+    shadowOffset: { width: 0, height: 16 },
+    shadowOpacity: 0.16,
+    shadowRadius: 40,
+    elevation: 18,
+  },
 } as const;
 
 export const Motion = {

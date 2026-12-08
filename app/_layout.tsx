@@ -1,33 +1,104 @@
 import '../global.css';
 
 import { BottomSheetModalProvider } from '@gorhom/bottom-sheet';
+import { PortalHost } from '@rn-primitives/portal';
+import { ThemeProvider } from '@react-navigation/native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 
 import { useColorScheme } from '@/components/useColorScheme';
+import { NAV_THEME } from '@/lib/theme';
+import { AuroraBackground } from '@/src/components/AuroraBackground';
+import { ComposerUiProvider } from '@/src/components/chat/composer/ComposerUi';
+import { FlatThemeProvider } from '@/src/theme/flat';
+import { useAgentStatusPolling } from '@/src/services/agentStatus';
+import { connectDeviceChannel } from '@/src/services/context/DeviceChannel';
+import { onApprovalAction, registerApprovalCategory } from '@/src/notifications';
+import { useMuseStore } from '@/src/store/useMuseStore';
 
 export { ErrorBoundary } from 'expo-router';
 
-export const unstable_settings = { anchor: '(tabs)' };
+export const unstable_settings = { anchor: '(drawer)' };
 
 export default function RootLayout() {
-  const [queryClient] = useState(() => new QueryClient());
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            // Server state is cached briefly and refreshed when the app returns to foreground.
+            staleTime: 30_000,
+            gcTime: 5 * 60_000,
+            retry: (failureCount, error) => {
+              const status = (error as { status?: number }).status;
+              // Don't retry auth/permission errors; retry transient failures up to 2 times.
+              if (status && status >= 400 && status < 500) return false;
+              return failureCount < 2;
+            },
+            retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 8000),
+            refetchOnWindowFocus: true,
+            refetchOnReconnect: true,
+          },
+          mutations: {
+            retry: 0,
+          },
+        },
+      }),
+  );
   const colorScheme = useColorScheme();
+  useAgentStatusPolling(5000);
+
+  useEffect(() => {
+    registerApprovalCategory();
+    connectDeviceChannel();
+    const subscription = onApprovalAction((action) => {
+      useMuseStore.getState().setApprovalStatus('a1', action === 'approve' ? 'approved' : 'rejected');
+    });
+    return () => subscription.remove();
+  }, []);
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <KeyboardProvider>
         <QueryClientProvider client={queryClient}>
           <BottomSheetModalProvider>
-            <Stack>
-              <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-              <Stack.Screen name="modal" options={{ presentation: 'modal' }} />
-            </Stack>
-            <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
+            <ThemeProvider value={NAV_THEME[colorScheme]}>
+              <FlatThemeProvider scheme={colorScheme}>
+                <ComposerUiProvider>
+                  <AuroraBackground>
+                    <Stack
+                      screenOptions={{
+                        headerShown: false,
+                        contentStyle: { backgroundColor: 'transparent' },
+                      }}>
+                      <Stack.Screen name="index" options={{ headerShown: false }} />
+                      <Stack.Screen name="(drawer)" options={{ headerShown: false }} />
+                      <Stack.Screen name="settings" options={{ headerShown: false }} />
+                      <Stack.Screen name="(onboarding)" options={{ headerShown: false }} />
+                      <Stack.Screen name="modal" options={{ presentation: 'modal' }} />
+                      <Stack.Screen
+                        name="voice"
+                        options={{ headerShown: false, presentation: 'fullScreenModal' }}
+                      />
+                      <Stack.Screen
+                        name="browser-takeover"
+                        options={{ headerShown: false, presentation: 'fullScreenModal' }}
+                      />
+                      <Stack.Screen
+                        name="artifact/[id]"
+                        options={{ headerShown: false, presentation: 'modal' }}
+                      />
+                    </Stack>
+                  </AuroraBackground>
+                  <PortalHost />
+                  <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
+                </ComposerUiProvider>
+              </FlatThemeProvider>
+            </ThemeProvider>
           </BottomSheetModalProvider>
         </QueryClientProvider>
       </KeyboardProvider>

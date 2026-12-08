@@ -3,6 +3,12 @@ export async function enableNotifications(): Promise<string | null> {
   return null;
 }
 
+export async function registerApprovalCategory(): Promise<void> {}
+
+export function onApprovalAction(_handler: (action: 'approve' | 'reject') => void) {
+  return { remove() {} };
+}
+
 export function onNotification(_handler: (title: string, body: string) => void) {
   return { remove() {} };
 }

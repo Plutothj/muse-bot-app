@@ -17,7 +17,7 @@ export type MessageKind =
 
 export interface ApprovalPayload {
   approvalId: string;
-  actionType: 'send_email' | 'purchase' | 'calendar_write' | 'external_post' | 'other';
+  actionType: 'send_email' | 'calendar_write' | 'external_post' | 'other';
   serviceName: string;
   title: string;
   riskLevel: 'medium' | 'high';

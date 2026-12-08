@@ -1,0 +1,438 @@
+import * as Haptics from 'expo-haptics';
+import { ChevronDown, Star } from 'lucide-react-native';
+import { MotiView } from 'moti';
+import { memo, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+
+import { MotionPresets } from '@/src/theme/motion';
+import { FlatRadii, useFlatPalette } from '@/src/theme/flat';
+import { getByPointer, resolveBinding } from './jsonPointer';
+import type { A2UIComponent, A2UISurface } from './types';
+
+type NodeProps = {
+  componentId: string;
+  surface: A2UISurface;
+  onAction: (actionName: string, context: Record<string, unknown>) => void;
+  onChangeData: (path: string, value: unknown) => void;
+  depth?: number;
+};
+
+function nestedValue(surface: A2UISurface, binding?: { path?: string }) {
+  if (!binding?.path) return undefined;
+  return getByPointer(surface.dataModel, binding.path);
+}
+
+const Node = memo(function Node({
+  componentId,
+  surface,
+  onAction,
+  onChangeData,
+  depth = 0,
+}: NodeProps) {
+  const palette = useFlatPalette();
+  const component = surface.componentsMap[componentId];
+
+  if (!component) {
+    return (
+      <Text style={{ color: palette.textTertiary, fontSize: 12 }}>
+        [未知组件 {componentId}]
+      </Text>
+    );
+  }
+
+  if (depth > 12) {
+    return <Text style={{ color: palette.danger, fontSize: 12 }}>[层级过深]</Text>;
+  }
+
+  const renderChildren = () =>
+    (component.children ?? (component.child ? [component.child] : [])).map((childId) => (
+      <Node
+        key={childId}
+        componentId={childId}
+        surface={surface}
+        onAction={onAction}
+        onChangeData={onChangeData}
+        depth={depth + 1}
+      />
+    ));
+
+  switch (component.component) {
+    case 'Column':
+      return <View style={styles.column}>{renderChildren()}</View>;
+
+    case 'Row':
+      return <View style={styles.row}>{renderChildren()}</View>;
+
+    case 'Card':
+      return (
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}>
+          {renderChildren()}
+        </View>
+      );
+
+    case 'Divider':
+      return <View style={[styles.divider, { backgroundColor: palette.border }]} />;
+
+    case 'Text': {
+      const text = String(resolveBinding(component.text, surface.dataModel) ?? '');
+      const hint = component.usageHint ?? 'body';
+      const size = hint === 'h1' ? 22 : hint === 'h2' ? 18 : hint === 'h3' ? 16 : hint === 'caption' ? 12 : 14;
+      const weight = hint === 'h1' || hint === 'h2' || hint === 'h3' ? '700' : '400';
+      return (
+        <Text
+          style={{
+            color: hint === 'caption' ? palette.textSecondary : palette.text,
+            fontSize: size,
+            fontWeight: weight as never,
+            lineHeight: size * 1.45,
+          }}>
+          {text}
+        </Text>
+      );
+    }
+
+    case 'Button': {
+      const label = String(resolveBinding(component.label, surface.dataModel) ?? '');
+      const primary = component.variant !== 'borderless' && component.variant !== 'secondary';
+      return (
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            const context: Record<string, unknown> = {};
+            for (const [key, binding] of Object.entries(component.action?.context ?? {})) {
+              context[key] = resolveBinding(binding, surface.dataModel);
+            }
+            onAction(component.action?.name ?? 'unknown', context);
+          }}
+          style={[
+            styles.button,
+            primary
+              ? { backgroundColor: palette.primary }
+              : { backgroundColor: palette.surfaceAlt },
+          ]}>
+          <Text
+            style={{
+              color: primary ? '#FFFFFF' : palette.textSecondary,
+              fontSize: 14,
+              fontWeight: '700',
+            }}>
+            {label}
+          </Text>
+        </Pressable>
+      );
+    }
+
+    case 'CheckBox':
+    case 'Checkbox': {
+      const path = (component.value as { path?: string })?.path;
+      const checked = Boolean(nestedValue(surface, component.value as never));
+      const label = String(resolveBinding(component.label, surface.dataModel) ?? '');
+      return (
+        <Pressable
+          onPress={() => {
+            if (!path) return;
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            onChangeData(path, !checked);
+          }}
+          style={styles.checkRow}>
+          <View
+            style={[
+              styles.checkbox,
+              {
+                borderColor: checked ? palette.primary : palette.borderStrong,
+                backgroundColor: checked ? palette.primary : 'transparent',
+              },
+            ]}>
+            {checked ? <Text style={{ color: '#FFFFFF', fontSize: 11 }}>✓</Text> : null}
+          </View>
+          <Text style={{ color: palette.text, fontSize: 14, flex: 1 }}>{label}</Text>
+        </Pressable>
+      );
+    }
+
+    case 'ChoicePicker': {
+      const path = (component.selection as { path?: string })?.path;
+      const selected = String(nestedValue(surface, component.selection as never) ?? '');
+      const label = String(resolveBinding(component.label, surface.dataModel) ?? '');
+      const options = (component.options ?? []).map((option) =>
+        typeof option === 'string'
+          ? { label: option, value: option }
+          : { label: String(resolveBinding(option.label, surface.dataModel) ?? ''), value: option.value },
+      );
+      return (
+        <View style={styles.fieldGroup}>
+          {label ? <Text style={{ color: palette.textSecondary, fontSize: 12 }}>{label}</Text> : null}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              {options.map((option) => {
+                const active = selected === option.value;
+                return (
+                  <Pressable
+                    key={option.value}
+                    onPress={() => {
+                      if (!path) return;
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      onChangeData(path, option.value);
+                    }}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: active ? palette.primarySoft : palette.surfaceAlt,
+                        borderColor: active ? palette.primary : palette.border,
+                      },
+                    ]}>
+                    <Text
+                      style={{
+                        color: active ? palette.primary : palette.textSecondary,
+                        fontSize: 13,
+                        fontWeight: '600',
+                      }}>
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </ScrollView>
+        </View>
+      );
+    }
+
+    case 'TextField': {
+      const path = (component.value as { path?: string })?.path;
+      const value = String(nestedValue(surface, component.value as never) ?? '');
+      const label = String(resolveBinding(component.label, surface.dataModel) ?? '');
+      return (
+        <View style={styles.fieldGroup}>
+          {label ? <Text style={{ color: palette.textSecondary, fontSize: 12 }}>{label}</Text> : null}
+          <TextInput
+            value={value}
+            onChangeText={(next) => {
+              if (path) onChangeData(path, next);
+            }}
+            placeholder={label}
+            placeholderTextColor={palette.textTertiary}
+            style={[
+              styles.textField,
+              {
+                backgroundColor: palette.surfaceAlt,
+                borderColor: palette.border,
+                color: palette.text,
+              },
+            ]}
+          />
+        </View>
+      );
+    }
+
+    case 'Slider': {
+      const path = (component.value as { path?: string })?.path;
+      const value = Number(nestedValue(surface, component.value as never) ?? component.min ?? 0);
+      const min = component.min ?? 0;
+      const max = component.max ?? 10;
+      const label = String(resolveBinding(component.label, surface.dataModel) ?? '');
+      const steps = Math.max(1, Math.round((max - min) / (component.step ?? 1)));
+      return (
+        <View style={styles.fieldGroup}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+            <Text style={{ color: palette.textSecondary, fontSize: 12 }}>{label}</Text>
+            <Text style={{ color: palette.text, fontSize: 12, fontWeight: '600' }}>{value}</Text>
+          </View>
+          <View style={styles.sliderRow}>
+            {Array.from({ length: steps + 1 }).map((_, index) => {
+              const stepValue = min + index * (component.step ?? 1);
+              const active = stepValue <= value;
+              return (
+                <Pressable
+                  key={stepValue}
+                  onPress={() => {
+                    if (path) onChangeData(path, stepValue);
+                  }}
+                  style={[
+                    styles.sliderDot,
+                    { backgroundColor: active ? palette.primary : palette.border },
+                  ]}
+                />
+              );
+            })}
+          </View>
+        </View>
+      );
+    }
+
+    case 'Icon': {
+      const name = String(component.icon ?? 'star');
+      return <Star size={16} color={name === 'star' ? palette.warning : palette.textSecondary} />;
+    }
+
+    case 'Image': {
+      const uri = String(resolveBinding(component.src, surface.dataModel) ?? '');
+      if (!uri) return null;
+      return (
+        <View style={[styles.imagePlaceholder, { backgroundColor: palette.surfaceAlt }]}>
+          <Text style={{ color: palette.textTertiary, fontSize: 11 }}>图片</Text>
+        </View>
+      );
+    }
+
+    case 'List': {
+      const template = component.template;
+      if (!template) return <View style={styles.column}>{renderChildren()}</View>;
+      const items = getByPointer<unknown[]>(surface.dataModel, template.dataBinding) ?? [];
+      return (
+        <View style={styles.column}>
+          {items.map((_item, index) => (
+            <Node
+              key={`${template.componentId}-${index}`}
+              componentId={template.componentId}
+              surface={surface}
+              onAction={onAction}
+              onChangeData={onChangeData}
+              depth={depth + 1}
+            />
+          ))}
+        </View>
+      );
+    }
+
+    case 'Tabs': {
+      const ids = component.children ?? [];
+      return <TabsNode ids={ids} surface={surface} onAction={onAction} onChangeData={onChangeData} depth={depth} />;
+    }
+
+    case 'Modal':
+      return <View style={styles.column}>{renderChildren()}</View>;
+
+    default:
+      return (
+        <View style={[styles.unknown, { borderColor: palette.warningSoft }]}>
+          <Text style={{ color: palette.textSecondary, fontSize: 12 }}>
+            不支持的组件类型：{component.component}
+          </Text>
+          {renderChildren()}
+        </View>
+      );
+  }
+});
+
+function TabsNode({
+  ids,
+  surface,
+  onAction,
+  onChangeData,
+  depth,
+}: {
+  ids: string[];
+  surface: A2UISurface;
+  onAction: (name: string, context: Record<string, unknown>) => void;
+  onChangeData: (path: string, value: unknown) => void;
+  depth: number;
+}) {
+  const palette = useFlatPalette();
+  const [activeIndex, setActiveIndex] = useState(0);
+  const labels = ids.map((id) => {
+    const component = surface.componentsMap[id];
+    return String(resolveBinding(component?.label ?? component?.text, surface.dataModel) ?? id);
+  });
+
+  return (
+    <View style={{ gap: 10 }}>
+      <View style={[styles.tabsBar, { backgroundColor: palette.surfaceAlt }]}>
+        {ids.map((id, index) => {
+          const active = index === activeIndex;
+          return (
+            <Pressable
+              key={id}
+              onPress={() => setActiveIndex(index)}
+              style={[styles.tabItem, active && { backgroundColor: palette.surface }]}>
+              <Text
+                style={{
+                  color: active ? palette.text : palette.textSecondary,
+                  fontSize: 12.5,
+                  fontWeight: '600',
+                }}>
+                {labels[index]}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      {ids[activeIndex] ? (
+        <Node
+          componentId={ids[activeIndex]}
+          surface={surface}
+          onAction={onAction}
+          onChangeData={onChangeData}
+          depth={depth + 1}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+export function A2UICatalog({
+  surface,
+  onAction,
+  onChangeData,
+}: {
+  surface: A2UISurface;
+  onAction: (actionName: string, context: Record<string, unknown>) => void;
+  onChangeData: (path: string, value: unknown) => void;
+}) {
+  return (
+    <MotiView
+      from={{ opacity: 0, translateY: 8 }}
+      animate={{ opacity: 1, translateY: 0 }}
+      transition={MotionPresets.springSmooth}>
+      <Node
+        componentId={surface.rootId}
+        surface={surface}
+        onAction={onAction}
+        onChangeData={onChangeData}
+      />
+    </MotiView>
+  );
+}
+
+const styles = StyleSheet.create({
+  column: { gap: 10 },
+  row: { flexDirection: 'row', gap: 10, alignItems: 'center' },
+  card: { borderWidth: 1, borderRadius: FlatRadii.card, padding: 14, gap: 12 },
+  divider: { height: 1, width: '100%' },
+  button: {
+    flex: 1,
+    minHeight: 40,
+    borderRadius: FlatRadii.control,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+  },
+  checkRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  checkbox: {
+    width: 20,
+    height: 20,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fieldGroup: { gap: 6 },
+  chip: { borderRadius: FlatRadii.pill, borderWidth: 1, paddingHorizontal: 13, paddingVertical: 7 },
+  textField: {
+    borderWidth: 1,
+    borderRadius: FlatRadii.control,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+  },
+  sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  sliderDot: { flex: 1, height: 8, borderRadius: 4 },
+  imagePlaceholder: { height: 80, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  tabsBar: { flexDirection: 'row', borderRadius: FlatRadii.pill, padding: 3, gap: 2 },
+  tabItem: { flex: 1, alignItems: 'center', paddingVertical: 7, borderRadius: FlatRadii.pill },
+  unknown: { borderWidth: 1, borderRadius: 12, padding: 10, gap: 8 },
+});

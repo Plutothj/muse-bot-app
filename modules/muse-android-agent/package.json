@@ -1,0 +1,7 @@
+{
+  "name": "muse-android-agent",
+  "version": "1.0.0",
+  "description": "Android deep device control: calendar, alarms, notification reply, usage stats, accessibility automation",
+  "main": "src/index.ts",
+  "private": true
+}

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="muse_accessibility_description">Muse 使用无障碍服务代你操作其他 App。支付、转账、发送消息等敏感操作会在执行前暂停并要求你亲自确认。</string>
+</resources>

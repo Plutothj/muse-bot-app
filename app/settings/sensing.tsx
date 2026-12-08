@@ -1,0 +1,242 @@
+import { Alert, ScrollView, View } from 'react-native';
+
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Switch } from '@/components/ui/switch';
+import { Text } from '@/components/ui/text';
+import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher';
+import { simulateDeviceToolCall } from '@/src/services/context/DeviceChannel';
+import { readClipboardSignal, syncDeviceSnapshot } from '@/src/services/context/SensorHub';
+import { scenarios, useContextStore } from '@/src/store/useContextStore';
+import type { SensingSettings } from '@/src/types/context';
+
+const toggles: Array<{ key: keyof SensingSettings; label: string; description: string }> = [
+  { key: 'motion', label: '运动状态', description: '步行 / 跑步 / 驾车跃迁' },
+  { key: 'health', label: '健康数据', description: '睡眠、静息心率、HRV' },
+  { key: 'device', label: '设备与外设', description: '电量、网络、蓝牙音频路由' },
+  { key: 'calendar', label: '本地日历', description: '会议状态与下一场日程' },
+  { key: 'clipboard', label: '剪贴板识别', description: '仅前台本地正则匹配' },
+  { key: 'shareIntent', label: '系统分享入口', description: '截图 / 链接直达 Chat' },
+  { key: 'nfc', label: 'NFC 场景', description: '床头 / 办公桌一碰触发' },
+];
+
+export default function SensingScreen() {
+  const settings = useContextStore((s) => s.settings);
+  const setSettings = useContextStore((s) => s.setSettings);
+  const snapshot = useContextStore((s) => s.snapshot);
+  const decisions = useContextStore((s) => s.decisions);
+  const simulateScenario = useContextStore((s) => s.simulateScenario);
+
+  const groups = [...new Set(scenarios.map((scenario) => scenario.group))];
+
+  return (
+    <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-4 p-4">
+      <Card className="border-border bg-card">
+        <CardHeader>
+          <CardTitle>隐私总控</CardTitle>
+        </CardHeader>
+        <CardContent className="gap-3">
+          <View className="flex-row items-center justify-between">
+            <Text className="text-sm text-muted-foreground">隐身模式（暂停所有传感器上报）</Text>
+            <Switch
+              checked={settings.hiddenMode}
+              onCheckedChange={(hiddenMode) => setSettings({ hiddenMode })}
+            />
+          </View>
+          <View className="flex-row items-center justify-between">
+            <Text className="text-sm text-muted-foreground">位置精度</Text>
+            <View className="flex-row gap-1">
+              {(['off', 'city', 'exact'] as const).map((precision) => (
+                <Text
+                  key={precision}
+                  onPress={() => setSettings({ locationPrecision: precision })}
+                  className={`rounded-full px-2 py-1 text-xs ${
+                    settings.locationPrecision === precision
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-secondary text-muted-foreground'
+                  }`}>
+                  {precision === 'off' ? '关闭' : precision === 'city' ? '城市' : '精确'}
+                </Text>
+              ))}
+            </View>
+          </View>
+          {toggles.map((item) => (
+            <View key={item.key} className="flex-row items-center justify-between">
+              <View className="flex-1 pr-3">
+                <Text className="text-sm text-foreground">{item.label}</Text>
+                <Text className="text-xs text-muted-foreground">{item.description}</Text>
+              </View>
+              <Switch
+                checked={Boolean(settings[item.key])}
+                onCheckedChange={(value) => setSettings({ [item.key]: value } as Partial<SensingSettings>)}
+              />
+            </View>
+          ))}
+        </CardContent>
+      </Card>
+
+      <Card className="border-border bg-card">
+        <CardHeader>
+          <CardTitle>真实设备同步</CardTitle>
+        </CardHeader>
+        <CardContent className="gap-2">
+          <Button
+            variant="secondary"
+            onPress={async () => {
+              const result = await syncDeviceSnapshot();
+              Alert.alert(result.ok ? '设备状态已同步' : '无法同步', result.message);
+            }}>
+            <Text>同步电量 / 网络 / 位置 / 日历</Text>
+          </Button>
+          <Button
+            variant="outline"
+            onPress={async () => {
+              const match = await readClipboardSignal();
+              Alert.alert('剪贴板检测', match ? `识别到单号：${match}` : '未匹配到航班号或快递单号');
+            }}>
+            <Text>检测剪贴板单号</Text>
+          </Button>
+          <Button
+            variant="outline"
+            onPress={async () => {
+              const result = await simulateDeviceToolCall('device.speak_briefing', {
+                text: '今天 3 场会议，2 个包裹在途。',
+              });
+              Alert.alert('设备工具调用', result.message);
+            }}>
+            <Text>模拟云端设备调用（语音简报）</Text>
+          </Button>
+        </CardContent>
+      </Card>
+
+      <Card className="border-border bg-card">
+        <CardHeader>
+          <CardTitle>Android Dev 工具箱</CardTitle>
+        </CardHeader>
+        <CardContent className="gap-2">
+          <Button
+            variant="outline"
+            onPress={async () => {
+              const result = await dispatchDeviceTool({
+                callId: `dev-cal-${Date.now()}`,
+                tool: 'device.calendar_list_events',
+                args: {
+                  startDateIso: new Date().toISOString(),
+                  endDateIso: new Date(Date.now() + 864e5).toISOString(),
+                },
+                requiresUserConfirm: false,
+                expiresAt: new Date(Date.now() + 60_000).toISOString(),
+              });
+              Alert.alert('日历读取', result.message);
+            }}>
+            <Text>读取明天日程</Text>
+          </Button>
+
+          <Button
+            variant="outline"
+            onPress={async () => {
+              const start = new Date(Date.now() + 3600_000);
+              const result = await dispatchDeviceTool({
+                callId: `dev-upsert-${Date.now()}`,
+                tool: 'device.calendar_upsert_event',
+                args: {
+                  title: 'Muse 测试日程',
+                  startDateIso: start.toISOString(),
+                  endDateIso: new Date(start.getTime() + 1800_000).toISOString(),
+                  alarmOffsetsMinutes: [-120, -30],
+                },
+                requiresUserConfirm: false,
+                expiresAt: new Date(Date.now() + 60_000).toISOString(),
+              });
+              Alert.alert('创建日程（含双提醒）', result.message);
+            }}>
+            <Text>创建带 2 个提醒的测试日程</Text>
+          </Button>
+
+          <Button
+            variant="outline"
+            onPress={async () => {
+              const result = await dispatchDeviceTool({
+                callId: `dev-alarm-${Date.now()}`,
+                tool: 'device.set_alarm_or_timer',
+                args: { mode: 'timer', durationSec: 60, label: 'Muse 一分钟测试' },
+                requiresUserConfirm: false,
+                expiresAt: new Date(Date.now() + 60_000).toISOString(),
+              });
+              Alert.alert('系统闹钟', result.message);
+            }}>
+            <Text>设置 1 分钟后的系统闹钟</Text>
+          </Button>
+
+          <Button
+            variant="outline"
+            onPress={async () => {
+              const result = await dispatchDeviceTool({
+                callId: `dev-usage-${Date.now()}`,
+                tool: 'device.get_usage_summary',
+                args: { range: 'today' },
+                requiresUserConfirm: false,
+                expiresAt: new Date(Date.now() + 60_000).toISOString(),
+              });
+              Alert.alert('使用时长', result.message);
+            }}>
+            <Text>读取今日使用时长摘要</Text>
+          </Button>
+        </CardContent>
+      </Card>
+
+      <Card className="border-border bg-card">
+        <CardHeader>
+          <CardTitle>当前上下文快照</CardTitle>
+        </CardHeader>
+        <CardContent className="gap-1">
+          <Text className="text-xs text-muted-foreground">
+            {snapshot.location?.city ?? '未知'} · {snapshot.location?.placeTag ?? 'unknown'} ·{' '}
+            {snapshot.motion?.currentActivity ?? 'unknown'} · 步数 {snapshot.motion?.todaySteps ?? 0}
+          </Text>
+          <Text className="text-xs text-muted-foreground">
+            电量 {Math.round((snapshot.device.batteryLevel ?? 0) * 100)}% · 网络{' '}
+            {snapshot.device.networkType} · 最近决策 {decisions[0]?.tier ?? '—'}
+          </Text>
+        </CardContent>
+      </Card>
+
+      <Card className="border-border bg-card">
+        <CardHeader>
+          <CardTitle>Jarvis 传感器调试面板</CardTitle>
+        </CardHeader>
+        <CardContent className="gap-4">
+          {groups.map((group) => (
+            <View key={group} className="gap-2">
+              <Badge variant="secondary" className="self-start">
+                <Text>{group}</Text>
+              </Badge>
+              <View className="flex-row flex-wrap gap-2">
+                {scenarios
+                  .filter((scenario) => scenario.group === group)
+                  .map((scenario) => (
+                    <Button
+                      key={scenario.id}
+                      variant="outline"
+                      size="sm"
+                      onPress={() => {
+                        const decision = simulateScenario(scenario);
+                        Alert.alert(
+                          decision.suppressed ? '静默处理' : decision.title ?? '主动提醒',
+                          decision.suppressed
+                            ? `未触达：${decision.reason ?? 'Tier 0'}`
+                            : `${decision.body ?? ''}\n\nTier ${decision.tier}`,
+                        );
+                      }}>
+                      <Text className="text-xs">{scenario.label}</Text>
+                    </Button>
+                  ))}
+              </View>
+            </View>
+          ))}
+        </CardContent>
+      </Card>
+    </ScrollView>
+  );
+}

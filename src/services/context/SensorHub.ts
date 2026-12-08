@@ -1,0 +1,112 @@
+import * as Battery from 'expo-battery';
+import * as Calendar from 'expo-calendar';
+import * as Clipboard from 'expo-clipboard';
+import * as Location from 'expo-location';
+import * as Network from 'expo-network';
+import { Platform } from 'react-native';
+
+import { mergeSnapshot } from '@/src/services/context/ContextEngine';
+import { useContextStore } from '@/src/store/useContextStore';
+import type { LiveContextSnapshot } from '@/src/types/context';
+
+export type SensorSyncResult = {
+  ok: boolean;
+  patch: Partial<LiveContextSnapshot>;
+  message: string;
+};
+
+export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
+  if (Platform.OS === 'web') {
+    return { ok: false, patch: {}, message: 'Web 预览无法读取原生传感器' };
+  }
+
+  const state = useContextStore.getState();
+  const patch: Partial<LiveContextSnapshot> = {};
+
+  const [batteryResult, networkResult] = await Promise.allSettled([
+    Battery.getPowerStateAsync(),
+    Network.getNetworkStateAsync(),
+  ]);
+
+  if (batteryResult.status === 'fulfilled') {
+    patch.device = {
+      ...state.snapshot.device,
+      batteryLevel: batteryResult.value.batteryLevel ?? state.snapshot.device.batteryLevel,
+      isCharging: batteryResult.value.batteryState === Battery.BatteryState.CHARGING,
+      lowPowerMode: batteryResult.value.lowPowerMode ?? false,
+    };
+  }
+
+  if (networkResult.status === 'fulfilled') {
+    const type = networkResult.value.type;
+    patch.device = {
+      ...(patch.device ?? state.snapshot.device),
+      networkType: type === Network.NetworkStateType.WIFI ? 'wifi' : type === Network.NetworkStateType.CELLULAR ? 'cellular' : 'offline',
+    };
+  }
+
+  if (state.settings.locationPrecision !== 'off') {
+    try {
+      const permission = await Location.requestForegroundPermissionsAsync();
+      if (permission.granted) {
+        const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        patch.location = {
+          precision: state.settings.locationPrecision,
+          lat: state.settings.locationPrecision === 'exact' ? position.coords.latitude : undefined,
+          lng: state.settings.locationPrecision === 'exact' ? position.coords.longitude : undefined,
+          placeTag: 'unknown',
+          isMoving: false,
+        };
+      }
+    } catch {
+      // Permission can be denied; keep the rest of the snapshot.
+    }
+  }
+
+  if (state.settings.calendar) {
+    try {
+      const permission = await Calendar.requestCalendarPermissionsAsync();
+      if (permission.granted) {
+        const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
+        const now = new Date();
+        const end = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+        const events = (
+          await Promise.all(calendars.map((calendar) => Calendar.getEventsAsync([calendar.id], now, end)))
+        ).flat();
+        const next = events
+          .filter((event) => new Date(event.startDate) >= now)
+          .sort((a, b) => new Date(a.startDate).getTime() - new Date(b.startDate).getTime())[0];
+        patch.calendarHint = {
+          isInMeetingNow: events.some(
+            (event) => new Date(event.startDate) <= now && new Date(event.endDate) >= now,
+          ),
+          nextEventTitle: next?.title,
+          nextEventStartAt: next ? new Date(next.startDate).toISOString() : undefined,
+        };
+      }
+    } catch {
+      // Calendar permission denied.
+    }
+  }
+
+  const snapshot = mergeSnapshot(state.snapshot, patch);
+  useContextStore.setState({
+    snapshot,
+    sync: { online: true, pending: state.events.length, lastSyncedAt: new Date().toISOString() },
+  });
+
+  return {
+    ok: true,
+    patch,
+    message: `电量 ${Math.round((snapshot.device.batteryLevel ?? 0) * 100)}% · ${snapshot.device.networkType} · 运动 ${snapshot.motion?.currentActivity ?? 'unknown'}`,
+  };
+}
+
+export async function readClipboardSignal(): Promise<string | null> {
+  if (Platform.OS === 'web') return null;
+  const hasString = await Clipboard.hasStringAsync();
+  if (!hasString) return null;
+  const text = await Clipboard.getStringAsync();
+  const match = text.match(/\b(CA\d{3,4}|SF\d{3,4}|[A-Z]{2}\d{6,10})\b/);
+  return match?.[0] ?? null;
+}

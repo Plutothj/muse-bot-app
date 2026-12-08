@@ -1,7 +1,7 @@
 import * as Device from 'expo-notifications';
 import { Platform } from 'react-native';
 
-import { API_BASE_URL } from './api/client';
+import { apiFetch } from './api/http';
 
 export async function enableNotifications(): Promise<string | null> {
   const current = await Device.getPermissionsAsync();
@@ -20,13 +20,26 @@ export async function enableNotifications(): Promise<string | null> {
     ? (await Device.getExpoPushTokenAsync({ projectId })).data
     : (await Device.getDevicePushTokenAsync()).data;
 
-  await fetch(`${API_BASE_URL}/devices`, {
+  await apiFetch('/devices', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token, platform: Platform.OS }),
+    body: { token, platform: Platform.OS },
   });
 
   return token;
+}
+
+export async function registerApprovalCategory(): Promise<void> {
+  await Device.setNotificationCategoryAsync('APPROVAL_CATEGORY', [
+    { identifier: 'approve', buttonTitle: '批准', options: { opensAppToForeground: true } },
+    { identifier: 'reject', buttonTitle: '拒绝', options: { opensAppToForeground: false } },
+  ]);
+}
+
+export function onApprovalAction(handler: (action: 'approve' | 'reject') => void) {
+  return Device.addNotificationResponseReceivedListener((response) => {
+    const action = response.actionIdentifier;
+    if (action === 'approve' || action === 'reject') handler(action);
+  });
 }
 
 export function onNotification(handler: (title: string, body: string) => void) {
