@@ -309,6 +309,7 @@ export default function ChatScreen() {
       createdAt: new Date().toISOString(),
       deliveryState: isStreaming ? 'queued' : 'sent',
       attachmentNames: files.map((file) => file.name),
+      attachmentUris: files.filter((file) => file.kind === 'image').map((file) => file.uri),
     });
 
     try {

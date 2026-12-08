@@ -135,6 +135,12 @@ export interface ChatMessage {
   a2uiSurfaceId?: string;
   /** File names shown as chips under a user bubble. */
   attachmentNames?: string[];
+  /**
+   * Local image URIs for the attachment grid. Names alone forced the bubble to
+   * render every photo as a text chip, which is what made shared screenshots
+   * unreadable in the transcript.
+   */
+  attachmentUris?: string[];
   plan?: ParallelPlanState;
   workflow?: WorkflowRecord;
 }

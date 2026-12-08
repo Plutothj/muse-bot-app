@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
-import { Brain, Shield, Trash2 } from 'lucide-react-native';
+import { Brain, Download, Shield, Trash2 } from 'lucide-react-native';
 import { useState } from 'react';
 import { Alert, Pressable, ScrollView, TextInput, View } from 'react-native';
 
@@ -91,6 +92,60 @@ export default function MemoryScreen() {
       invalidate();
     },
   });
+
+  /**
+   * Import from another assistant.
+   *
+   * Picks any file (zip or Markdown), base64-encodes it and lets the server do
+   * the parsing + extraction. The response reports how many facts were written
+   * and which entries were skipped, so the user is never told "done" when the
+   * archive was actually unreadable.
+   */
+  const importMemory = useMutation({
+    mutationFn: async (file: { uri: string; name: string; mimeType?: string }) => {
+      // `base64()` is an instance method on File (see expo-file-system types).
+      const base64 = await new FileSystem.File(file.uri).base64();
+      return apiFetch<{
+        written?: number;
+        skipped?: string[];
+        files?: Array<{ name: string; chars: number }>;
+      }>('/v1/memory/import', {
+        method: 'POST',
+        body: { base64, filename: file.name },
+        timeoutMs: 60_000,
+      });
+    },
+    onSuccess: (result) => {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      invalidate();
+      const files = result.files?.length ?? 0;
+      Alert.alert(
+        '导入完成',
+        `解析 ${files} 个文件，新增/更新 ${result.written ?? 0} 条记忆。` +
+          (result.skipped?.length ? `\n跳过：${result.skipped.join('、')}` : ''),
+      );
+    },
+    onError: (error) => {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Alert.alert('导入失败', error instanceof Error ? error.message : '请检查文件格式');
+    },
+  });
+
+  async function pickImportFile() {
+    try {
+      const DocumentPicker = await import('expo-document-picker');
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: ['application/zip', 'text/markdown', 'text/plain', 'application/json'],
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (picked.canceled || !picked.assets?.[0]) return;
+      const asset = picked.assets[0];
+      importMemory.mutate({ uri: asset.uri, name: asset.name, mimeType: asset.mimeType });
+    } catch (error) {
+      Alert.alert('无法选择文件', error instanceof Error ? error.message : '请稍后再试');
+    }
+  }
 
   const removeFact = useMutation({
     mutationFn: (id: string) => apiFetch(`/v1/memory/facts/${id}`, { method: 'DELETE' }),
@@ -278,6 +333,14 @@ export default function MemoryScreen() {
           </View>
         ))
       )}
+
+      <Button
+        variant="outline"
+        disabled={importMemory.isPending}
+        onPress={pickImportFile}>
+        <Download size={15} className="text-foreground" />
+        <Text>{importMemory.isPending ? '导入中…' : '导入其他 AI 的记忆'}</Text>
+      </Button>
 
       <Button
         variant="destructive"

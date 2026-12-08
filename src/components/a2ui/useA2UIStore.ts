@@ -1,4 +1,6 @@
 import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import { createMMKV } from 'react-native-mmkv';
 
 import { setByPointer } from './jsonPointer';
 import type { A2UIMessage, A2UISurface } from './types';
@@ -11,7 +13,11 @@ type A2UIState = {
   reset: () => void;
 };
 
-export const useA2UIStore = create<A2UIState>((set) => ({
+const mmkv = createMMKV({ id: 'muse-a2ui' });
+
+export const useA2UIStore = create<A2UIState>()(
+  persist(
+    (set) => ({
   surfaces: {},
 
   applyMessage: (message) =>
@@ -87,4 +93,17 @@ export const useA2UIStore = create<A2UIState>((set) => ({
     }),
 
   reset: () => set({ surfaces: {} }),
-}));
+    }),
+    {
+      name: 'muse-a2ui-v1',
+      storage: createJSONStorage(() => ({
+        getItem: (name: string) => mmkv.getString(name) ?? null,
+        setItem: (name: string, value: string) => mmkv.set(name, value),
+        removeItem: (name: string) => mmkv.remove(name),
+      })),
+      // Surfaces are part of the conversation, so a cold start must be able to
+      // render them again instead of falling back to "卡片暂不可用".
+      partialize: (state) => ({ surfaces: state.surfaces }),
+    },
+  ),
+);

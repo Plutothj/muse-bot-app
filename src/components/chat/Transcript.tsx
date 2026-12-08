@@ -1,10 +1,13 @@
 import type { UIMessage } from 'ai';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import {
   Check,
   CheckCircle2,
+  Copy,
   ChevronDown,
+  Volume2,
   ExternalLink,
   FileText,
   Globe,
@@ -16,11 +19,12 @@ import {
 import { AnimatePresence, MotiView } from 'moti';
 import Animated, { LinearTransition } from 'react-native-reanimated';
 import { memo, useMemo, useState } from 'react';
-import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useMarkdown, type MarkedStyles } from 'react-native-marked';
 
 import { A2UISurfaceRenderer } from '@/src/components/a2ui/A2UISurfaceRenderer';
 import { MarkdownBody } from '@/src/components/chat/MarkdownBody';
+import { speakBriefing } from '@/src/services/device/deviceActions';
 import { ParallelPlanCard } from '@/src/components/chat/ParallelPlanCard';
 import { WorkflowProposalCard } from '@/src/components/chat/WorkflowProposalCard';
 import { useMuseStore } from '@/src/store/useMuseStore';
@@ -54,6 +58,7 @@ export type TranscriptItem =
       isLastInGroup?: boolean;
       deliveryState?: ChatMessage['deliveryState'];
       attachmentNames?: string[];
+      attachmentUris?: string[];
     }
   | {
       kind: 'agent-text';
@@ -138,6 +143,7 @@ export function buildTranscript(
                 text: message.content ?? '',
                 createdAt,
                 attachmentNames: message.attachmentNames,
+                attachmentUris: message.attachmentUris,
                 deliveryState: message.deliveryState,
               }
             : { kind: 'agent-text', id: message.id, text: message.content ?? '', createdAt },
@@ -317,6 +323,9 @@ const PlainText = memo(function PlainText({
   palette: FlatColorScheme;
   isFirstInGroup?: boolean;
 }) {
+  const [copied, setCopied] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+
   return (
     <View
       style={[
@@ -325,6 +334,46 @@ const PlainText = memo(function PlainText({
         !isFirstInGroup && { borderTopLeftRadius: 6 },
       ]}>
       <MarkdownBody text={text} palette={palette} />
+      {/* Action bar sits inside the bubble so it never shifts the layout when
+          it appears; a long reply is exactly when the user wants it. */}
+      <View style={[styles.messageActions, { borderTopColor: palette.border }]}>
+        <Pressable
+          hitSlop={6}
+          onPress={() => {
+            void Clipboard.setStringAsync(text);
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          }}
+          style={styles.messageAction}>
+          {copied ? (
+            <Check size={12} color={palette.success} />
+          ) : (
+            <Copy size={12} color={palette.textSecondary} />
+          )}
+          <Text style={{ color: copied ? palette.success : palette.textSecondary, fontSize: 11 }}>
+            {copied ? '已复制' : '复制'}
+          </Text>
+        </Pressable>
+        <Pressable
+          hitSlop={6}
+          disabled={speaking}
+          onPress={() => {
+            // Same backend TTS the voice screen uses; failure is reported by
+            // the button returning to its idle state.
+            setSpeaking(true);
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            void speakBriefing(text)
+              .catch(() => undefined)
+              .finally(() => setSpeaking(false));
+          }}
+          style={styles.messageAction}>
+          <Volume2 size={12} color={speaking ? palette.primary : palette.textSecondary} />
+          <Text style={{ color: speaking ? palette.primary : palette.textSecondary, fontSize: 11 }}>
+            {speaking ? '朗读中…' : '朗读'}
+          </Text>
+        </Pressable>
+      </View>
     </View>
   );
 });
@@ -661,6 +710,19 @@ export function TranscriptRow({
             item.isFirstInGroup === false && { borderTopRightRadius: 6 },
           ]}>
           <Text style={{ color: palette.bubbleUserText, fontSize: 15.5, lineHeight: 23.5, includeFontPadding: false }}>{item.text}</Text>
+          {/* Images render as a grid; other files stay as chips. A single photo
+              should reach the agent and the user's own memory of the turn as
+              the image it was, not as a filename. */}
+          {item.attachmentUris && item.attachmentUris.length > 0 ? (
+            <View style={styles.imageGrid}>
+              {/* Rendered inline rather than tappable: `/artifact/[id]` does not
+                  accept an image payload, and a dead tap target is worse than a
+                  plain grid. */}
+              {item.attachmentUris.map((uri) => (
+                <Image key={uri} source={{ uri }} style={styles.gridImage} resizeMode="cover" />
+              ))}
+            </View>
+          ) : null}
           {item.attachmentNames && item.attachmentNames.length > 0 ? (
             <View style={styles.attachChipRow}>
               {item.attachmentNames.map((name) => (
@@ -783,6 +845,18 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   attachChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+  messageActions: {
+    flexDirection: 'row',
+    gap: 14,
+    marginTop: 8,
+    paddingTop: 7,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  messageAction: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  imageGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+  // Two-up grid: readable at transcript width without a separate viewer for
+  // every screenshot.
+  gridImage: { width: 132, height: 132, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.15)' },
   attachChip: {
     flexDirection: 'row',
     alignItems: 'center',
