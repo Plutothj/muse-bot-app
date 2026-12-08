@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { ChevronRight, Plug, Sparkles, Brain, Radar, ShieldCheck, type LucideIcon } from 'lucide-react-native';
+import { ChevronRight, MapPin, Plug, Sparkles, Brain, Radar, ShieldCheck, type LucideIcon } from 'lucide-react-native';
 import { Pressable, ScrollView, View } from 'react-native';
 
 import { Badge } from '@/components/ui/badge';
@@ -21,6 +21,12 @@ const rows: Array<{
     description: 'Gmail · 日历 · Notion · 健康数据',
     icon: Plug,
     badge: '4 个',
+  },
+  {
+    href: '/settings/places',
+    title: '常去地点',
+    description: '家、公司、健身房 — 用于通勤与位置理解',
+    icon: MapPin,
   },
   {
     href: '/settings/memory',

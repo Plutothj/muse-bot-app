@@ -2,7 +2,7 @@ import { DefaultChatTransport, type UIMessage } from 'ai';
 
 import { apiStream } from '@/src/api/http';
 import { forgetRunId, rememberRunId } from '@/src/api/runControl';
-import { createMockChatResponse } from '@/src/api/mockChatStream';
+import { createMockChatResponse, type MockChatBody } from '@/src/api/mockChatStream';
 import { interceptA2UIStream } from '@/src/components/a2ui/interceptA2UIStream';
 
 /**
@@ -29,25 +29,72 @@ export function createMuseChatTransport(threadId: string) {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const path = url.replace(/^https?:\/\/[^/]+/, '');
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+
+      // `init.body` is usually a JSON string, but the AI SDK can hand us a
+      // ReadableStream. Parsing that with JSON.parse produced "[object
+      // ReadableStream]" and threw before the request was ever sent.
+      const requestBody = await readRequestBody(init?.body);
 
       try {
         const response = await apiStream(path || '/v1/chat/stream', {
           method: init?.method ?? 'POST',
           headers: init?.headers as Record<string, string> | undefined,
-          body,
+          body: requestBody,
           signal: init?.signal ?? undefined,
         });
         // Remember the server run so the stop button can abort it too.
         rememberRunId(response.headers.get('X-Muse-Run-Id'));
-        if (!response.ok) forgetRunId();
+        if (!response.ok) {
+          console.warn('[chat] stream failed', response.status, await safeTextPreview(response));
+          forgetRunId();
+        } else if (!response.body) {
+          // The AI SDK throws "The response body is empty." on this, with no
+          // hint of which request produced it.
+          console.warn('[chat] stream response has no body', response.status);
+        }
         return interceptA2UIStream(response, threadId);
       } catch (error) {
+        console.warn('[chat] transport error', error);
         if (!MOCK_FALLBACK) throw error;
-        return createMockChatResponse(body, threadId);
+        return createMockChatResponse(requestBody as MockChatBody, threadId);
       }
     },
   });
+}
+
+/** Reads the AI SDK request body into a plain JSON value. */
+async function readRequestBody(body: BodyInit | null | undefined): Promise<unknown> {
+  if (body == null) return undefined;
+  if (typeof body === 'string') {
+    try {
+      return JSON.parse(body);
+    } catch {
+      return undefined;
+    }
+  }
+  // ReadableStream / Blob / FormData: read it out so the same payload can be
+  // replayed to the server (and to the mock fallback).
+  try {
+    if (typeof (body as ReadableStream).getReader === 'function') {
+      const text = await new Response(body as ReadableStream).text();
+      return JSON.parse(text);
+    }
+    if (typeof (body as Blob).text === 'function') {
+      return JSON.parse(await (body as Blob).text());
+    }
+  } catch {
+    // Fall through: nothing usable.
+  }
+  return undefined;
+}
+
+/** Logs the first chunk of a failed response so the cause is visible. */
+async function safeTextPreview(response: Response): Promise<string> {
+  try {
+    return (await response.clone().text()).slice(0, 200);
+  } catch {
+    return '(unreadable)';
+  }
 }
 
 /** Default transport for the main thread; kept for one-off callers. */

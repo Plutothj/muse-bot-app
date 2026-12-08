@@ -124,10 +124,13 @@ function sleep(ms: number): Promise<void> {
  * Builds a UI-message-stream SSE Response that mirrors what the cloud agent
  * would send, including optional A2UI frames.
  */
+/** Shape the AI SDK sends to the transport; used by the offline fallback. */
+export type MockChatBody =
+  | { messages?: Array<{ role: string; parts?: Array<{ type: string; text?: string }> }> }
+  | undefined;
+
 export function createMockChatResponse(
-  requestBody:
-    | { messages?: Array<{ role: string; parts?: Array<{ type: string; text?: string }> }> }
-    | undefined,
+  requestBody: MockChatBody,
   threadId = 'main',
 ): Response {
   const lastUserText =
