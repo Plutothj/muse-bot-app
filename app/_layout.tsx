@@ -18,6 +18,10 @@ import { FlatThemeProvider } from '@/src/theme/flat';
 import { useAgentStatusPolling } from '@/src/services/agentStatus';
 import { useServerSpacesSync } from '@/src/services/useServerSpacesSync';
 import { startLocalFirst } from '@/src/services/localFirst';
+import { ShareIntentProvider } from 'expo-share-intent';
+import { useShareIntake } from '@/src/services/share/useShareIntake';
+import { startStepAccumulator } from '@/src/services/context/MotionTracker';
+import { restoreGeofences } from '@/src/services/context/Geofencing';
 import { connectDeviceChannel } from '@/src/services/context/DeviceChannel';
 import { startContextSync } from '@/src/services/context/ContextSync';
 import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher';
@@ -94,11 +98,13 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
+      <ShareIntentProvider>
       <KeyboardProvider>
         <QueryClientProvider client={queryClient}>
           <AppShell colorScheme={colorScheme} />
         </QueryClientProvider>
       </KeyboardProvider>
+      </ShareIntentProvider>
     </GestureHandlerRootView>
   );
 }
@@ -123,6 +129,17 @@ function AppShell({ colorScheme }: { colorScheme: 'light' | 'dark' }) {
   useServerSpacesSync(onboarded);
   // SQLite: hydrate the transcript, then replay anything queued offline.
   useEffect(() => startLocalFirst(), []);
+  // Watches the system share sheet; emits a context event and hands content
+  // to the chat screen.
+  useShareIntake();
+  // Foreground step accumulation. Android cannot report steps retroactively,
+  // so the daily total is built from these deltas.
+  useEffect(() => startStepAccumulator(), []);
+  // Re-register fences after a reinstall or OS reboot; the definitions live in
+  // storage but the OS forgets regions when the app is replaced.
+  useEffect(() => {
+    void restoreGeofences().catch((error) => console.warn('[geofence] restore failed', error));
+  }, []);
 
   return (
     <BottomSheetModalProvider>

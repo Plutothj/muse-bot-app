@@ -1,4 +1,4 @@
-const { withAppBuildGradle } = require('@expo/config-plugins');
+const { withAppBuildGradle, withProjectBuildGradle } = require('@expo/config-plugins');
 
 /**
  * Windows long-path fix for React Native codegen.
@@ -27,10 +27,30 @@ const { withAppBuildGradle } = require('@expo/config-plugins');
  * types, so the two insertions are deliberately separate.
  */
 const MARKER = '// [withWindowsCmakeFix]';
+const ROOT_MARKER = '// [withWindowsCmakeFix:root]';
 
 const CMAKE_VERSION = '3.31.4';
 const STAGING_DIR = 'D:/c';
 const OBJECT_PATH_MAX = '120';
+
+/**
+ * Applies the CMake pin to every library module.
+ *
+ * Patching only :app is not enough. Autolinked modules such as
+ * react-native-nitro-modules run their own CMake setup and keep invoking AGP's
+ * bundled CMake 3.22.1 (Ninja 1.10.2), which then dies on the same
+ * "manifest 'build.ninja' still dirty after 100 tries" loop while :app itself
+ * builds fine on 3.31.4.
+ *
+ * `withPlugin` defers the assignment until the module's android extension
+ * exists, so this works regardless of plugin ordering.
+ */
+const ROOT_BLOCK = `${ROOT_MARKER}
+subprojects { subproject ->
+    subproject.pluginManager.withPlugin('com.android.library') {
+        subproject.extensions.getByName('android').externalNativeBuild.cmake.version = "${CMAKE_VERSION}"
+    }
+}`;
 
 /** Module-level block: version + staging directory only. */
 const MODULE_BLOCK = `${MARKER}
@@ -57,6 +77,17 @@ module.exports = function withWindowsCmakeFix(config) {
     console.log('[withWindowsCmakeFix] not on Windows, skipping');
     return config;
   }
+
+  // Library modules (nitro-modules, skia, …) need the pin too, otherwise they
+  // fall back to AGP's CMake 3.22.1 and hit the ninja retry loop alone.
+  config = withProjectBuildGradle(config, (mod) => {
+    let contents = mod.modResults.contents;
+    if (contents.includes(ROOT_MARKER)) return mod;
+    contents += `\n${ROOT_BLOCK}\n`;
+    mod.modResults.contents = contents;
+    console.log('[withWindowsCmakeFix] pinned CMake for library subprojects');
+    return mod;
+  });
 
   return withAppBuildGradle(config, (mod) => {
     let contents = mod.modResults.contents;

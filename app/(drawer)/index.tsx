@@ -27,6 +27,7 @@ import { uploadAttachments } from '@/src/api/upload';
 import { useMuseChat } from '@/src/services/useMuseChat';
 import { abortCurrentRun } from '@/src/api/runControl';
 import { enqueueOutbox, removeOutbox } from '@/src/db/outbox';
+import { onSharedIntake, type SharedIntake } from '@/src/services/share/useShareIntake';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { useContextStore } from '@/src/store/useContextStore';
 import { loadOnboarding } from '@/src/store/useOnboardingStore';
@@ -292,6 +293,21 @@ export default function ChatScreen() {
       }).catch((error) => console.warn('[chat] outbox enqueue failed', error));
     }
   }
+
+  // Share-sheet intake: prefill rather than auto-send, because the user may
+  // have shared the wrong screenshot and should see what will be asked.
+  useEffect(() => {
+    return onSharedIntake((intake: SharedIntake) => {
+      const attachmentNames = intake.fileUris.length
+        ? `
+（已附带 ${intake.fileUris.length} 个文件）`
+        : '';
+      // Composer is controlled by `input`, so setting it is enough to show the
+      // suggestion; the chip tells the user why the text appeared.
+      setInput(`${intake.analysis.suggestedPrompt}${attachmentNames}`);
+      setClipboardHint(`识别为${intake.analysis.label}`);
+    });
+  }, []);
 
   const emptyState = useMemo(
     () =>

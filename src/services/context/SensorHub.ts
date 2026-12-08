@@ -6,6 +6,7 @@ import * as Network from 'expo-network';
 import { Platform } from 'react-native';
 
 import { mergeSnapshot } from '@/src/services/context/ContextEngine';
+import { syncMotionSnapshot } from '@/src/services/context/MotionTracker';
 import { useContextStore } from '@/src/store/useContextStore';
 import type { LiveContextSnapshot } from '@/src/types/context';
 
@@ -89,6 +90,16 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
     }
   }
 
+  // Steps and activity are their own subsystem: they need a rolling ledger and
+  // a platform split (see MotionTracker), so they report a patch rather than
+  // being queried inline here.
+  try {
+    const motion = await syncMotionSnapshot();
+    if (motion.ok) Object.assign(patch, motion.patch);
+  } catch (error) {
+    console.warn('[sensorHub] motion sync failed', error);
+  }
+
   const snapshot = mergeSnapshot(state.snapshot, patch);
   useContextStore.setState({
     snapshot,
@@ -98,7 +109,7 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
   return {
     ok: true,
     patch,
-    message: `电量 ${Math.round((snapshot.device.batteryLevel ?? 0) * 100)}% · ${snapshot.device.networkType} · 运动 ${snapshot.motion?.currentActivity ?? 'unknown'}`,
+    message: `电量 ${Math.round((snapshot.device.batteryLevel ?? 0) * 100)}% · ${snapshot.device.networkType} · 运动 ${snapshot.motion?.currentActivity ?? 'unknown'} · ${snapshot.motion?.todaySteps ?? 0} 步`,
   };
 }
 

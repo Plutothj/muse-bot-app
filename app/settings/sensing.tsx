@@ -1,4 +1,5 @@
-import { Alert, ScrollView, View } from 'react-native';
+import { useState } from 'react';
+import { Alert, Pressable, ScrollView, View } from 'react-native';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -9,6 +10,13 @@ import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher'
 import { simulateDeviceToolCall } from '@/src/services/context/DeviceChannel';
 import { deliverProactiveMessage } from '@/src/services/context/deliverProactive';
 import { readClipboardSignal, syncDeviceSnapshot } from '@/src/services/context/SensorHub';
+import {
+  geofenceAtCurrentLocation,
+  listGeofences,
+  removeGeofence,
+  syncGeofencesToSystem,
+  type Geofence,
+} from '@/src/services/context/Geofencing';
 import { readUiTree } from '@/src/services/device/nativeAgent';
 import { scenarios, useContextStore } from '@/src/store/useContextStore';
 import type { SensingSettings } from '@/src/types/context';
@@ -31,6 +39,31 @@ export default function SensingScreen() {
   const simulateScenario = useContextStore((s) => s.simulateScenario);
 
   const groups = [...new Set(scenarios.map((scenario) => scenario.group))];
+
+  // Fences are stored locally; the OS keeps the registered regions.
+  const [fences, setFences] = useState<Geofence[]>(() => listGeofences());
+  const [fenceBusy, setFenceBusy] = useState<string | null>(null);
+
+  async function addFence(tag: 'home' | 'office' | 'gym' | 'supermarket', label: string) {
+    setFenceBusy(tag);
+    try {
+      const result = await geofenceAtCurrentLocation({ label, tag });
+      Alert.alert(result.ok ? '已保存' : '未能保存', result.message);
+      setFences(listGeofences());
+    } finally {
+      setFenceBusy(null);
+    }
+  }
+
+  async function removeFence(id: string) {
+    await removeGeofence(id);
+    setFences(listGeofences());
+  }
+
+  async function reapplyFences() {
+    const result = await syncGeofencesToSystem();
+    Alert.alert(result.ok ? '已同步' : '同步失败', result.message);
+  }
 
   return (
     <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-4 p-4">
@@ -236,6 +269,53 @@ export default function SensingScreen() {
             电量 {Math.round((snapshot.device.batteryLevel ?? 0) * 100)}% · 网络{' '}
             {snapshot.device.networkType} · 最近决策 {decisions[0]?.tier ?? '—'}
           </Text>
+        </CardContent>
+      </Card>
+
+      <Card className="border-border bg-card">
+        <CardHeader>
+          <CardTitle>地理围栏</CardTitle>
+        </CardHeader>
+        <CardContent className="gap-3">
+          <Text className="text-xs text-muted-foreground">
+            围栏由系统在后台唤醒，不持续定位。需要「始终允许」定位权限。
+          </Text>
+          {fences.length === 0 ? (
+            <Text className="text-xs text-muted-foreground">还没有围栏</Text>
+          ) : (
+            fences.map((fence) => (
+              <View key={fence.id} className="flex-row items-center gap-2">
+                <Badge variant="secondary">
+                  <Text>{fence.tag}</Text>
+                </Badge>
+                <Text className="flex-1 text-sm text-foreground">{fence.label}</Text>
+                <Text className="text-xs text-muted-foreground">{fence.radius}m</Text>
+                <Pressable onPress={() => void removeFence(fence.id)}>
+                  <Text className="text-xs text-destructive">删除</Text>
+                </Pressable>
+              </View>
+            ))
+          )}
+          <View className="flex-row flex-wrap gap-2">
+            {([
+              { tag: 'home', label: '家' },
+              { tag: 'office', label: '公司' },
+              { tag: 'gym', label: '健身房' },
+              { tag: 'supermarket', label: '常去超市' },
+            ] as const).map((item) => (
+              <Button
+                key={item.tag}
+                variant="outline"
+                size="sm"
+                disabled={fenceBusy !== null}
+                onPress={() => void addFence(item.tag, item.label)}>
+                <Text>{fenceBusy === item.tag ? '定位中…' : `设为${item.label}`}</Text>
+              </Button>
+            ))}
+          </View>
+          <Button variant="secondary" size="sm" onPress={() => void reapplyFences()}>
+            <Text>重新同步围栏到系统</Text>
+          </Button>
         </CardContent>
       </Card>
 

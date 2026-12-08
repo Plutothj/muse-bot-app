@@ -11,7 +11,10 @@
       "supportsTablet": true,
       "infoPlist": {
         "NSSpeechRecognitionUsageDescription": "Allow $(PRODUCT_NAME) to use speech recognition.",
-        "NSMicrophoneUsageDescription": "Allow $(PRODUCT_NAME) to use the microphone."
+        "NSMicrophoneUsageDescription": "Allow $(PRODUCT_NAME) to use the microphone.",
+        "NSLocationWhenInUseUsageDescription": "Muse 用你的位置判断到家/离开家，以便给出顺路提醒。",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Muse 需要在后台识别围栏进出（如离家提醒带伞），只在跨越围栏时唤醒。",
+        "NSMotionUsageDescription": "Muse 读取步数与运动状态，用于久坐提醒和运动目标。"
       }
     },
     "android": {
@@ -26,7 +29,12 @@
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.FOREGROUND_SERVICE",
-        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.ACTIVITY_RECOGNITION",
+        "android.permission.ACCESS_NETWORK_STATE"
       ],
       "package": "com.anonymous.museapp"
     },
@@ -37,6 +45,15 @@
     },
     "plugins": [
       "expo-router",
+      [
+        "expo-share-intent",
+        {
+          "androidIntentFilters": [
+            "text/*",
+            "image/*"
+          ]
+        }
+      ],
       "expo-notifications",
       [
         "expo-splash-screen",
