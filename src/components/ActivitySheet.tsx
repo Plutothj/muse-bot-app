@@ -1,8 +1,11 @@
 import { BottomSheetModal, BottomSheetScrollView } from '@gorhom/bottom-sheet';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
-import { Activity, ShieldCheck, Square, Pause } from 'lucide-react-native';
+import { Activity, ShieldCheck, Square, Pause, Undo2 } from 'lucide-react-native';
 import { forwardRef, useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { Alert, Pressable, View } from 'react-native';
+
+import { apiFetch } from '@/src/api/http';
 
 import { Badge } from '@/components/ui/badge';
 import { Text } from '@/components/ui/text';
@@ -13,6 +16,15 @@ import { Colors } from '@/src/theme/tokens';
 import { MotiView } from 'moti';
 
 type Tab = 'activity' | 'permissions';
+
+type AuditEntry = {
+  id: string;
+  actionType: string;
+  summary: string;
+  isReversible: boolean;
+  rollbackStatus: 'none' | 'rolled_back' | 'expired';
+  createdAt: string;
+};
 
 export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet(_props, ref) {
   const scheme = useColorScheme();
@@ -25,6 +37,33 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
 
   const running = activities.filter((item) => item.status === 'running');
   const timeline = activities.filter((item) => item.status !== 'running');
+
+  // Real audit trail: every reversible write can be undone from here.
+  const client = useQueryClient();
+  const { data: audit = [] } = useQuery({
+    queryKey: ['audit-log'],
+    queryFn: async () => {
+      const payload = await apiFetch<{ items?: AuditEntry[] }>('/v1/audit/logs?limit=30');
+      return payload.items ?? [];
+    },
+    enabled: tab === 'activity',
+    staleTime: 10_000,
+    retry: 1,
+  });
+
+  const rollback = useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<{ message?: string }>(`/v1/audit/${id}/rollback`, { method: 'POST' }),
+    onSuccess: (result) => {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Alert.alert('已撤销', result.message ?? '操作已回滚');
+      void client.invalidateQueries({ queryKey: ['audit-log'] });
+    },
+    onError: (error) => {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Alert.alert('无法撤销', error instanceof Error ? error.message : '请稍后再试');
+    },
+  });
 
   return (
     <BottomSheetModal
@@ -185,6 +224,70 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
                 </Text>
               </View>
             ))}
+
+            {audit.length > 0 ? (
+              <Text
+                style={{ color: palette.textTertiary, fontSize: 11.5, fontWeight: '600', marginTop: 8 }}>
+                可撤销的写操作
+              </Text>
+            ) : null}
+            {audit.map((entry) => {
+              const undone = entry.rollbackStatus !== 'none';
+              return (
+                <View
+                  key={entry.id}
+                  style={{
+                    backgroundColor: undone ? palette.bgSubtle : palette.bgSurface,
+                    borderRadius: 16,
+                    padding: 12,
+                    gap: 4,
+                    borderWidth: 1,
+                    borderColor: palette.borderSubtle,
+                    opacity: undone ? 0.6 : 1,
+                  }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Text style={{ color: palette.textPrimary, fontWeight: '600', flex: 1 }}>
+                      {entry.summary}
+                    </Text>
+                    {entry.isReversible && !undone ? (
+                      <Pressable
+                        disabled={rollback.isPending}
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                          rollback.mutate(entry.id);
+                        }}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                          height: 32,
+                          paddingHorizontal: 10,
+                          borderRadius: 9999,
+                          backgroundColor: palette.bgSurfaceElevated,
+                        }}>
+                        <Undo2 size={12} color={palette.textSecondary} />
+                        <Text style={{ color: palette.textSecondary, fontSize: 12 }}>撤销</Text>
+                      </Pressable>
+                    ) : (
+                      <Text
+                        style={{
+                          color: undone ? palette.textTertiary : palette.textSecondary,
+                          fontSize: 11,
+                        }}>
+                        {undone
+                          ? entry.rollbackStatus === 'rolled_back'
+                            ? '已撤销'
+                            : '已过期'
+                          : '外部已发出 · 不可撤销'}
+                      </Text>
+                    )}
+                  </View>
+                  <Text style={{ color: palette.textTertiary, fontSize: 11 }}>
+                    {new Date(entry.createdAt).toLocaleString()}
+                  </Text>
+                </View>
+              );
+            })}
           </View>
         ) : (
           <View style={{ gap: 10 }}>

@@ -1,6 +1,7 @@
 import { DefaultChatTransport, type UIMessage } from 'ai';
 
 import { apiStream } from '@/src/api/http';
+import { forgetRunId, rememberRunId } from '@/src/api/runControl';
 import { createMockChatResponse } from '@/src/api/mockChatStream';
 import { interceptA2UIStream } from '@/src/components/a2ui/interceptA2UIStream';
 
@@ -36,6 +37,9 @@ export function createMuseChatTransport(threadId: string) {
           body,
           signal: init?.signal ?? undefined,
         });
+        // Remember the server run so the stop button can abort it too.
+        rememberRunId(response.headers.get('X-Muse-Run-Id'));
+        if (!response.ok) forgetRunId();
         return interceptA2UIStream(response, threadId);
       } catch (error) {
         if (!MOCK_FALLBACK) throw error;

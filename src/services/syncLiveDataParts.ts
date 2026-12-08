@@ -1,0 +1,293 @@
+/**
+ * Bridges AI SDK `data-*` stream parts into the Muse store.
+ *
+ * The backend emits rich cards as data parts (tool progress, approvals,
+ * artifacts, A2UI, parallel plans, workflow proposals). `useChat` keeps them in
+ * message.parts, but the transcript renders the persisted Muse store — so each
+ * part is mirrored into a structured ChatMessage exactly once.
+ */
+import type { UIMessage } from 'ai';
+
+import { useA2UIStore } from '@/src/components/a2ui/useA2UIStore';
+import type { A2UIMessage } from '@/src/components/a2ui/types';
+import { useMuseStore } from '@/src/store/useMuseStore';
+import type {
+  ApprovalPayload,
+  ArtifactRef,
+  ChatMessage,
+  ParallelPlanState,
+  WorkflowRecord,
+} from '@/src/types/muse';
+
+type DataPart = { type: string; id?: string; data?: unknown };
+
+const seen = new Set<string>();
+
+function dedupeKey(threadId: string, part: DataPart, messageId: string): string {
+  return `${threadId}:${messageId}:${part.type}:${part.id ?? JSON.stringify(part.data)?.slice(0, 64) ?? ''}`;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+}
+
+/** Converts an approval card payload from the server into the local shape. */
+function toApproval(data: Record<string, unknown>): ApprovalPayload {
+  const allowed = Array.isArray(data.allowedScopes)
+    ? (data.allowedScopes as ApprovalPayload['allowedScopes'])
+    : (['once', 'task', 'always'] as ApprovalPayload['allowedScopes']);
+  return {
+    approvalId: String(data.approvalId ?? ''),
+    actionType: (data.actionType as ApprovalPayload['actionType']) ?? 'other',
+    serviceName: String(data.serviceName ?? 'Muse'),
+    title: String(data.title ?? '需要你的批准'),
+    riskLevel: (data.riskLevel as ApprovalPayload['riskLevel']) ?? 'medium',
+    details: Array.isArray(data.details)
+      ? (data.details as Array<{ label: string; value: string }>)
+      : [],
+    allowedScopes: allowed,
+    selectedScope: (data.selectedScope as ApprovalPayload['selectedScope']) ?? 'once',
+    status: (data.status as ApprovalPayload['status']) ?? 'pending',
+  };
+}
+
+function toArtifact(data: Record<string, unknown>): ArtifactRef {
+  return {
+    id: String(data.id ?? `artifact-${Date.now()}`),
+    title: String(data.title ?? 'Artifact'),
+    type: (data.type as ArtifactRef['type']) ?? 'document',
+    summary: String(data.summary ?? ''),
+    htmlContent: data.htmlContent ? String(data.htmlContent) : undefined,
+    fileUrl: data.fileUrl ? String(data.fileUrl) : undefined,
+    goalId: data.goalId ? String(data.goalId) : undefined,
+    updatedAt: String(data.updatedAt ?? new Date().toISOString()),
+  };
+}
+
+/**
+ * Applies one data part. Returns true when the part produced a visible message,
+ * so the caller can decide whether to keep scanning.
+ */
+export function applyDataPart(part: DataPart, threadId: string, messageId: string): boolean {
+  const key = dedupeKey(threadId, part, messageId);
+
+  switch (part.type) {
+    case 'data-tool-progress': {
+      const data = asRecord(part.data);
+      const toolCallId = String(data.toolCallId ?? part.id ?? '');
+      const label = String(data.label ?? data.toolName ?? 'tool');
+      const status =
+        data.status === 'running' ? 'running' : data.status === 'error' ? 'error' : 'done';
+      const store = useMuseStore.getState();
+      const existing = store.messages.find(
+        (message) => message.kind === 'tool_progress' && message.id === `tool-${toolCallId}`,
+      );
+      if (existing) {
+        useMuseStore.setState((state) => ({
+          messages: state.messages.map((message) =>
+            message.id === existing.id
+              ? {
+                  ...message,
+                  content: label,
+                  toolSteps: (message.toolSteps ?? []).map((step) =>
+                    step.id === toolCallId ? { ...step, status } : step,
+                  ),
+                }
+              : message,
+          ),
+        }));
+        return false;
+      }
+      store.addMessage({
+        id: `tool-${toolCallId}`,
+        threadId,
+        role: 'agent',
+        kind: 'tool_progress',
+        content: label,
+        createdAt: new Date().toISOString(),
+        toolSteps: [{ id: toolCallId, label, status }],
+      });
+      return true;
+    }
+
+    case 'data-approval-request': {
+      if (seen.has(key)) return false;
+      seen.add(key);
+      const approval = toApproval(asRecord(part.data));
+      if (!approval.approvalId) return false;
+      const approved = approval.status === 'approved';
+      const store = useMuseStore.getState();
+      const dedupe = store.messages.find(
+        (message) => message.approval?.approvalId === approval.approvalId,
+      );
+      if (dedupe) return false;
+      store.addMessage({
+        id: `approval-msg-${approval.approvalId}`,
+        threadId,
+        role: 'agent',
+        kind: 'approval_request',
+        createdAt: new Date().toISOString(),
+        approval,
+      });
+      if (approved) {
+        useMuseStore.setState((state) => ({
+          status: {
+            ...state.status,
+            state: 'waiting_approval',
+            statusText: '等待你的批准',
+            pendingApprovalCount: state.status.pendingApprovalCount + 1,
+          },
+        }));
+      }
+      return true;
+    }
+
+    case 'data-artifact-card': {
+      if (seen.has(key)) return false;
+      seen.add(key);
+      const artifact = toArtifact(asRecord(part.data));
+      const store = useMuseStore.getState();
+      if (!store.artifacts.some((item) => item.id === artifact.id)) store.addArtifact(artifact);
+      store.addMessage({
+        id: `artifact-msg-${artifact.id}`,
+        threadId,
+        role: 'agent',
+        kind: 'artifact_card',
+        createdAt: new Date().toISOString(),
+        artifact,
+      });
+      return true;
+    }
+
+    case 'data-a2ui': {
+      const data = asRecord(part.data);
+      // Accept both a bare A2UI message and a wrapped { message }.
+      const payload = (data.message ?? data) as A2UIMessage;
+      const surfaceId =
+        'createSurface' in payload
+          ? payload.createSurface.surfaceId
+          : 'surfaceId' in payload
+            ? String((payload as { surfaceId?: string }).surfaceId)
+            : undefined;
+      if (!('createSurface' in payload) && !('updateComponents' in payload)) return false;
+      useA2UIStore.getState().applyMessage(payload);
+      if (surfaceId && !seen.has(`a2ui:${surfaceId}`)) {
+        seen.add(`a2ui:${surfaceId}`);
+        useMuseStore.getState().addMessage({
+          id: `a2ui-${surfaceId}`,
+          threadId,
+          role: 'agent',
+          kind: 'a2ui_surface',
+          a2uiSurfaceId: surfaceId,
+          createdAt: new Date().toISOString(),
+        });
+        return true;
+      }
+      return false;
+    }
+
+    case 'data-parallel-plan': {
+      const plan = asRecord(part.data) as unknown as ParallelPlanState;
+      if (!plan?.planId) return false;
+      const messageIdForPlan = `plan-${plan.planId}`;
+      const store = useMuseStore.getState();
+      const existing = store.messages.find((message) => message.id === messageIdForPlan);
+      if (existing) {
+        useMuseStore.setState((state) => ({
+          messages: state.messages.map((message) =>
+            message.id === messageIdForPlan ? { ...message, plan } : message,
+          ),
+        }));
+        return false;
+      }
+      store.addMessage({
+        id: messageIdForPlan,
+        threadId: plan.threadId ?? threadId,
+        role: 'agent',
+        kind: 'parallel_plan',
+        createdAt: plan.updatedAt ?? new Date().toISOString(),
+        plan,
+      });
+      return true;
+    }
+
+    case 'data-workflow-proposal': {
+      if (seen.has(key)) return false;
+      seen.add(key);
+      const data = asRecord(part.data);
+      const workflow: WorkflowRecord = {
+        id: String(data.id ?? ''),
+        name: String(data.name ?? '自动化流程'),
+        description: String(data.description ?? ''),
+        enabled: Boolean(data.enabled),
+        trigger: (data.trigger as WorkflowRecord['trigger']) ?? {
+          type: 'manual',
+          humanLabel: '手动触发',
+        },
+        steps: Array.isArray(data.steps) ? (data.steps as WorkflowRecord['steps']) : [],
+        outputSurface: (data.outputSurface as WorkflowRecord['outputSurface']) ?? 'feed',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      if (!workflow.id) return false;
+      const store = useMuseStore.getState();
+      store.addMessage({
+        id: `workflow-msg-${workflow.id}`,
+        threadId,
+        role: 'agent',
+        kind: 'workflow_proposal',
+        createdAt: new Date().toISOString(),
+        workflow,
+      });
+      store.upsertWorkflow(workflow);
+      return true;
+    }
+
+    case 'data-proactive-notice': {
+      const data = asRecord(part.data);
+      const text = String(data.text ?? '');
+      if (!text || seen.has(key)) return false;
+      seen.add(key);
+      useMuseStore.getState().addMessage({
+        id: `proactive-${messageId}`,
+        threadId,
+        role: 'agent',
+        kind: 'proactive_notice',
+        content: text,
+        proactiveSource: data.source ? String(data.source) : undefined,
+        createdAt: new Date().toISOString(),
+      });
+      return true;
+    }
+
+    case 'data-approval-result': {
+      const data = asRecord(part.data);
+      const approvalId = String(data.approvalId ?? '');
+      const status = data.status === 'approved' ? 'approved' : 'rejected';
+      if (!approvalId) return false;
+      useMuseStore.getState().applyRemoteApprovalStatus(approvalId, status);
+      return false;
+    }
+
+    default:
+      return false;
+  }
+}
+
+/** Mirrors every data part currently present in the live AI SDK messages. */
+export function syncLiveDataParts(messages: UIMessage[], threadId: string): void {
+  for (const message of messages) {
+    const parts = (message.parts ?? []) as Array<{ type?: string; id?: string; data?: unknown }>;
+    for (const part of parts) {
+      if (!part?.type?.startsWith('data-')) continue;
+      applyDataPart({ type: part.type, id: part.id, data: part.data }, threadId, message.id);
+    }
+  }
+}
+
+/** Clears the dedupe set (used when a thread is reset). */
+export function resetDataPartSync(): void {
+  seen.clear();
+}
+
+export type { ChatMessage };

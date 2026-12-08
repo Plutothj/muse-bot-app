@@ -20,6 +20,7 @@ import {
 import { MuseHeader } from '@/src/components/MuseHeader';
 import { readClipboardSignal } from '@/src/services/context/SensorHub';
 import { useMuseChat } from '@/src/services/useMuseChat';
+import { abortCurrentRun } from '@/src/api/runControl';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { useContextStore } from '@/src/store/useContextStore';
 import { loadOnboarding } from '@/src/store/useOnboardingStore';
@@ -293,7 +294,12 @@ export default function ChatScreen() {
           onAddAttachments={(next) => setAttachments((current) => [...current, ...next].slice(0, 6))}
           onRemoveAttachment={(id) => setAttachments((current) => current.filter((item) => item.id !== id))}
           onSend={handleSend}
-          onStopStreaming={stop}
+          onStopStreaming={() => {
+            // Stop locally *and* kill the server run, otherwise the agent keeps
+            // burning tokens after the UI looks idle.
+            void abortCurrentRun();
+            stop();
+          }}
           onOpenRealtimeVoice={() => router.push('/voice' as never)}
           onPickImage={pickImages}
           onPickFile={pickFiles}

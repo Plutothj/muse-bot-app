@@ -22,6 +22,14 @@ class MuseNotificationListener : NotificationListenerService() {
     private val pendingReplies = ConcurrentHashMap<String, ReplyActionHolder>()
     private val previews = ConcurrentHashMap<String, Map<String, Any?>>()
 
+    /**
+     * Application context captured when the service is created.
+     * `applicationContext` is an instance property, so the companion object
+     * (where the static helpers live) cannot reach it directly.
+     */
+    @Volatile
+    private var appContext: Context? = null
+
     fun isEnabled(context: Context?): Boolean {
       if (context == null) return false
       val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: return false
@@ -43,13 +51,14 @@ class MuseNotificationListener : NotificationListenerService() {
       if (Regex("(验证码|OTP|登录码|verification code)", RegexOption.IGNORE_CASE)
           .containsMatchIn(text)) return false
 
+      val context = appContext ?: return false
       val intent = Intent()
       val bundle = android.os.Bundle()
       val inputs = action.remoteInputs ?: return false
       for (input in inputs) bundle.putCharSequence(input.resultKey, text)
       RemoteInput.addResultsToIntent(inputs, intent, bundle)
       return try {
-        action.actionIntent.send(applicationContext, 0, intent)
+        action.actionIntent.send(context, 0, intent)
         pendingReplies.remove(key)
         true
       } catch (e: Exception) {
@@ -61,6 +70,12 @@ class MuseNotificationListener : NotificationListenerService() {
       if (text == null) return false
       return Regex("(验证码|OTP|登录码|verification code)", RegexOption.IGNORE_CASE).containsMatchIn(text)
     }
+  }
+
+  override fun onListenerConnected() {
+    super.onListenerConnected()
+    // Cache the app context so the static reply() helper can send intents.
+    appContext = applicationContext
   }
 
   override fun onNotificationPosted(sbn: StatusBarNotification) {

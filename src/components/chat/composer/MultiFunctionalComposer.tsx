@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { AnimatePresence, MotiView } from 'moti';
+import { apiFetch } from '@/src/api/http';
 import { useEffect, useRef, useState } from 'react';
 import {
   Keyboard,
@@ -87,7 +88,11 @@ type Props = {
   bottomInset?: number;
 };
 
-const skills = [
+/**
+ * Built-in shortcuts that always work, merged with the user's own crystallized
+ * skills fetched from `/v1/skills/active`.
+ */
+const builtinSkills = [
   { id: 'summary', label: '总结今日邮件', prompt: '/总结今日邮件 ' },
   { id: 'expense', label: '记一笔开销', prompt: '/记一笔开销 ' },
   { id: 'parcel', label: '查快递进度', prompt: '/查快递进度 ' },
@@ -123,6 +128,9 @@ export function MultiFunctionalComposer({
   const ui = useComposerUi();
   const [focused, setFocused] = useState(false);
   const [transcript, setTranscript] = useState('');
+  const [userSkills, setUserSkills] = useState<
+    Array<{ id: string; label: string; prompt: string }>
+  >([]);
   const inputRef = useRef<any>(null);
 
   useSpeechRecognitionEvent('result', (event) => {
@@ -160,14 +168,36 @@ export function MultiFunctionalComposer({
   const slashQuery = slashOpen ? value.slice(1).toLowerCase() : '';
   const atQuery = atOpen ? value.slice(atIndex + 1).toLowerCase() : '';
 
-  const skillMatches = skills.filter((skill) => skill.label.toLowerCase().includes(slashQuery));
+  const skillMatches = [...builtinSkills, ...userSkills].filter((skill) =>
+    skill.label.toLowerCase().includes(slashQuery),
+  );
   const mentionMatches = mentionCandidates.filter((item) =>
     item.title.toLowerCase().includes(atQuery),
   );
 
+  // Pull the user's crystallized skills the first time the slash panel opens.
   useEffect(() => {
     ui.setSlashOpen(slashOpen || atOpen);
-  }, [slashOpen, atOpen, ui]);
+    if (!slashOpen || userSkills.length > 0) return;
+    let cancelled = false;
+    void apiFetch<{ items?: Array<{ id: string; name: string; slashCommand: string }> }>(
+      '/v1/skills/active',
+    )
+      .then((payload) => {
+        if (cancelled) return;
+        setUserSkills(
+          (payload.items ?? []).map((skill) => ({
+            id: `skill-${skill.id}`,
+            label: `${skill.slashCommand} · ${skill.name}`,
+            prompt: `${skill.slashCommand} `,
+          })),
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [slashOpen, userSkills.length, ui]);
 
   useEffect(() => {
     ui.setComposerFocused(focused);

@@ -1,80 +1,293 @@
-import { Trash2 } from 'lucide-react-native';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import * as Haptics from 'expo-haptics';
+import { Brain, Shield, Trash2 } from 'lucide-react-native';
 import { useState } from 'react';
-import { ScrollView, View } from 'react-native';
+import { Alert, Pressable, ScrollView, TextInput, View } from 'react-native';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
 import { Text } from '@/components/ui/text';
+import { apiFetch } from '@/src/api/http';
 
-const initialFacts = [
-  { id: 'f1', category: '偏好', text: '喜欢在东京做 bot 项目，常喝冰美式。' },
-  { id: 'f2', category: '人际关系', text: '老王住在上海，上次联系是 3 周前。' },
-  { id: 'f3', category: '日程习惯', text: '每周日 10:00 检查下周行程。' },
-  { id: 'f4', category: '当前项目', text: '项目代号「紫水晶-42」，目标 7×24 个人助理。' },
-];
+/**
+ * Transparent memory center.
+ *
+ * Two modes on purpose: normal users scan/edit cards, power users rewrite the
+ * raw Markdown. Both write through the same backend so the model sees one
+ * consistent picture, and a manual edit always outranks a model inference.
+ */
 
-const rawMemory = `# MEMORY.md
+type MemoryFact = {
+  id: string;
+  category: string;
+  factKey: string;
+  content: string;
+  confidence: number;
+  visibility: 'private' | 'shareable';
+  status: string;
+  updatedAt: string;
+};
 
-## 偏好
-- 喜欢在东京做 bot 项目，常喝冰美式。
+type MemoryFile = { name: string; content: string; updatedAt?: string };
 
-## 人际关系
-- 老王住在上海，上次联系是 3 周前。
+const CATEGORY_LABELS: Record<string, string> = {
+  identity: '身份与常住地',
+  preference: '生活偏好',
+  relationship: '重要关系',
+  habit: '作息习惯',
+  project: '当前项目',
+};
 
-## 当前项目
-- 项目代号「紫水晶-42」，目标 7×24 个人助理。`;
+const CATEGORY_ORDER = ['identity', 'preference', 'relationship', 'habit', 'project'];
+
+function useFacts() {
+  return useQuery({
+    queryKey: ['memory-facts'],
+    queryFn: async () => {
+      const payload = await apiFetch<{ items?: MemoryFact[] }>('/v1/memory/facts');
+      return payload.items ?? [];
+    },
+    retry: 1,
+  });
+}
+
+function useMemoryFiles() {
+  return useQuery({
+    queryKey: ['memory-files'],
+    queryFn: async () => {
+      const payload = await apiFetch<{ files?: MemoryFile[] }>('/v1/memory/files');
+      return payload.files ?? [];
+    },
+    retry: 1,
+  });
+}
 
 export default function MemoryScreen() {
-  const [facts, setFacts] = useState(initialFacts);
+  const client = useQueryClient();
   const [rawMode, setRawMode] = useState(false);
+  const [editing, setEditing] = useState<{ id: string; content: string } | null>(null);
+  const [fileIndex, setFileIndex] = useState(0);
+  const [draft, setDraft] = useState<string | null>(null);
+
+  const facts = useFacts();
+  const files = useMemoryFiles();
+
+  const invalidate = () => {
+    void client.invalidateQueries({ queryKey: ['memory-facts'] });
+    void client.invalidateQueries({ queryKey: ['memory-files'] });
+  };
+
+  const saveFact = useMutation({
+    mutationFn: (input: { id: string; content: string }) =>
+      apiFetch(`/v1/memory/facts/${input.id}`, {
+        method: 'PATCH',
+        body: { content: input.content },
+      }),
+    onSuccess: () => {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setEditing(null);
+      invalidate();
+    },
+  });
+
+  const removeFact = useMutation({
+    mutationFn: (id: string) => apiFetch(`/v1/memory/facts/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      invalidate();
+    },
+  });
+
+  const saveFile = useMutation({
+    mutationFn: (input: { name: string; content: string }) =>
+      apiFetch(`/v1/memory/files/${input.name}`, {
+        method: 'PUT',
+        body: { content: input.content },
+      }),
+    onSuccess: () => {
+      setDraft(null);
+      invalidate();
+    },
+  });
+
+  const reset = useMutation({
+    mutationFn: () => apiFetch('/v1/memory/reset', { method: 'POST' }),
+    onSuccess: () => {
+      Alert.alert('已重置', '全部 L1/L2 记忆已清空。');
+      invalidate();
+    },
+  });
+
+  const grouped = CATEGORY_ORDER.map((category) => ({
+    category,
+    label: CATEGORY_LABELS[category],
+    items: (facts.data ?? []).filter((fact) => fact.category === category),
+  })).filter((group) => group.items.length > 0);
+
+  const activeFile = files.data?.[fileIndex];
+  const fileContent = draft ?? activeFile?.content ?? '';
 
   return (
     <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-4 p-4">
       <View className="flex-row items-center justify-between">
-        <Text className="text-sm text-muted-foreground">Muse 记住的关于你的事实</Text>
+        <View className="flex-row items-center gap-2">
+          <Brain size={16} className="text-primary" />
+          <Text className="text-sm text-muted-foreground">Muse 记住的关于你的事实</Text>
+        </View>
         <View className="flex-row items-center gap-2">
           <Text className="text-sm text-muted-foreground">原始 Markdown</Text>
-          <Switch checked={rawMode} onCheckedChange={setRawMode} />
+          <Switch
+            checked={rawMode}
+            onCheckedChange={(next) => {
+              setRawMode(next);
+              setDraft(null);
+            }}
+          />
         </View>
       </View>
 
       {rawMode ? (
-        <Card className="border-border bg-card">
-          <CardHeader>
-            <CardTitle>MEMORY.md</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <Text className="font-mono text-xs leading-5 text-muted-foreground">{rawMemory}</Text>
-          </CardContent>
-        </Card>
-      ) : (
-        facts.map((fact) => (
-          <Card key={fact.id} className="border-border bg-card">
-            <CardContent className="flex-row items-start gap-3 pt-0">
-              <View className="flex-1 gap-1">
-                <Badge variant="secondary" className="self-start">
-                  <Text>{fact.category}</Text>
-                </Badge>
-                <Text className="text-sm text-foreground">{fact.text}</Text>
-              </View>
+        <>
+          <View className="flex-row gap-2">
+            {(files.data ?? []).map((file, index) => {
+              const active = index === fileIndex;
+              return (
+                <Pressable
+                  key={file.name}
+                  onPress={() => {
+                    setFileIndex(index);
+                    setDraft(null);
+                  }}
+                  className={`rounded-full border px-3 py-1.5 ${
+                    active ? 'border-primary bg-secondary' : 'border-border'
+                  }`}>
+                  <Text className={`text-xs ${active ? 'text-foreground' : 'text-muted-foreground'}`}>
+                    {file.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <Card className="border-border bg-card">
+            <CardHeader>
+              <CardTitle>{activeFile?.name ?? 'MEMORY.md'}</CardTitle>
+            </CardHeader>
+            <CardContent className="gap-3">
+              <TextInput
+                multiline
+                value={fileContent}
+                onChangeText={setDraft}
+                placeholder="加载中…"
+                className="min-h-64 font-mono text-xs leading-5 text-foreground"
+              />
               <Button
-                variant="ghost"
-                size="icon"
-                onPress={() => setFacts((current) => current.filter((item) => item.id !== fact.id))}>
-                <Trash2 size={16} className="text-destructive" />
+                disabled={draft === null || saveFile.isPending}
+                onPress={() => {
+                  if (!activeFile || draft === null) return;
+                  saveFile.mutate({ name: activeFile.name, content: draft });
+                }}>
+                <Text>保存 Markdown</Text>
               </Button>
             </CardContent>
           </Card>
+        </>
+      ) : facts.isLoading ? (
+        <Text className="text-sm text-muted-foreground">加载中…</Text>
+      ) : grouped.length === 0 ? (
+        <Card className="border-border bg-card">
+          <CardContent className="gap-2 pt-0">
+            <Text className="text-sm text-foreground">还没有沉淀任何长期记忆。</Text>
+            <Text className="text-xs text-muted-foreground">
+              多和 Muse 聊你的偏好、习惯与长期项目，它会在后台慢慢记住。
+            </Text>
+          </CardContent>
+        </Card>
+      ) : (
+        grouped.map((group) => (
+          <View key={group.category} className="gap-2">
+            <Text className="text-xs font-semibold text-muted-foreground">{group.label}</Text>
+            {group.items.map((fact) => {
+              const isEditing = editing?.id === fact.id;
+              return (
+                <Card key={fact.id} className="border-border bg-card">
+                  <CardContent className="gap-2 pt-3">
+                    <View className="flex-row items-center gap-2">
+                      <Badge variant="secondary">
+                        <Text>{fact.factKey}</Text>
+                      </Badge>
+                      {fact.visibility === 'private' ? (
+                        <View className="flex-row items-center gap-1">
+                          <Shield size={11} className="text-muted-foreground" />
+                          <Text className="text-xs text-muted-foreground">私密</Text>
+                        </View>
+                      ) : null}
+                      <Text className="text-xs text-muted-foreground">
+                        {fact.confidence >= 0.85 ? '已确认' : '待确认'}
+                      </Text>
+                    </View>
+
+                    {isEditing ? (
+                      <>
+                        <TextInput
+                          value={editing.content}
+                          onChangeText={(content) => setEditing({ id: fact.id, content })}
+                          multiline
+                          className="text-sm text-foreground"
+                        />
+                        <View className="flex-row gap-2">
+                          <Button
+                            size="sm"
+                            disabled={saveFact.isPending}
+                            onPress={() => saveFact.mutate(editing)}>
+                            <Text>保存</Text>
+                          </Button>
+                          <Button size="sm" variant="outline" onPress={() => setEditing(null)}>
+                            <Text>取消</Text>
+                          </Button>
+                        </View>
+                      </>
+                    ) : (
+                      <Pressable onPress={() => setEditing({ id: fact.id, content: fact.content })}>
+                        <Text className="text-sm text-foreground">{fact.content}</Text>
+                      </Pressable>
+                    )}
+                  </CardContent>
+                  <View className="absolute right-2 top-2">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onPress={() =>
+                        Alert.alert('删除这条记忆？', fact.content, [
+                          { text: '取消', style: 'cancel' },
+                          {
+                            text: '删除',
+                            style: 'destructive',
+                            onPress: () => removeFact.mutate(fact.id),
+                          },
+                        ])
+                      }>
+                      <Trash2 size={15} className="text-destructive" />
+                    </Button>
+                  </View>
+                </Card>
+              );
+            })}
+          </View>
         ))
       )}
 
       <Button
         variant="destructive"
-        onPress={() => {
-          setFacts([]);
-        }}>
+        disabled={reset.isPending}
+        onPress={() =>
+          Alert.alert('清空全部记忆？', 'L1 与 L2 记忆都会被删除，且无法恢复。', [
+            { text: '取消', style: 'cancel' },
+            { text: '确认清空', style: 'destructive', onPress: () => reset.mutate() },
+          ])
+        }>
         <Text>重置全部记忆</Text>
       </Button>
     </ScrollView>

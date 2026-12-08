@@ -5,6 +5,7 @@ import { Pressable, ScrollView, View } from 'react-native';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
+import { UsageBudgetCard } from '@/src/components/settings/UsageBudgetCard';
 
 const rows: Array<{
   href: string;
@@ -61,6 +62,8 @@ export default function SettingsScreen() {
           </Badge>
         </CardContent>
       </Card>
+
+      <UsageBudgetCard />
 
       {rows.map(({ href, title, description, icon: Icon, badge }) => (
         <Pressable key={href} onPress={() => router.push(href as never)}>

@@ -26,6 +26,11 @@ export type DeviceToolCallRequest = {
   args: Record<string, unknown>;
   /** Sensitive tools must be approved in chat before the native layer runs them. */
   requiresUserConfirm: boolean;
+  /**
+   * The cloud already holds an approval for this exact call, so the phone runs
+   * it directly instead of surfacing a second approval card.
+   */
+  preApproved?: boolean;
   expiresAt: string;
 };
 

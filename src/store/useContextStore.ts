@@ -2,6 +2,7 @@ import { createMMKV } from 'react-native-mmkv';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
+import { syncProactivityToServer } from '@/src/api/proactivity';
 import { defaultSnapshot, mergeSnapshot } from '@/src/services/context/ContextEngine';
 import { decideProactive } from '@/src/services/context/ProactiveEngine';
 import { scenarios, toEnvelope, type Scenario } from '@/src/services/context/scenarios';
@@ -94,9 +95,17 @@ export const useContextStore = create<ContextState>()(
       },
       setSettings: (patch) =>
         set((state) => ({ settings: { ...state.settings, ...patch } })),
-      setProactivity: (proactivity) => set({ proactivity }),
-      setQuietHours: (patch) =>
-        set((state) => ({ quietHours: { ...state.quietHours, ...patch } })),
+      setProactivity: (proactivity) => {
+        set({ proactivity });
+        // The cloud gate must see the same level, otherwise it keeps delivering
+        // at the old aggressiveness while the UI claims otherwise.
+        void syncProactivityToServer({ level: proactivity }).catch(() => undefined);
+      },
+      setQuietHours: (patch) => {
+        set((state) => ({ quietHours: { ...state.quietHours, ...patch } }));
+        const { proactivity, quietHours } = get();
+        void syncProactivityToServer({ level: proactivity, quietHours }).catch(() => undefined);
+      },
       clearEvents: () => set({ events: [], decisions: [], lastDelivered: {} }),
     }),
     { name: 'muse-context', storage },

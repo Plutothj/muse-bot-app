@@ -78,23 +78,9 @@ export interface ContextEventEnvelope {
   snapshotDelta: Partial<LiveContextSnapshot>;
 }
 
-export type DeviceToolName =
-  | 'device.get_precise_location'
-  | 'device.read_health_summary'
-  | 'device.schedule_local_reminder'
-  | 'device.open_deep_link'
-  | 'device.speak_briefing'
-  | 'device.update_live_activity'
-  | 'device.save_parking_pin'
-  | 'device.create_shopping_checklist';
-
-export interface DeviceToolCallRequest {
-  callId: string;
-  tool: DeviceToolName;
-  args: Record<string, unknown>;
-  requiresUserConfirm: boolean;
-  expiresAt: string;
-}
+// Device tool protocol lives in one place; re-exported here for the existing
+// imports that reach for it via the context types module.
+export type { DeviceToolCallRequest, DeviceToolName } from './deviceTools';
 
 export type ProactivityLevel = 'off' | 'urgent_only' | 'balanced' | 'proactive';
 

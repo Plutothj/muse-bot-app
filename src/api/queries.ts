@@ -1,7 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { apiFetch } from '@/src/api/http';
-import type { AgentStatus, ArtifactRef, FeedEdition, GoalItem, IdeaCard } from '@/src/types/muse';
+import type {
+  AgentStatus,
+  ArtifactRef,
+  FeedEdition,
+  GoalItem,
+  IdeaCard,
+  WorkflowRecord,
+} from '@/src/types/muse';
 import type { LiveContextSnapshot, ProactivityLevel } from '@/src/types/context';
 
 export const queryKeys = {
@@ -13,7 +20,52 @@ export const queryKeys = {
   devices: ['devices'] as const,
   snapshot: ['contextSnapshot'] as const,
   proactivity: ['proactivity'] as const,
+  threads: ['threads'] as const,
+  workflows: ['workflows'] as const,
+  messages: (threadId: string) => ['messages', threadId] as const,
 };
+
+/** Server threads (side chats) used by the drawer list. */
+export function useThreadsQuery(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.threads,
+    queryFn: async () => {
+      const payload = await apiFetch<{ threads?: Array<{ id: string; title: string; isMain: boolean; status: string; updatedAt: string }> }>(
+        '/v1/threads',
+      );
+      return payload.threads ?? [];
+    },
+    enabled,
+    staleTime: 15_000,
+  });
+}
+
+/** Persisted messages for resume after the app was backgrounded. */
+export function useMessagesQuery(threadId: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.messages(threadId),
+    queryFn: async () => {
+      const payload = await apiFetch<{ messages?: Array<{ id: string; role: string; parts: unknown[]; createdAt: string }> }>(
+        `/v1/messages?threadId=${encodeURIComponent(threadId)}&limit=30`,
+      );
+      return payload.messages ?? [];
+    },
+    enabled,
+    staleTime: 5_000,
+  });
+}
+
+export function useWorkflowsQuery() {
+  return useQuery({
+    queryKey: queryKeys.workflows,
+    queryFn: async () => {
+      const payload = await apiFetch<{ items?: WorkflowRecord[] }>('/v1/workflows');
+      return payload.items ?? [];
+    },
+    retry: 1,
+    staleTime: 10_000,
+  });
+}
 
 /** Server payloads are optional today; hooks fall back to local mock data. */
 type ListResponse<T> = { items?: T[]; data?: T[] } | T[];

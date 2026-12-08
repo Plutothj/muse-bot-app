@@ -10,6 +10,7 @@ import {
   Sparkles,
   SquarePen,
   Target,
+  Workflow,
 } from 'lucide-react-native';
 import { useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -23,6 +24,7 @@ const NAV_ITEMS = [
   { name: 'index', label: '主对话', Icon: MessageCircle },
   { name: 'ideas', label: '想法', Icon: Sparkles },
   { name: 'goals', label: '目标', Icon: Target },
+  { name: 'workflows', label: '自动化', Icon: Workflow },
   { name: 'feed', label: '简报', Icon: Newspaper },
   { name: 'library', label: '资产库', Icon: Layers },
 ] as const;

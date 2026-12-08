@@ -25,6 +25,7 @@ export default function DrawerLayout() {
         <Drawer.Screen name="index" options={{ title: '主对话' }} />
         <Drawer.Screen name="ideas" options={{ title: '想法' }} />
         <Drawer.Screen name="goals" options={{ title: '目标' }} />
+        <Drawer.Screen name="workflows" options={{ title: '自动化' }} />
         <Drawer.Screen name="feed" options={{ title: '简报' }} />
         <Drawer.Screen name="library" options={{ title: '资产库' }} />
       </Drawer>

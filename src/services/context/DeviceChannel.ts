@@ -2,8 +2,10 @@ import { Platform } from 'react-native';
 
 import { API_BASE_URL } from '@/src/api/http';
 import { dispatchDeviceTool } from './DeviceToolDispatcher';
+import { handleMuseEvent } from './handleMuseEvent';
 import { requestDeviceToolApproval } from './requestDeviceToolApproval';
 import type { DeviceToolCallRequest } from '@/src/types/context';
+import { deviceId } from './deviceIdentity';
 
 type ChannelState = 'idle' | 'connecting' | 'open' | 'closed';
 
@@ -40,7 +42,9 @@ class DeviceChannel {
     this.manualClose = false;
     this.setState('connecting');
 
-    const url = `${API_BASE_URL.replace(/^http/, 'ws')}/v1/device-tools`;
+    // The cloud parks a promise per call and waits for our tool_result frame,
+    // so the device id must be stable across reconnects.
+    const url = `${API_BASE_URL.replace(/^http/, 'ws')}/v1/ws?deviceId=${encodeURIComponent(deviceId())}&platform=${Platform.OS}`;
     let socket: WebSocket;
     try {
       socket = new WebSocket(url);
@@ -57,21 +61,46 @@ class DeviceChannel {
     };
 
     socket.onmessage = async (event) => {
-      if (String(event.data) === 'pong') return;
-      try {
-        const call = JSON.parse(String(event.data)) as DeviceToolCallRequest;
+      const raw = String(event.data);
+      if (raw === 'pong') return;
 
-        // Sensitive calls are surfaced as HITL approval cards instead of being
-        // executed. The native layer hard-refuses unapproved calls, so dropping
-        // them silently (the old behaviour) made these tools unusable.
-        if (call.requiresUserConfirm) {
+      let frame: Record<string, unknown>;
+      try {
+        frame = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      // Server-initiated Muse events (proactive bubbles, plan updates, feed).
+      if (frame.type === 'muse_event') {
+        handleMuseEvent(frame.event as Record<string, unknown>);
+        return;
+      }
+
+      if (frame.type !== 'undefined' && typeof frame.tool === 'string') {
+        const call = frame as unknown as DeviceToolCallRequest;
+
+        // Sensitive calls become HITL cards — unless the cloud already
+        // obtained the approval, in which case asking again would be a double
+        // prompt and would block an approved action.
+        if (call.requiresUserConfirm && !call.preApproved) {
           await requestDeviceToolApproval(call);
+          this.reportCallResult(call.callId, {
+            ok: false,
+            error: 'pending_user_approval',
+          });
           return;
         }
 
-        await dispatchDeviceTool(call);
-      } catch {
-        // Ignore malformed downlink frames.
+        try {
+          const result = await dispatchDeviceTool(call);
+          this.reportCallResult(call.callId, result);
+        } catch (error) {
+          this.reportCallResult(call.callId, {
+            ok: false,
+            error: error instanceof Error ? error.message : 'dispatch failed',
+          });
+        }
       }
     };
 
@@ -85,6 +114,25 @@ class DeviceChannel {
       this.setState('closed');
       if (!this.manualClose) this.scheduleReconnect();
     };
+  }
+
+  /** Returns the tool's answer to the waiting cloud promise. */
+  private reportCallResult(
+    callId: string,
+    result: { ok: boolean; message?: string; error?: string },
+  ) {
+    try {
+      this.socket?.send(
+        JSON.stringify({
+          type: 'tool_result',
+          callId,
+          ok: result.ok,
+          result: { message: result.message ?? '' },
+        }),
+      );
+    } catch {
+      // The cloud call will time out; reconnect replays the next request.
+    }
   }
 
   disconnect(): void {

@@ -22,6 +22,7 @@ import type {
   GoalItem,
   IdeaCard,
   PermissionGrant,
+  WorkflowRecord,
 } from '@/src/types/muse';
 
 const mmkv = createMMKV();
@@ -52,6 +53,7 @@ type MuseState = {
   permissions: PermissionGrant[];
   sideChats: SideChat[];
   activeThreadId: string;
+  workflows: WorkflowRecord[];
   setActiveThread: (threadId: string) => void;
   addMessage: (message: ChatMessage) => void;
   markFeedRead: (id: string) => void;
@@ -63,7 +65,12 @@ type MuseState = {
   toggleGoalStep: (goalId: string, stepId: string) => void;
   addGoal: (goal: GoalItem) => void;
   addArtifact: (artifact: ArtifactRef) => void;
+  upsertWorkflow: (workflow: WorkflowRecord) => void;
+  setWorkflows: (workflows: WorkflowRecord[]) => void;
+  setWorkflowEnabledLocal: (id: string, enabled: boolean) => void;
   setApprovalStatus: (approvalId: string, status: 'approved' | 'rejected') => void;
+  /** Applies a decision that another surface (e.g. the cloud) already made. */
+  applyRemoteApprovalStatus: (approvalId: string, status: 'approved' | 'rejected') => void;
   setApprovalScope: (approvalId: string, scope: ApprovalPayload['selectedScope']) => void;
   revokePermission: (id: string) => void;
 };
@@ -121,6 +128,7 @@ export const useMuseStore = create<MuseState>()(
       permissions: mockPermissions,
       sideChats: defaultSideChats,
       activeThreadId: 'main',
+      workflows: [],
       setActiveThread: (activeThreadId) => set({ activeThreadId }),
       addMessage: (message) => {
         set((state) => {
@@ -171,6 +179,17 @@ export const useMuseStore = create<MuseState>()(
         })),
       addGoal: (goal) => set((state) => ({ goals: [goal, ...state.goals] })),
       addArtifact: (artifact) => set((state) => ({ artifacts: [artifact, ...state.artifacts] })),
+      upsertWorkflow: (workflow) =>
+        set((state) => ({
+          workflows: state.workflows.some((item) => item.id === workflow.id)
+            ? state.workflows.map((item) => (item.id === workflow.id ? { ...item, ...workflow } : item))
+            : [workflow, ...state.workflows],
+        })),
+      setWorkflows: (workflows) => set({ workflows }),
+      setWorkflowEnabledLocal: (id, enabled) =>
+        set((state) => ({
+          workflows: state.workflows.map((item) => (item.id === id ? { ...item, enabled } : item)),
+        })),
       setApprovalStatus: (approvalId, approvalStatus) => {
         set((state) => ({
           messages: state.messages.map((message) =>
@@ -188,6 +207,15 @@ export const useMuseStore = create<MuseState>()(
         }));
         // Fire after state is committed so the handler can read the new status.
         approvalOutcomeHandler?.(approvalId, approvalStatus);
+      },
+      applyRemoteApprovalStatus: (approvalId, approvalStatus) => {
+        set((state) => ({
+          messages: state.messages.map((message) =>
+            message.approval?.approvalId === approvalId
+              ? { ...message, approval: { ...message.approval, status: approvalStatus } }
+              : message,
+          ),
+        }));
       },
       setApprovalScope: (approvalId, scope) =>
         set((state) => ({

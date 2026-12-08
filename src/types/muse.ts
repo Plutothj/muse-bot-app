@@ -14,7 +14,68 @@ export type MessageKind =
   | 'approval_request'
   | 'artifact_card'
   | 'proactive_notice'
-  | 'a2ui_surface';
+  | 'a2ui_surface'
+  | 'parallel_plan'
+  | 'workflow_proposal';
+
+export type PlanStepStatus =
+  | 'pending'
+  | 'running'
+  | 'waiting_approval'
+  | 'done'
+  | 'failed'
+  | 'cancelled';
+
+export type PlanAgent = 'research' | 'builder' | 'finance' | 'android';
+
+export interface PlanTaskNode {
+  taskId: string;
+  title: string;
+  assignedAgent: PlanAgent;
+  status: PlanStepStatus;
+  dependsOn?: string[];
+  progressText?: string;
+  durationMs?: number;
+  artifactId?: string;
+  error?: string;
+}
+
+export interface ParallelPlanState {
+  planId: string;
+  threadId: string;
+  goalSummary: string;
+  tasks: PlanTaskNode[];
+  updatedAt: string;
+}
+
+export type WorkflowTrigger =
+  | { type: 'cron'; cronExpr: string; humanLabel: string }
+  | { type: 'context_event'; eventType: string; condition?: string; humanLabel: string }
+  | { type: 'manual'; humanLabel: string };
+
+export interface WorkflowStepDef {
+  stepId: string;
+  label: string;
+  agentOrTool: string;
+  requiresApproval?: boolean;
+  prompt?: string;
+}
+
+export type WorkflowOutputSurface = 'feed' | 'chat_proactive' | 'artifact';
+
+export interface WorkflowRecord {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  trigger: WorkflowTrigger;
+  steps: WorkflowStepDef[];
+  outputSurface: WorkflowOutputSurface;
+  lastRunAt?: string;
+  lastRunStatus?: 'success' | 'failed' | 'waiting_approval' | 'running' | 'cancelled';
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface ApprovalPayload {
   approvalId: string;
@@ -63,8 +124,9 @@ export interface ChatMessage {
   approval?: ApprovalPayload;
   browserLive?: BrowserLivePayload;
   artifact?: ArtifactRef;
-  /** Surface id for `kind: 'a2ui_surface'`; the payload lives in useA2UIStore. */
   a2uiSurfaceId?: string;
+  plan?: ParallelPlanState;
+  workflow?: WorkflowRecord;
 }
 
 export interface IdeaCard {

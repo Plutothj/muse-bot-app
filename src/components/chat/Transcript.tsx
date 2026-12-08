@@ -15,10 +15,19 @@ import { memo, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { A2UISurfaceRenderer } from '@/src/components/a2ui/A2UISurfaceRenderer';
+import { ParallelPlanCard } from '@/src/components/chat/ParallelPlanCard';
+import { WorkflowProposalCard } from '@/src/components/chat/WorkflowProposalCard';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { FlatRadii, useFlatPalette, type FlatColorScheme } from '@/src/theme/flat';
 import { MotionPresets } from '@/src/theme/motion';
-import type { ApprovalPayload, ArtifactRef, BrowserLivePayload, ChatMessage } from '@/src/types/muse';
+import type {
+  ApprovalPayload,
+  ArtifactRef,
+  BrowserLivePayload,
+  ChatMessage,
+  ParallelPlanState,
+  WorkflowRecord,
+} from '@/src/types/muse';
 import { repairIncompleteSyntax } from '@/src/services/streamBlocks';
 
 const RAIL_WIDTH = '86%' as const;
@@ -53,6 +62,8 @@ export type TranscriptItem =
   | { kind: 'browser'; id: string; live: BrowserLivePayload; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | { kind: 'artifact'; id: string; artifact: ArtifactRef; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | { kind: 'a2ui'; id: string; surfaceId: string; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
+  | { kind: 'plan'; id: string; plan: ParallelPlanState; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
+  | { kind: 'workflow'; id: string; workflow: WorkflowRecord; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | {
       kind: 'proactive';
       id: string;
@@ -140,6 +151,12 @@ export function buildTranscript(history: ChatMessage[], live: UIMessage[]): Tran
           source: message.proactiveSource,
           createdAt,
         });
+        break;
+      case 'parallel_plan':
+        if (message.plan) items.push({ kind: 'plan', id: message.id, plan: message.plan, createdAt });
+        break;
+      case 'workflow_proposal':
+        if (message.workflow) items.push({ kind: 'workflow', id: message.id, workflow: message.workflow, createdAt });
         break;
     }
   }
@@ -556,6 +573,10 @@ export function TranscriptRow({ item, palette }: { item: TranscriptItem; palette
         <BrowserCard live={item.live} palette={palette} />
       ) : item.kind === 'a2ui' ? (
         <A2UISurfaceRenderer surfaceId={item.surfaceId} />
+      ) : item.kind === 'plan' ? (
+        <ParallelPlanCard plan={item.plan} />
+      ) : item.kind === 'workflow' ? (
+        <WorkflowProposalCard workflow={item.workflow} />
       ) : (
         <ArtifactCard artifact={item.artifact} palette={palette} />
       )}
