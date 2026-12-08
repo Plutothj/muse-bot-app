@@ -53,17 +53,23 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
       if (permission.granted) {
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
 
-        // Resolve the coordinate into an address and a semantic tag. Without
-        // this every proactive rule saw placeTag:'unknown' and stayed silent.
+        // The coordinate is ALWAYS sent for resolution, even when the user
+        // chose "city only": reverse geocoding is how the city is obtained in
+        // the first place, so withholding it made nearby search impossible.
+        // What the user restricts is *persistence*, not the lookup — the shape
+        // stored below decides that.
         const resolved = await resolveLocation({
           lat: position.coords.latitude,
           lng: position.coords.longitude,
         });
 
+        const precision = state.settings.locationPrecision;
         patch.location = {
-          precision: state.settings.locationPrecision,
-          lat: state.settings.locationPrecision === 'exact' ? position.coords.latitude : undefined,
-          lng: state.settings.locationPrecision === 'exact' ? position.coords.longitude : undefined,
+          precision,
+          // Only `exact` keeps the raw coordinate in the snapshot. `city` keeps
+          // the resolved city/district and drops lat/lng entirely.
+          lat: precision === 'exact' ? position.coords.latitude : undefined,
+          lng: precision === 'exact' ? position.coords.longitude : undefined,
           placeTag: resolved?.placeTag ?? 'unknown',
           placeName: resolved?.poiName ?? resolved?.address,
           city: resolved?.city,

@@ -3,6 +3,7 @@ import * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
 
 import { recordContextEvent } from '@/src/services/context/ContextSync';
+import { useContextStore } from '@/src/store/useContextStore';
 import type { PlaceSemanticTag } from '@/src/types/context';
 
 /**
@@ -136,6 +137,19 @@ TaskManager.defineTask(GEOFENCE_TASK, async ({ data, error }) => {
   const isEnter = payload.eventType === Location.GeofencingEventType.Enter;
   const eventType = isEnter ? 'geofence.enter' : 'geofence.exit';
 
+  // Report the device's real position, not the fence centre. The fence is a
+  // boundary, not a location: using its midpoint made the cloud snapshot sit
+  // at a point the user may be hundreds of metres from.
+  let coords: { lat: number; lng: number } | null = null;
+  try {
+    const position = await Location.getCurrentPositionAsync({
+      accuracy: Location.Accuracy.Balanced,
+    });
+    coords = { lat: position.coords.latitude, lng: position.coords.longitude };
+  } catch {
+    // Task may run headless with no GPS fix; the fence tag still applies.
+  }
+
   try {
     recordContextEvent([
       {
@@ -147,10 +161,25 @@ TaskManager.defineTask(GEOFENCE_TASK, async ({ data, error }) => {
           fenceId: identifier,
           label: fence?.label ?? identifier,
           placeTag: fence?.tag ?? 'unknown',
+          lat: coords?.lat,
+          lng: coords?.lng,
         },
         snapshotDelta: {
           location: {
-            precision: 'exact',
+            // Honour the user's precision setting: a fence transition must not
+            // silently upgrade them to exact location tracking.
+            // Headless launch may not have a hydrated store; 'city' is the
+            // safe default because it keeps the feature usable without
+            // persisting a raw coordinate.
+            precision: (() => {
+              try {
+                return useContextStore.getState().settings.locationPrecision;
+              } catch {
+                return 'city' as const;
+              }
+            })(),
+            lat: coords?.lat,
+            lng: coords?.lng,
             placeTag: fence?.tag ?? 'unknown',
             placeName: fence?.label,
             isMoving: !isEnter,

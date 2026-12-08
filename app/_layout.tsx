@@ -22,6 +22,7 @@ import { ShareIntentProvider } from 'expo-share-intent';
 import { useShareIntake } from '@/src/services/share/useShareIntake';
 import { startStepAccumulator } from '@/src/services/context/MotionTracker';
 import { restoreGeofences } from '@/src/services/context/Geofencing';
+import { startLocationRefresh } from '@/src/services/context/locationRefresher';
 import { connectDeviceChannel } from '@/src/services/context/DeviceChannel';
 import { startContextSync } from '@/src/services/context/ContextSync';
 import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher';
@@ -135,6 +136,9 @@ function AppShell({ colorScheme }: { colorScheme: 'light' | 'dark' }) {
   // Foreground step accumulation. Android cannot report steps retroactively,
   // so the daily total is built from these deltas.
   useEffect(() => startStepAccumulator(), []);
+  // Foreground/interval position refresh, gated on real movement so the
+  // geocode round-trip is not paid for a stationary user.
+  useEffect(() => startLocationRefresh(), []);
   // Re-register fences after a reinstall or OS reboot; the definitions live in
   // storage but the OS forgets regions when the app is replaced.
   useEffect(() => {
