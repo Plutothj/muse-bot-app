@@ -1,17 +1,45 @@
 import * as Haptics from 'expo-haptics';
+import { File, Paths } from 'expo-file-system';
 import { router, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import { ArrowLeft, History, Share2 } from 'lucide-react-native';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 
 import { useColorScheme } from '@/components/useColorScheme';
+import { apiFetch } from '@/src/api/http';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { Colors } from '@/src/theme/tokens';
 
-/** Wraps generated body content in the sandbox shell shared by all artifacts. */
-function buildHtml(title: string, subtitle: string, body: string, dark: boolean): string {
+/**
+ * Artifact viewer.
+ *
+ * There is no built-in demo content: an artifact either exists on the server or
+ * the screen says it is missing. The previous version shipped three hardcoded
+ * dashboards, so a user could open a "budget tracker" they never asked for and
+ * never see their own data.
+ */
+
+type ArtifactDetail = {
+  id: string;
+  title: string;
+  type: string;
+  summary: string;
+  htmlContent?: string;
+  fileUrl?: string;
+  goalId?: string;
+  updatedAt: string;
+};
+
+/** Wraps generated body content in the shell shared by all artifacts. */
+function buildHtml(
+  title: string,
+  subtitle: string,
+  body: string,
+  dark: boolean,
+  hasFile: boolean,
+): string {
   const bg = dark ? '#0B0C0F' : '#F6F7F9';
   const surface = dark ? '#181B22' : '#FFFFFF';
   const border = dark ? '#262B36' : '#EAECEF';
@@ -20,8 +48,14 @@ function buildHtml(title: string, subtitle: string, body: string, dark: boolean)
   const accent = dark ? '#3B82F6' : '#0064E0';
   const accentSoft = dark ? '#172554' : '#EBF3FF';
 
-  return `
-<!doctype html>
+  if (hasFile) return body || `<!doctype html><html><body></body></html>`;
+
+  // Agent artifacts are sometimes complete documents; never nest one <html>
+  // inside another, only wrap shell fragments.
+  const isFullDocument = /<html[\s>]/i.test(body);
+  if (isFullDocument) return body;
+
+  return `<!doctype html>
 <html>
   <head>
     <meta charset="utf-8" />
@@ -34,6 +68,7 @@ function buildHtml(title: string, subtitle: string, body: string, dark: boolean)
       .card { background: ${surface}; border: 1px solid ${border}; border-radius: 18px; padding: 15px; margin-bottom: 12px; }
       .row { display: flex; justify-content: space-between; padding: 6px 0; font-size: 14px; }
       .row span:first-child { color: ${muted}; }
+      .row span:last-child { text-align: right; }
       .total { font-weight: 700; border-top: 1px solid ${border}; margin-top: 8px; padding-top: 12px; }
       .bar { height: 8px; border-radius: 999px; background: ${accentSoft}; overflow: hidden; margin-top: 10px; }
       .bar > div { height: 100%; background: ${accent}; }
@@ -44,63 +79,19 @@ function buildHtml(title: string, subtitle: string, body: string, dark: boolean)
     </style>
   </head>
   <body>
-    <h1>${title}</h1>
-    <p class="sub">${subtitle}</p>
+    <h1>${escapeHtml(title)}</h1>
+    ${subtitle ? `<p class="sub">${escapeHtml(subtitle)}</p>` : ''}
     ${body}
   </body>
 </html>`;
 }
 
-const EXPENSE_BODY = `
-<div class="card">
-  <div class="row"><span>餐饮</span><span>¥ 1,240</span></div>
-  <div class="row"><span>交通</span><span>¥ 380</span></div>
-  <div class="row"><span>订阅</span><span>¥ 268</span></div>
-  <div class="row total"><span>本周合计</span><span>¥ 1,888</span></div>
-  <div class="bar"><div style="width:64%"></div></div>
-</div>
-<div class="card">
-  <span class="chip">餐饮 66%</span><span class="chip">交通 20%</span><span class="chip">订阅 14%</span>
-</div>`;
-
-const CHECKLIST_BODY = `
-<div class="card">
-  <div class="check"><span class="box on"></span><span>周三 10km 轻松跑</span></div>
-  <div class="check"><span class="box on"></span><span>周五 400m × 6 间歇</span></div>
-  <div class="check"><span class="box"></span><span>周日 18km 长距离</span></div>
-  <div class="check"><span class="box"></span><span>赛前一周减量 30%</span></div>
-</div>`;
-
-const TRIP_BODY = `
-<div class="card">
-  <div class="row"><span>D1 · 3/28</span><span>抵达成田 · 新宿入住</span></div>
-  <div class="row"><span>D2 · 3/29</span><span>上野公园 · 千鸟渊</span></div>
-  <div class="row"><span>D3 · 3/30</span><span>目黑川夜樱</span></div>
-  <div class="row"><span>D4 · 3/31</span><span>镰仓一日游</span></div>
-  <div class="row"><span>D5 · 4/1</span><span>回程</span></div>
-</div>
-<div class="card"><span class="chip">已比价 3 家酒店</span><span class="chip">JR Pass 已核对</span></div>`;
-
-function bodyFor(id: string): { title: string; subtitle: string; body: string } {
-  if (id.includes('goal') || id.includes('run')) {
-    return {
-      title: '半马训练计划',
-      subtitle: '由 Muse 根据你的配速与赛程生成',
-      body: CHECKLIST_BODY,
-    };
-  }
-  if (id.includes('trip') || id.includes('japan')) {
-    return {
-      title: '东京 5 日赏樱行程',
-      subtitle: '含酒店比价与每日路线',
-      body: TRIP_BODY,
-    };
-  }
-  return {
-    title: '2026 Q4 家庭开支追踪器',
-    subtitle: '由 Muse 根据本周账单自动生成',
-    body: EXPENSE_BODY,
-  };
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 export default function ArtifactViewerScreen() {
@@ -109,54 +100,154 @@ export default function ArtifactViewerScreen() {
   const palette = Colors[scheme];
   const artifacts = useMuseStore((s) => s.artifacts);
 
-  const artifact = artifacts.find((item) => item.id === id);
-  const fallback = useMemo(() => bodyFor(String(id ?? '')), [id]);
-  const [body, setBody] = useState(fallback.body);
+  const cached = artifacts.find((item) => item.id === id);
+  const [detail, setDetail] = useState<ArtifactDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
   const [prompt, setPrompt] = useState('');
+  const [saving, setSaving] = useState(false);
+  // Local undo stack; each reverted body is pushed back through the server.
   const [versions, setVersions] = useState<string[]>([]);
 
-  const title = artifact?.title ?? fallback.title;
-  const subtitle = artifact?.summary ?? fallback.subtitle;
+  // The library list is only a summary; the body comes from the detail route.
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setNotFound(false);
+    void apiFetch<ArtifactDetail>(`/v1/artifacts/${id}`)
+      .then((data) => {
+        if (!cancelled) setDetail(data);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        console.warn('[artifact] load failed', error);
+        setNotFound(true);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  const title = detail?.title ?? cached?.title ?? 'Artifact';
+  const subtitle = detail?.summary ?? cached?.summary ?? '';
+  const body = detail?.htmlContent ?? '';
+  const hasFile = Boolean(detail?.fileUrl) && !body;
+
   const html = useMemo(
-    () => buildHtml(title, subtitle, body, scheme === 'dark'),
-    [title, subtitle, body, scheme],
+    () => buildHtml(title, subtitle, body, scheme === 'dark', hasFile),
+    [title, subtitle, body, scheme, hasFile],
   );
 
-  function applyModification() {
+  async function persistBody(nextHtml: string) {
+    await apiFetch<ArtifactDetail>(`/v1/artifacts/${id}`, {
+      method: 'PATCH',
+      body: { htmlContent: nextHtml },
+    });
+  }
+
+  /**
+   * Edits append an annotation card rather than pretending to rewrite the
+   * document. Real content changes go through the agent, which has both the
+   * artifact and the user's intent; this input is for notes that must persist.
+   */
+  async function applyModification() {
     const value = prompt.trim();
-    if (!value) return;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    if (!value || !detail || saving) return;
 
-    setVersions((current) => [body, ...current].slice(0, 5));
-    // Local, deterministic patch: real edits come from the agent stream, but
-    // this keeps the loop demoable without a backend.
-    setBody(
-      (current) =>
-        `${current}<div class="card"><div class="row"><span>Muse 修改</span><span>${value}</span></div></div>`,
-    );
-    setPrompt('');
-  }
-
-  function revert() {
-    if (versions.length === 0) return;
+    setSaving(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setBody(versions[0]);
-    setVersions((current) => current.slice(1));
+    const previous = body;
+    const note = `<div class="card"><div class="row"><span>备注</span><span>${escapeHtml(value)}</span></div></div>`;
+    const next = `${previous}${note}`;
+
+    try {
+      await persistBody(next);
+      setVersions((current) => [previous, ...current].slice(0, 10));
+      setDetail({ ...detail, htmlContent: next, updatedAt: new Date().toISOString() });
+      setPrompt('');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (error) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Alert.alert('保存失败', error instanceof Error ? error.message : '请稍后重试');
+    } finally {
+      setSaving(false);
+    }
   }
 
+  async function revert() {
+    const previous = versions[0];
+    if (previous === undefined || !detail) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setSaving(true);
+    try {
+      await persistBody(previous);
+      setVersions((current) => current.slice(1));
+      setDetail({ ...detail, htmlContent: previous, updatedAt: new Date().toISOString() });
+    } catch (error) {
+      Alert.alert('回退失败', error instanceof Error ? error.message : '请稍后重试');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  /** Writes the rendered document to cache so the OS share sheet can take it. */
   async function share() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (!detail) return;
+
     try {
-      const available = await Sharing.isAvailableAsync();
-      if (!available) {
+      if (!(await Sharing.isAvailableAsync())) {
         Alert.alert('无法分享', '当前设备不支持系统分享');
         return;
       }
-      // Sharing needs a file URI; expo-sharing can't push raw HTML strings.
-      Alert.alert('导出 Artifact', '分享功能需要先生成文件，当前版本暂未接入文件导出。');
-    } catch {
-      Alert.alert('导出失败', '请稍后重试');
+
+      const safeName = title.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40) || 'artifact';
+      // expo-file-system v58 replaced the string-URI helpers with File objects;
+      // the cache directory is where a shareable temp file belongs.
+      const target = new File(Paths.cache, `${safeName}.html`);
+      target.write(html);
+      await Sharing.shareAsync(target.uri, {
+        mimeType: 'text/html',
+        dialogTitle: `分享「${title}」`,
+        UTI: 'public.html',
+      });
+    } catch (error) {
+      Alert.alert('导出失败', error instanceof Error ? error.message : '请稍后重试');
     }
+  }
+
+  if (loading) {
+    return (
+      <View style={[styles.container, styles.center, { backgroundColor: palette.bgCanvas }]}>
+        <Text style={{ color: palette.textSecondary }}>加载中…</Text>
+      </View>
+    );
+  }
+
+  if (notFound || !detail) {
+    return (
+      <View style={[styles.container, { backgroundColor: palette.bgCanvas }]}>
+        <View style={[styles.header, { borderBottomColor: palette.borderSubtle }]}>
+          <Pressable
+            onPress={() => router.back()}
+            style={[styles.iconButton, { backgroundColor: palette.bgSurfaceElevated }]}>
+            <ArrowLeft size={20} color={palette.textPrimary} />
+          </Pressable>
+          <Text style={[styles.title, { color: palette.textPrimary }]}>Artifact</Text>
+        </View>
+        <View style={[styles.center, { flex: 1, padding: 32, gap: 8 }]}>
+          <Text style={{ color: palette.textPrimary, fontSize: 15, fontWeight: '600' }}>
+            这个 Artifact 不存在
+          </Text>
+          <Text style={{ color: palette.textSecondary, textAlign: 'center', fontSize: 13 }}>
+            它可能已被删除。可以在资产库里看看其它内容。
+          </Text>
+        </View>
+      </View>
+    );
   }
 
   return (
@@ -172,6 +263,7 @@ export default function ArtifactViewerScreen() {
         </Text>
         {versions.length > 0 ? (
           <Pressable
+            disabled={saving}
             onPress={revert}
             style={[styles.iconButton, { backgroundColor: palette.bgSurfaceElevated }]}>
             <History size={18} color={palette.textPrimary} />
@@ -184,19 +276,32 @@ export default function ArtifactViewerScreen() {
         </Pressable>
       </View>
 
-      <WebView
-        key={scheme}
-        source={{ html }}
-        originWhitelist={['about:blank']}
-        onShouldStartLoadWithRequest={(request) => request.url.startsWith('about:')}
-        style={styles.webview}
-      />
+      {body ? (
+        <WebView
+          key={`${scheme}-${detail.updatedAt}`}
+          source={{ html }}
+          originWhitelist={['about:blank']}
+          onShouldStartLoadWithRequest={(request) => request.url.startsWith('about:')}
+          style={styles.webview}
+        />
+      ) : detail.fileUrl ? (
+        <WebView key={scheme} source={{ uri: detail.fileUrl }} style={styles.webview} />
+      ) : (
+        <View style={[styles.center, { flex: 1, padding: 32, gap: 8 }]}>
+          <Text style={{ color: palette.textPrimary, fontSize: 15, fontWeight: '600' }}>
+            这个 Artifact 还没有内容
+          </Text>
+          <Text style={{ color: palette.textSecondary, textAlign: 'center', fontSize: 13 }}>
+            让 Muse 生成一版，或在下方加一条备注。
+          </Text>
+        </View>
+      )}
 
       <View style={[styles.composer, { borderTopColor: palette.borderSubtle }]}>
         <TextInput
           value={prompt}
           onChangeText={setPrompt}
-          placeholder="告诉 Muse 要怎么修改…"
+          placeholder="加一条备注…"
           placeholderTextColor={palette.textTertiary}
           style={[
             styles.input,
@@ -204,11 +309,16 @@ export default function ArtifactViewerScreen() {
           ]}
           onSubmitEditing={applyModification}
           returnKeyType="send"
+          editable={!saving}
         />
         <Pressable
+          disabled={saving}
           onPress={applyModification}
-          style={[styles.send, { backgroundColor: palette.accentPrimary }]}>
-          <Text style={styles.sendText}>修改</Text>
+          style={[
+            styles.send,
+            { backgroundColor: palette.accentPrimary, opacity: saving ? 0.6 : 1 },
+          ]}>
+          <Text style={styles.sendText}>{saving ? '…' : '保存'}</Text>
         </Pressable>
       </View>
     </View>
@@ -217,6 +327,7 @@ export default function ArtifactViewerScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  center: { alignItems: 'center', justifyContent: 'center' },
   header: {
     paddingTop: 56,
     paddingHorizontal: 16,
@@ -226,7 +337,13 @@ const styles = StyleSheet.create({
     gap: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  iconButton: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  iconButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   title: { flex: 1, fontSize: 16, fontWeight: '700' },
   webview: { flex: 1, backgroundColor: 'transparent' },
   composer: {

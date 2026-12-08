@@ -12,13 +12,32 @@ import {
   Target,
   Workflow,
 } from 'lucide-react-native';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { apiFetch } from '@/src/api/http';
 import { FlatRadii, useFlatPalette, type FlatColorScheme } from '@/src/theme/flat';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { useContextStore } from '@/src/store/useContextStore';
+
+type SearchHit = {
+  kind: 'message' | 'idea' | 'goal' | 'feed' | 'artifact' | 'thread';
+  id: string;
+  title: string;
+  snippet?: string;
+  route: string;
+  updatedAt: string;
+};
+
+const SEARCH_KIND_LABELS: Record<SearchHit['kind'], string> = {
+  message: '消息',
+  idea: '想法',
+  goal: '目标',
+  feed: '简报',
+  artifact: '资产',
+  thread: '对话',
+};
 
 const NAV_ITEMS = [
   { name: 'index', label: '主对话', Icon: MessageCircle },
@@ -96,11 +115,42 @@ export function CustomDrawerContent(props: any) {
 
   const close = () => props.navigation?.closeDrawer?.();
 
-  // The search field filters side chats on this screen; cross-content search
-  // needs the SQLite index that isn't wired yet.
+  // Cross-space search hits the backend; titles are also matched locally so
+  // the list responds instantly while the request is in flight.
+  const trimmedQuery = query.trim();
   const visibleChats = sideChats.filter((chat) =>
-    chat.title.toLowerCase().includes(query.trim().toLowerCase()),
+    chat.title.toLowerCase().includes(trimmedQuery.toLowerCase()),
   );
+
+  const [hits, setHits] = useState<SearchHit[]>([]);
+  const [searching, setSearching] = useState(false);
+
+  useEffect(() => {
+    if (trimmedQuery.length < 1) {
+      setHits([]);
+      return;
+    }
+    let cancelled = false;
+    setSearching(true);
+    // Debounce: a keystroke per 300ms is plenty for a local backend.
+    const timer = setTimeout(() => {
+      void apiFetch<{ items?: SearchHit[] }>(`/v1/search?q=${encodeURIComponent(trimmedQuery)}`)
+        .then((payload) => {
+          if (!cancelled) setHits(payload.items ?? []);
+        })
+        .catch(() => {
+          if (!cancelled) setHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setSearching(false);
+        });
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [trimmedQuery]);
 
   function go(name: string) {
     router.navigate((name === 'index' ? '/' : `/${name}`) as never);
@@ -197,6 +247,57 @@ export function CustomDrawerContent(props: any) {
             );
           })}
         </View>
+
+        {/* 2.5 Cross-space search results */}
+        {trimmedQuery.length > 0 ? (
+          <>
+            <View style={styles.sectionHeader}>
+              <Text style={[styles.sectionTitle, { color: palette.textTertiary }]}>
+                搜索「{trimmedQuery}」
+              </Text>
+            </View>
+            {hits.length === 0 ? (
+              <Text
+                style={{
+                  color: palette.textTertiary,
+                  fontSize: 12,
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                }}>
+                {searching ? '搜索中…' : '没有找到相关内容'}
+              </Text>
+            ) : (
+              hits.map((hit) => (
+                <Pressable
+                  key={`${hit.kind}-${hit.id}`}
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    router.navigate(hit.route as never);
+                    close();
+                  }}
+                  style={[styles.threadRow, { alignItems: 'flex-start' }]}>
+                  <View style={[styles.searchKind, { backgroundColor: palette.primarySoft }]}>
+                    <Text style={{ color: palette.primary, fontSize: 9.5, fontWeight: '700' }}>
+                      {SEARCH_KIND_LABELS[hit.kind]}
+                    </Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text numberOfLines={1} style={{ color: palette.textSecondary, fontSize: 13 }}>
+                      {hit.title}
+                    </Text>
+                    {hit.snippet ? (
+                      <Text
+                        numberOfLines={1}
+                        style={{ color: palette.textTertiary, fontSize: 11, marginTop: 1 }}>
+                        {hit.snippet}
+                      </Text>
+                    ) : null}
+                  </View>
+                </Pressable>
+              ))
+            )}
+          </>
+        ) : null}
 
         {/* 3. Side chats */}
         <View style={styles.sectionHeader}>
@@ -316,6 +417,12 @@ const styles = StyleSheet.create({
   sectionHeader: { paddingTop: 20, paddingBottom: 8, paddingHorizontal: 12 },
   sectionTitle: { fontSize: 11.5, fontWeight: '600', letterSpacing: 0.3 },
   sideList: { maxHeight: 240 },
+  searchKind: {
+    borderRadius: 5,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    marginTop: 1,
+  },
   threadRow: {
     height: 38,
     borderRadius: 12,
