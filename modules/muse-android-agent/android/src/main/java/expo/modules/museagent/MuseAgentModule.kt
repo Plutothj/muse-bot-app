@@ -2,6 +2,9 @@ package expo.modules.museagent
 
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import android.os.Build
+
+private const val ASSISTANT_ROLE_REQUEST = 4713
 
 class MuseAgentModule : Module() {
   override fun definition() = ModuleDefinition {
@@ -64,6 +67,91 @@ class MuseAgentModule : Module() {
       // The service is only ever started/stopped through this module, so a
       // static flag set by the service is the cheapest accurate answer.
       MuseForegroundService.isRunning
+    }
+
+    // --- wake word --------------------------------------------------------
+    AsyncFunction("hasWakeWordModel") {
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      MuseWakeWordService.hasModel(context)
+    }
+
+    AsyncFunction("startWakeWord") {
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      MuseWakeWordService.start(context)
+      true
+    }
+
+    AsyncFunction("stopWakeWord") {
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      MuseWakeWordService.stop(context)
+      true
+    }
+
+    AsyncFunction("getWakeWordState") {
+      mapOf(
+        "running" to MuseWakeWordService.isRunning,
+        "lastKeyword" to MuseWakeWordService.lastKeyword,
+        "lastDetectedAt" to MuseWakeWordService.lastDetectedAt,
+        "error" to MuseWakeWordService.lastError,
+        "hasModel" to (appContext.reactContext?.let { MuseWakeWordService.hasModel(it) } ?: false),
+      )
+    }
+
+    /** Whether Muse currently holds the system's assistant role. */
+    AsyncFunction("isAssistantRoleHeld") {
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        return@AsyncFunction MuseVoiceInteractionService.isAssistant(context)
+      }
+      val manager = context.getSystemService(android.app.role.RoleManager::class.java)
+      manager?.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT) ?: false
+    }
+
+    /** Android 10+ can request the role directly instead of opening settings. */
+    AsyncFunction("requestAssistantRole") {
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@AsyncFunction false
+      val activity = appContext.currentActivity ?: return@AsyncFunction false
+      val manager = context.getSystemService(android.app.role.RoleManager::class.java)
+        ?: return@AsyncFunction false
+      if (manager.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)) {
+        return@AsyncFunction true
+      }
+      activity.runOnUiThread {
+        val intent = manager.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT)
+        activity.startActivityForResult(intent, ASSISTANT_ROLE_REQUEST)
+      }
+      true
+    }
+
+    /**
+     * Call state, for the silence gate (never speak during a call) and the
+     * post-call suggestion. Reading state is always safe; the peer name needs
+     * the call-log permission and comes back null without it.
+     */
+    AsyncFunction("getCallState") {
+      mapOf(
+        "inCall" to CallStateObserver.isInCall,
+        "ringing" to CallStateObserver.isRinging,
+        "lastCallEndedAt" to CallStateObserver.lastCallEndedAt,
+      )
+    }
+
+    AsyncFunction("getLastCallPeer") {
+      val context = appContext.reactContext
+      val peer = CallStateObserver.lastCallPeerName(context)
+      mapOf(
+        "peer" to peer,
+        "known" to CallStateObserver.isKnownContact(context, peer),
+      )
+    }
+
+    OnCreate {
+      CallStateObserver.start(appContext.reactContext)
+    }
+
+    OnDestroy {
+      CallStateObserver.stop(appContext.reactContext)
     }
   }
 }

@@ -24,6 +24,20 @@ type NativeAgent = {
   readUiTree?: () => Promise<{ packageName: string; screenHash: string; nodes: unknown[] } | null>;
   runPhoneUseActions?: (actions: unknown[]) => Promise<{ ok: boolean; steps: number }>;
   stopPhoneUse?: () => Promise<void>;
+  isAssistantRoleHeld?: () => Promise<boolean>;
+  requestAssistantRole?: () => Promise<boolean>;
+  hasWakeWordModel?: () => Promise<boolean>;
+  startWakeWord?: () => Promise<boolean>;
+  stopWakeWord?: () => Promise<boolean>;
+  getWakeWordState?: () => Promise<{
+    running: boolean;
+    lastKeyword: string | null;
+    lastDetectedAt: number;
+    error: string | null;
+    hasModel: boolean;
+  }>;
+  getCallState?: () => Promise<{ inCall: boolean; ringing: boolean; lastCallEndedAt: number }>;
+  getLastCallPeer?: () => Promise<{ peer: string | null; known: boolean }>;
   startForegroundService?: (title?: string, text?: string) => Promise<boolean>;
   stopForegroundService?: () => Promise<boolean>;
   isForegroundServiceRunning?: () => Promise<boolean>;
@@ -175,5 +189,120 @@ export async function stopDeviceChannelService(): Promise<void> {
     await agent?.stopForegroundService?.();
   } catch {
     // Stopping is best-effort.
+  }
+}
+
+/** Live call state; defaults to "no call" when the module is unavailable. */
+export type CallState = { inCall: boolean; ringing: boolean; lastCallEndedAt: number };
+
+export async function getCallState(): Promise<CallState> {
+  const agent = loadNativeAgent();
+  if (!agent?.getCallState) return { inCall: false, ringing: false, lastCallEndedAt: 0 };
+  try {
+    return await agent.getCallState();
+  } catch {
+    return { inCall: false, ringing: false, lastCallEndedAt: 0 };
+  }
+}
+
+/** Most recent call peer, used for the post-call reply suggestion. */
+export async function getLastCallPeer(): Promise<{ peer: string | null; known: boolean }> {
+  const agent = loadNativeAgent();
+  if (!agent?.getLastCallPeer) return { peer: null, known: false };
+  try {
+    return await agent.getLastCallPeer();
+  } catch {
+    return { peer: null, known: false };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Wake word
+// ---------------------------------------------------------------------------
+
+export type WakeWordState = {
+  running: boolean;
+  lastKeyword: string | null;
+  lastDetectedAt: number;
+  error: string | null;
+  hasModel: boolean;
+};
+
+const IDLE_WAKE: WakeWordState = {
+  running: false,
+  lastKeyword: null,
+  lastDetectedAt: 0,
+  error: null,
+  hasModel: false,
+};
+
+export async function getWakeWordState(): Promise<WakeWordState> {
+  const agent = loadNativeAgent();
+  if (!agent?.getWakeWordState) return IDLE_WAKE;
+  try {
+    return await agent.getWakeWordState();
+  } catch {
+    return IDLE_WAKE;
+  }
+}
+
+export async function startWakeWordListener(): Promise<boolean> {
+  const agent = loadNativeAgent();
+  if (!agent?.startWakeWord) return false;
+  try {
+    return await agent.startWakeWord();
+  } catch {
+    return false;
+  }
+}
+
+export async function stopWakeWordListener(): Promise<boolean> {
+  const agent = loadNativeAgent();
+  if (!agent?.stopWakeWord) return false;
+  try {
+    return await agent.stopWakeWord();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Digital assistant role.
+ *
+ * Android has no cross-platform API for this; the system settings screen is the
+ * only path, so "request" opens it. `getAssistantRoleState` reports whether the
+ * role is currently held, based on the intent the system resolves.
+ */
+export async function requestAssistantRole(): Promise<void> {
+  const agent = loadNativeAgent();
+  if (agent?.requestAssistantRole) {
+    try {
+      const ok = await agent.requestAssistantRole();
+      if (ok) return;
+    } catch {
+      // Fall through to the settings screen.
+    }
+  }
+  // Pre-Android 10 (or a ROM that refused the dialog): the settings app is the
+  // only path, and it is what the user would have navigated to anyway.
+  const IntentLauncher = await import('expo-intent-launcher');
+  try {
+    await IntentLauncher.startActivityAsync('android.settings.VOICE_INPUT_SETTINGS');
+  } catch {
+    try {
+      await IntentLauncher.startActivityAsync('android.settings.MANAGE_DEFAULT_APPS_SETTINGS');
+    } catch {
+      // ROM renamed it; the user can still find it manually.
+    }
+  }
+}
+
+export async function getAssistantRoleState(): Promise<boolean> {
+  const agent = loadNativeAgent();
+  if (!agent?.isAssistantRoleHeld) return false;
+  try {
+    return await agent.isAssistantRoleHeld();
+  } catch {
+    return false;
   }
 }

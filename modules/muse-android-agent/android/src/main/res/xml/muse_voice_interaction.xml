@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Voice interaction config for Muse as the system's digital assistant.
+
+  Android reads this to decide what the assistant can do when invoked from the
+  power button / gesture navigation. The session itself only launches the app's
+  voice screen — the recording → ASR → chat → TTS loop lives there.
+-->
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="expo.modules.museagent.MuseVoiceSessionService"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="false" />

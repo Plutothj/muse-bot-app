@@ -30,6 +30,15 @@ const PERMISSIONS = [
   'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
   // Lets us open target apps by package for accessibility automation
   'android.permission.QUERY_ALL_PACKAGES',
+  // Call state for the silence gate; the peer name additionally needs call log.
+  'android.permission.READ_PHONE_STATE',
+  'android.permission.READ_CALL_LOG',
+  // Wake word: microphone foreground service + always-on listening.
+  'android.permission.FOREGROUND_SERVICE_MICROPHONE',
+  'android.permission.WAKE_LOCK',
+  // NFC tag routines (sleep, desk, car).
+  'android.permission.NFC',
+  // Post-call suggestion reads the name from contacts.
 ];
 
 const withMuseAndroidAgent = (config) =>
@@ -126,6 +135,77 @@ const withMuseAndroidAgent = (config) =>
           'android:name': 'expo.modules.museagent.MuseForegroundService',
           'android:exported': 'false',
           'android:foregroundServiceType': 'dataSync',
+        },
+      });
+    }
+
+    // Quick Settings tiles: reach Muse from any screen, including over a
+    // full-screen app where the launcher is unavailable.
+    const tiles = [
+      {
+        name: 'expo.modules.museagent.MuseQuickTileService',
+        label: '问 Muse',
+        icon: 'android:drawable/ic_btn_speak_now',
+      },
+      {
+        name: 'expo.modules.museagent.MuseCaptureTileService',
+        label: '识屏记一笔',
+        icon: 'android:drawable/ic_menu_camera',
+      },
+    ];
+    for (const tile of tiles) {
+      if (hasService(tile.name)) continue;
+      app.service.push({
+        $: {
+          'android:name': tile.name,
+          'android:exported': 'true',
+          'android:label': tile.label,
+          'android:icon': tile.icon,
+          'android:permission': 'android.permission.BIND_QUICK_SETTINGS_TILE',
+        },
+        'intent-filter': [
+          {
+            action: [{ $: { 'android:name': 'android.service.quicksettings.action.QS_TILE' } }],
+          },
+        ],
+        'meta-data': [
+          { $: { 'android:name': 'android.service.quicksettings.TOGGLEABLE_TILE', 'android:value': 'false' } },
+        ],
+      });
+    }
+
+    // Default digital assistant role. Android requires the interaction service
+    // plus its session service to appear under Default apps → Digital assistant.
+    if (!hasService('expo.modules.museagent.MuseVoiceInteractionService')) {
+      app.service.push({
+        $: {
+          'android:name': 'expo.modules.museagent.MuseVoiceInteractionService',
+          'android:exported': 'true',
+          'android:permission': 'android.permission.BIND_VOICE_INTERACTION',
+        },
+        'meta-data': [
+          { $: { 'android:name': 'android.voice_interaction', 'android:resource': '@xml/muse_voice_interaction' } },
+        ],
+      });
+    }
+    if (!hasService('expo.modules.museagent.MuseVoiceSessionService')) {
+      app.service.push({
+        $: {
+          'android:name': 'expo.modules.museagent.MuseVoiceSessionService',
+          'android:exported': 'false',
+          'android:permission': 'android.permission.BIND_VOICE_INTERACTION',
+        },
+      });
+    }
+
+    // Wake-word listener: microphone-typed foreground service. Declared here so
+    // the merged manifest matches MuseWakeWordService.startForeground().
+    if (!hasService('expo.modules.museagent.MuseWakeWordService')) {
+      app.service.push({
+        $: {
+          'android:name': 'expo.modules.museagent.MuseWakeWordService',
+          'android:exported': 'false',
+          'android:foregroundServiceType': 'microphone',
         },
       });
     }

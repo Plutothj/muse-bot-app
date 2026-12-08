@@ -70,8 +70,10 @@ export function decideProactive(input: {
   proactivity: ProactivityLevel;
   quietHours: QuietHours;
   lastDelivered: Record<string, number>;
+  /** Live call state from the phone; absent on iOS/web. */
+  onCall?: boolean;
 }): ProactiveDecision {
-  const { event, snapshot, settings, proactivity, quietHours, lastDelivered } = input;
+  const { event, snapshot, settings, proactivity, quietHours, lastDelivered, onCall } = input;
   const base: ProactiveDecision = { eventId: event.eventId, tier: 0, suppressed: true };
 
   if (settings.hiddenMode) return { ...base, reason: '隐身模式已开启' };
@@ -92,9 +94,16 @@ export function decideProactive(input: {
   const inQuiet = isQuietHours(quietHours);
   const inMeeting = snapshot.calendarHint?.isInMeetingNow === true;
   const driving = snapshot.motion?.currentActivity === 'automotive';
-  const contextBlocked = (inQuiet || inMeeting || driving) && !URGENT_TYPES.includes(event.type);
+  // A call is the strongest "do not interrupt" signal there is: the user is
+  // mid-sentence with someone else, so even Tier 2 waits.
+  const contextBlocked =
+    (inQuiet || inMeeting || driving || onCall) && !URGENT_TYPES.includes(event.type);
   if (contextBlocked) {
-    return { ...base, tier: 1, reason: inQuiet ? '免打扰时段' : inMeeting ? '会议中' : '驾车中' };
+    return {
+      ...base,
+      tier: 1,
+      reason: onCall ? '通话中' : inQuiet ? '免打扰时段' : inMeeting ? '会议中' : '驾车中',
+    };
   }
 
   const tier =

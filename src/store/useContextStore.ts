@@ -76,6 +76,7 @@ export const useContextStore = create<ContextState>()(
           proactivity: state.proactivity,
           quietHours: state.quietHours,
           lastDelivered: state.lastDelivered,
+          onCall: snapshot.device?.call?.inCall === true,
         });
         set({
           snapshot,

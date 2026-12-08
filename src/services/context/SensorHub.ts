@@ -6,6 +6,7 @@ import * as Network from 'expo-network';
 import { Platform } from 'react-native';
 
 import { mergeSnapshot } from '@/src/services/context/ContextEngine';
+import { getCallState } from '@/src/services/device/nativeAgent';
 import { syncMotionSnapshot } from '@/src/services/context/MotionTracker';
 import { resolveLocation } from '@/src/services/context/amapClient';
 import { useContextStore } from '@/src/store/useContextStore';
@@ -44,6 +45,17 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
     patch.device = {
       ...(patch.device ?? state.snapshot.device),
       networkType: type === Network.NetworkStateType.WIFI ? 'wifi' : type === Network.NetworkStateType.CELLULAR ? 'cellular' : 'offline',
+    };
+  }
+
+  // Call state comes from the native telephony bridge. It feeds the proactive
+  // silence gate: a ringing or active call is the one context where Muse must
+  // stay quiet.
+  if (Platform.OS === 'android') {
+    const call = await getCallState();
+    patch.device = {
+      ...(patch.device ?? state.snapshot.device),
+      call: { inCall: call.inCall, ringing: call.ringing },
     };
   }
 

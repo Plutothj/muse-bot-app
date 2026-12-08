@@ -43,6 +43,11 @@ export interface LiveContextSnapshot {
     networkType: 'wifi' | 'cellular' | 'offline';
     appState: 'active' | 'background' | 'inactive';
     audioOutput: 'speaker' | 'headphones' | 'carplay' | 'unknown';
+    /** Live telephony state; absent where the platform does not expose it. */
+    call?: {
+      inCall: boolean;
+      ringing: boolean;
+    };
   };
   calendarHint?: {
     isInMeetingNow: boolean;
