@@ -107,6 +107,17 @@ export function getDb(): Promise<SQLiteTypes.SQLiteDatabase> {
       );
       CREATE INDEX IF NOT EXISTS idx_context_queue_time
         ON context_queue(occurred_at ASC);
+
+      -- Shopping lists the agent creates via device.create_shopping_checklist.
+      -- Previously that tool just showed a hardcoded Alert, so nothing the model
+      -- "created" survived.
+      CREATE TABLE IF NOT EXISTS checklists (
+        id TEXT PRIMARY KEY NOT NULL,
+        title TEXT NOT NULL,
+        items_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
     return db;
   })();

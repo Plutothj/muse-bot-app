@@ -1,6 +1,5 @@
 import * as Haptics from 'expo-haptics';
 import * as Linking from 'expo-linking';
-import { Alert } from 'react-native';
 
 import { useContextStore } from '@/src/store/useContextStore';
 import type { DeviceToolCallRequest } from '@/src/types/deviceTools';
@@ -20,38 +19,68 @@ import {
   replyToNotification,
   runPhoneUseActions,
 } from '@/src/services/device/nativeAgent';
+import { getPreciseLocation, readHealthSummary } from '@/src/services/device/liveSensors';
+import { scheduleLocalReminder, speakBriefing } from '@/src/services/device/deviceActions';
+import { saveChecklist, toggleChecklistItem } from '@/src/db/checklists';
 
 export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{ ok: boolean; message: string }> {
   const store = useContextStore.getState();
 
   switch (call.tool) {
     case 'device.get_precise_location': {
-      const location = store.snapshot.location;
+      // Reads the GPS right now; the cached snapshot can be minutes old and the
+      // agent asks for "precise" when it actually needs a fix.
+      const location = await getPreciseLocation();
+      if (!location) return { ok: false, message: '定位不可用（未授权或尚无定位）' };
+      const accuracy = location.accuracyM ? ` ±${Math.round(location.accuracyM)}m` : '';
+      const note = location.source === 'snapshot' ? '（缓存位置）' : '';
       return {
         ok: true,
-        message: location?.lat ? `${location.lat.toFixed(4)}, ${location.lng?.toFixed(4)}` : '定位不可用',
+        message: `${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}${accuracy}${note}`,
       };
     }
-    case 'device.read_health_summary':
-      return {
-        ok: true,
-        message: `睡眠 ${store.snapshot.health?.lastNightSleepHours ?? '—'} 小时 · HRV ${store.snapshot.health?.hrvMs ?? '—'}ms`,
-      };
-    case 'device.schedule_local_reminder':
+    case 'device.read_health_summary': {
+      const health = readHealthSummary();
+      if (health.unavailable) {
+        return {
+          ok: false,
+          message: '未连接健康数据源（本机未安装 Health Connect / HealthKit 桥接）',
+        };
+      }
+      const parts: string[] = [];
+      if (health.sleepHours !== undefined) parts.push(`睡眠 ${health.sleepHours} 小时`);
+      if (health.hrvMs !== undefined) parts.push(`HRV ${health.hrvMs}ms`);
+      if (health.restingHeartRate !== undefined) parts.push(`静息心率 ${health.restingHeartRate}`);
+      if (health.stepsToday !== undefined) parts.push(`今日步数 ${health.stepsToday}`);
+      return { ok: true, message: parts.join(' · ') };
+    }
+    case 'device.schedule_local_reminder': {
+      const result = await scheduleLocalReminder({
+        title: String(call.args.title ?? 'Muse 提醒'),
+        body: call.args.body ? String(call.args.body) : undefined,
+        atIso: call.args.atIso
+          ? String(call.args.atIso)
+          : call.args.at
+            ? new Date(String(call.args.at)).toISOString()
+            : undefined,
+      });
+      if (!result.ok) return { ok: false, message: result.error ?? '提醒创建失败' };
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      Alert.alert('已创建提醒', String(call.args.title ?? 'Muse 提醒'));
-      return { ok: true, message: 'reminder scheduled' };
+      return { ok: true, message: `提醒已排期：${result.atIso}` };
+    }
     case 'device.open_deep_link': {
       const url = String(call.args.url ?? 'https://mastra.ai');
       await Linking.openURL(url);
       return { ok: true, message: url };
     }
-    case 'device.speak_briefing':
-      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      Alert.alert('语音播报', String(call.args.text ?? '今日简报已准备好。'));
-      return { ok: true, message: 'briefing spoken' };
+    case 'device.speak_briefing': {
+      const result = await speakBriefing(String(call.args.text ?? ''));
+      return { ok: result.ok, message: result.message };
+    }
     case 'device.update_live_activity':
-      return { ok: true, message: `live activity: ${String(call.args.status ?? 'updated')}` };
+      // No live-activity surface exists on Android in this build; report the
+      // truth so the agent does not assume the user is being shown something.
+      return { ok: false, message: '当前版本没有常驻实时活动展示' };
     case 'device.save_parking_pin': {
       const lat = Number(call.args.lat ?? 0);
       const lng = Number(call.args.lng ?? 0);
@@ -65,9 +94,34 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
       });
       return { ok: true, message: 'parking pin saved' };
     }
-    case 'device.create_shopping_checklist':
-      Alert.alert('采购清单', '咖啡豆、垃圾袋、牛奶');
-      return { ok: true, message: 'checklist created' };
+    case 'device.create_shopping_checklist': {
+      // `items` is the contract; the old hardcoded list is gone.
+      const rawItems = call.args.items;
+      const items = Array.isArray(rawItems)
+        ? rawItems.map((item) => String(item)).filter(Boolean)
+        : [];
+      if (items.length === 0) {
+        return { ok: false, message: '缺少 items 清单项' };
+      }
+      const checklist = await saveChecklist({
+        title: String(call.args.title ?? '采购清单'),
+        items,
+      });
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      return {
+        ok: true,
+        message: `已保存清单「${checklist.title}」共 ${checklist.items.length} 项`,
+      };
+    }
+    case 'device.toggle_checklist_item': {
+      const updated = await toggleChecklistItem(
+        String(call.args.checklistId ?? ''),
+        String(call.args.itemId ?? ''),
+      );
+      if (!updated) return { ok: false, message: '清单或条目不存在' };
+      const done = updated.items.filter((item) => item.done).length;
+      return { ok: true, message: `${done}/${updated.items.length} 项已完成` };
+    }
 
     // --- L1: system calendar, alarms, contacts ---
     case 'device.calendar_list_events': {

@@ -7,6 +7,7 @@ export type DeviceToolName =
   | 'device.update_live_activity'
   | 'device.save_parking_pin'
   | 'device.create_shopping_checklist'
+  | 'device.toggle_checklist_item'
   // L1: calendar / alarm / contacts
   | 'device.calendar_list_events'
   | 'device.calendar_upsert_event'

@@ -24,6 +24,9 @@ type NativeAgent = {
   readUiTree?: () => Promise<{ packageName: string; screenHash: string; nodes: unknown[] } | null>;
   runPhoneUseActions?: (actions: unknown[]) => Promise<{ ok: boolean; steps: number }>;
   stopPhoneUse?: () => Promise<void>;
+  startForegroundService?: (title?: string, text?: string) => Promise<boolean>;
+  stopForegroundService?: () => Promise<boolean>;
+  isForegroundServiceRunning?: () => Promise<boolean>;
 };
 
 function loadNativeAgent(): NativeAgent | null {
@@ -149,4 +152,28 @@ export async function runPhoneUseActions(actions: unknown[]) {
 export async function stopPhoneUse(): Promise<void> {
   const agent = loadNativeAgent();
   await agent?.stopPhoneUse?.();
+}
+
+/**
+ * Keeps the process (and therefore the device WebSocket) alive in the
+ * background. Returns false when the native module is unavailable, which is the
+ * honest answer on iOS and in Expo Go rather than a silent no-op.
+ */
+export async function startDeviceChannelService(): Promise<boolean> {
+  const agent = loadNativeAgent();
+  if (!agent?.startForegroundService) return false;
+  try {
+    return await agent.startForegroundService('Muse 正在后台待命', '任务与提醒会随时到达');
+  } catch {
+    return false;
+  }
+}
+
+export async function stopDeviceChannelService(): Promise<void> {
+  const agent = loadNativeAgent();
+  try {
+    await agent?.stopForegroundService?.();
+  } catch {
+    // Stopping is best-effort.
+  }
 }

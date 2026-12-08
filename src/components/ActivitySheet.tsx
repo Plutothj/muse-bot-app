@@ -26,21 +26,55 @@ type AuditEntry = {
   createdAt: string;
 };
 
+/** Shape returned by GET /v1/runs (see services/runRegistry.ts). */
+type ActiveRun = {
+  runId: string;
+  threadId: string;
+  tier: string;
+  label?: string;
+  tokensUsed: number;
+  maxTokens: number;
+  startedAt: number;
+  elapsedMs: number;
+};
+
 export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet(_props, ref) {
   const scheme = useColorScheme();
   const palette = Colors[scheme];
-  const activities = useMuseStore((s) => s.activities);
   const permissions = useMuseStore((s) => s.permissions);
   const revokePermission = useMuseStore((s) => s.revokePermission);
   const [tab, setTab] = useState<Tab>('activity');
   const [revoking, setRevoking] = useState<string | null>(null);
 
-  const running = activities.filter((item) => item.status === 'running');
-  const timeline = activities.filter((item) => item.status !== 'running');
-
-  // Real audit trail: every reversible write can be undone from here.
+  // Live runs come from the server's run registry; the local `activities` array
+  // was never populated, which is why this panel always looked empty.
   const client = useQueryClient();
-  const { data: audit = [] } = useQuery({
+  const { data: runs = [] } = useQuery({
+    queryKey: ['active-runs'],
+    queryFn: async () => {
+      const payload = await apiFetch<{ runs?: ActiveRun[] }>('/v1/runs');
+      return payload.runs ?? [];
+    },
+    enabled: tab === 'activity',
+    refetchInterval: 4000,
+    staleTime: 2000,
+    retry: 1,
+  });
+
+  const stopRun = useMutation({
+    mutationFn: (runId: string) =>
+      apiFetch<{ aborted: boolean }>(`/v1/runs/${runId}/abort`, { method: 'POST' }),
+    onSuccess: () => {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      void client.invalidateQueries({ queryKey: ['active-runs'] });
+    },
+    onError: (error) => {
+      Alert.alert('无法终止', error instanceof Error ? error.message : '请稍后再试');
+    },
+  });
+
+  const running = runs;
+  const audit = useQuery({
     queryKey: ['audit-log'],
     queryFn: async () => {
       const payload = await apiFetch<{ items?: AuditEntry[] }>('/v1/audit/logs?limit=30');
@@ -49,7 +83,7 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
     enabled: tab === 'activity',
     staleTime: 10_000,
     retry: 1,
-  });
+  }).data ?? [];
 
   const rollback = useMutation({
     mutationFn: (id: string) =>
@@ -132,7 +166,7 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
                 </Text>
                 {running.map((activity) => (
                   <View
-                    key={activity.id}
+                    key={activity.runId}
                     style={{
                       backgroundColor: palette.bgSurface,
                       borderRadius: 16,
@@ -151,10 +185,15 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
                         }}
                       />
                       <Text style={{ color: palette.textPrimary, fontWeight: '600', flex: 1 }}>
-                        {activity.label}
+                        {activity.label?.trim() || `任务 ${activity.runId.slice(0, 12)}`}
+                      </Text>
+                      <Text style={{ color: palette.textTertiary, fontSize: 11 }}>
+                        {Math.round(activity.elapsedMs / 1000)}s
                       </Text>
                     </View>
-                    <Text style={{ color: palette.textSecondary, fontSize: 12 }}>{activity.detail}</Text>
+                    <Text style={{ color: palette.textSecondary, fontSize: 12 }}>
+                      {activity.tier} · {activity.tokensUsed}/{activity.maxTokens} tokens
+                    </Text>
                     <View style={{ flexDirection: 'row', gap: 8 }}>
                       <Pressable
                         onPress={() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium)}
@@ -172,7 +211,13 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
                         <Text style={{ color: palette.textSecondary, fontSize: 12 }}>暂停</Text>
                       </Pressable>
                       <Pressable
-                        onPress={() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid)}
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
+                          // Aborts the server run; the phone's stop button uses
+                          // the same endpoint so both surfaces agree.
+                          stopRun.mutate(activity.runId);
+                        }}
+                        disabled={stopRun.isPending}
                         style={{
                           flex: 1,
                           flexDirection: 'row',
@@ -182,6 +227,7 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
                           paddingVertical: 7,
                           borderRadius: 10,
                           backgroundColor: palette.bgSurfaceElevated,
+                          opacity: stopRun.isPending ? 0.6 : 1,
                         }}>
                         <Square size={12} color={palette.statusDanger} />
                         <Text style={{ color: palette.statusDanger, fontSize: 12 }}>终止</Text>
@@ -195,35 +241,13 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
             <Text style={{ color: palette.textTertiary, fontSize: 11.5, fontWeight: '600', marginTop: 4 }}>
               时间轴
             </Text>
-            {timeline.map((activity) => (
-              <View
-                key={activity.id}
-                style={{
-                  backgroundColor: palette.bgSurface,
-                  borderRadius: 16,
-                  padding: 12,
-                  gap: 4,
-                  borderWidth: 1,
-                  borderColor: palette.borderSubtle,
-                }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <Text style={{ color: palette.textPrimary, fontWeight: '600' }}>{activity.label}</Text>
-                  <Badge variant="secondary">
-                    <Text>
-                      {activity.status === 'waiting'
-                        ? '待审批'
-                        : activity.status === 'error'
-                          ? '失败'
-                          : '完成'}
-                    </Text>
-                  </Badge>
-                </View>
-                <Text style={{ color: palette.textSecondary, fontSize: 12 }}>{activity.detail}</Text>
-                <Text style={{ color: palette.textTertiary, fontSize: 11 }}>
-                  {new Date(activity.at).toLocaleTimeString()}
-                </Text>
-              </View>
-            ))}
+            {/* No fabricated timeline: finished work is the audit trail below,
+                which is written by the server for every real state change. */}
+            {running.length === 0 && audit.length === 0 ? (
+              <Text style={{ color: palette.textTertiary, fontSize: 12 }}>
+                还没有可展示的活动记录
+              </Text>
+            ) : null}
 
             {audit.length > 0 ? (
               <Text

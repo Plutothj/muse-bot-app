@@ -1,6 +1,10 @@
 import { Platform } from 'react-native';
 
 import { API_BASE_URL } from '@/src/api/http';
+import {
+  startDeviceChannelService,
+  stopDeviceChannelService,
+} from '@/src/services/device/nativeAgent';
 import { dispatchDeviceTool } from './DeviceToolDispatcher';
 import { handleMuseEvent } from './handleMuseEvent';
 import { requestDeviceToolApproval } from './requestDeviceToolApproval';
@@ -58,6 +62,11 @@ class DeviceChannel {
       this.attempts = 0;
       this.setState('open');
       this.startHeartbeat();
+      // The socket is the only realtime path for approvals and proactive
+      // messages. Android reclaims a backgrounded process holding one, so the
+      // connection is paired with a foreground service for the whole time it is
+      // expected to stay up.
+      void startDeviceChannelService();
     };
 
     socket.onmessage = async (event) => {
@@ -145,6 +154,9 @@ class DeviceChannel {
     this.socket?.close();
     this.socket = null;
     this.setState('idle');
+    // Tear the foreground service down with the socket: leaving it running
+    // shows a permanent "待命" notification with nothing behind it.
+    void stopDeviceChannelService();
   }
 
   private startHeartbeat() {

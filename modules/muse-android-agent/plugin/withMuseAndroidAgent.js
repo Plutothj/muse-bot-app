@@ -118,6 +118,18 @@ const withMuseAndroidAgent = (config) =>
       });
     }
 
+    // Foreground service keeps the device socket alive so pushed approvals and
+    // proactive messages arrive while the app is backgrounded.
+    if (!hasService('expo.modules.museagent.MuseForegroundService')) {
+      app.service.push({
+        $: {
+          'android:name': 'expo.modules.museagent.MuseForegroundService',
+          'android:exported': 'false',
+          'android:foregroundServiceType': 'dataSync',
+        },
+      });
+    }
+
     return config;
   });
 
