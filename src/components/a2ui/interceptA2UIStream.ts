@@ -70,82 +70,68 @@ function applyA2UI(message: A2UIMessage, threadId: string): void {
 }
 
 /**
- * Wraps a fetch Response so A2UI frames are consumed on the side while the
- * caller still reads the identical body.
+ * Observes A2UI frames on a side channel without touching the caller's stream.
  *
- * Uses a TransformStream tap rather than `tee()`. With `tee()`, cancelling one
- * branch cancels both, so the AI SDK's own teardown locked the stream it was
- * about to read and threw "ReadableStream.prototype.pipeThrough cannot be used
- * on a locked ReadableStream". A pass-through transform forwards every chunk to
- * the caller and hands a copy to the inspector without ever locking.
+ * History: this used `tee()` first, then a pass-through `TransformStream`.
+ * Both rewrote `response.body`, and the AI SDK caches that Response — on the
+ * next read it saw a consumed or locked stream and failed with
+ *   "ReadableStream.prototype.pipeThrough cannot be used on a locked
+ *    ReadableStream"
+ * (or "The response body is empty." when the rebuild lost the body).
  *
- * Returns the original response untouched when it cannot be tapped, because the
- * AI SDK turns a body-less response into "The response body is empty." with no
- * hint of the cause.
+ * `Response.clone()` is the only API that leaves the original untouched: the
+ * caller gets the exact object the transport produced, and the copy is drained
+ * separately for inspection. If cloning fails for any reason we simply skip
+ * inspection — A2UI is additive, chat must never break for it.
  */
 export function interceptA2UIStream(response: Response, threadId: string): Response {
   if (!response.body || response.body.locked) return response;
 
-  const inspector = createStreamInspector(threadId);
-
-  let tapped: ReadableStream<Uint8Array>;
+  let copy: Response;
   try {
-    tapped = response.body.pipeThrough(inspector.transform);
-  } catch {
+    copy = response.clone();
+  } catch (error) {
+    console.warn('[a2ui] response.clone() failed; skipping inspection', error);
     return response;
   }
 
-  try {
-    // Strip framing headers: the body is re-emitted as a stream, so a stale
-    // `content-length` / `content-encoding` / `transfer-encoding` would describe
-    // the original byte count and make the new Response unusable.
-    const headers = new Headers(response.headers);
-    headers.delete('content-encoding');
-    headers.delete('content-length');
-    headers.delete('transfer-encoding');
-
-    const wrapped = new Response(tapped, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-    return wrapped.body ? wrapped : response;
-  } catch {
-    return response;
-  }
+  void inspectStream(copy.body, threadId);
+  return response;
 }
 
 /**
- * A pass-through stream that copies each chunk to a line-oriented parser.
- * Chunks are never consumed away from the caller: `controller.enqueue` forwards
- * them verbatim.
+ * Drains a cloned body and feeds complete SSE lines to the A2UI handler.
+ * Runs detached: a malformed side stream must never disturb the chat.
  */
-function createStreamInspector(threadId: string) {
+async function inspectStream(
+  body: ReadableStream<Uint8Array> | null,
+  threadId: string,
+): Promise<void> {
+  if (!body) return;
+  const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
 
-  const transform = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      controller.enqueue(chunk);
-      try {
-        buffer += decoder.decode(chunk, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() ?? '';
-        for (const line of lines) handleLine(line, threadId);
-      } catch {
-        // Inspection must never disturb the payload.
-      }
-    },
-    flush() {
-      try {
-        if (buffer) handleLine(buffer, threadId);
-      } catch {
-        // ignore
-      }
-    },
-  });
-
-  return { transform };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      // Handle complete lines, keep the trailing partial line buffered.
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) handleLine(line, threadId);
+    }
+    if (buffer) handleLine(buffer, threadId);
+  } catch {
+    // A malformed side stream must never break the visible chat.
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Already released.
+    }
+  }
 }
 
 function handleLine(rawLine: string, threadId: string): void {
