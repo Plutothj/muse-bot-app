@@ -5,7 +5,16 @@ import { router } from 'expo-router';
 import { AudioLines, PanelLeft, SlidersHorizontal } from 'lucide-react-native';
 import { MotiView } from 'moti';
 import type React from 'react';
+import { useEffect } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import Reanimated, {
+  cancelAnimation,
+  Easing as REasing,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { MuseBall } from '@/src/components/museBall/MuseBall';
@@ -14,15 +23,50 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { Colors, Palette, Radius, Shadows, Spacing, Typography } from '@/src/theme/tokens';
 import { Hairline, HeaderMetrics } from '@/src/theme/surfaces';
+import type { AgentRunState } from '@/src/types/muse';
 
-function StatusDot({ palette, state }: { palette: Palette; state: string }) {
+/** Live dot: grey idle, blue thinking, green working, amber waiting approval. */
+function StatusDot({ palette, state }: { palette: Palette; state: AgentRunState }) {
+  const active = state === 'thinking' || state === 'working';
   const color =
     state === 'waiting_approval'
       ? palette.statusWarning
-      : state === 'thinking' || state === 'working'
-        ? palette.statusRunning
-        : palette.textTertiary;
-  return <View style={[styles.dot, { backgroundColor: color }]} />;
+      : state === 'thinking'
+        ? palette.accentPrimary
+        : state === 'working'
+          ? palette.statusRunning
+          : palette.textTertiary;
+
+  // Breathing halo runs on the UI thread; no per-frame React state.
+  const pulse = useSharedValue(0);
+  useEffect(() => {
+    if (!active) {
+      cancelAnimation(pulse);
+      pulse.value = withTiming(0, { duration: 150 });
+      return;
+    }
+    pulse.value = 0;
+    pulse.value = withRepeat(
+      withTiming(1, { duration: 1100, easing: REasing.out(REasing.ease) }),
+      -1,
+      false,
+    );
+    return () => cancelAnimation(pulse);
+  }, [active, pulse]);
+
+  const halo = useAnimatedStyle(() => ({
+    opacity: 0.35 * (1 - pulse.value),
+    transform: [{ scale: 1 + pulse.value * 1.8 }],
+  }));
+
+  return (
+    <View style={styles.dotWrap}>
+      {active ? (
+        <Reanimated.View style={[styles.dotHalo, { backgroundColor: color }, halo]} />
+      ) : null}
+      <View style={[styles.dot, { backgroundColor: color }]} />
+    </View>
+  );
 }
 
 function IconButton({
@@ -72,6 +116,15 @@ export function MuseHeader({
   const status = useMuseStore((s) => s.status);
   const running = status.state === 'thinking' || status.state === 'working';
   const waiting = status.state === 'waiting_approval';
+  // Idle + tasks means the agent is working from another surface (automation,
+  // cron); that reads differently from a chat reply and deserves its own text.
+  const backgroundTasks = status.state === 'idle' ? status.activeTaskCount : 0;
+  const statusText =
+    waiting && status.pendingApprovalCount > 0
+      ? `等待你的批准 (${status.pendingApprovalCount})`
+      : backgroundTasks > 0
+        ? `后台任务运行中 · ${backgroundTasks} 项`
+        : status.statusText;
 
   const avatar = <MuseBall emotion={emotionForState(status.state)} size={38} />;
 
@@ -117,8 +170,13 @@ export function MuseHeader({
             onActivityPress?.();
           }}
           style={styles.identity}>
-          {running ? (
-            <View style={[styles.aura, Shadows.sm, { borderColor: palette.accentPrimary }]}>
+          {running || waiting ? (
+            <View
+              style={[
+                styles.aura,
+                Shadows.sm,
+                { borderColor: waiting ? palette.statusWarning : palette.accentPrimary },
+              ]}>
               {avatar}
             </View>
           ) : (
@@ -131,7 +189,7 @@ export function MuseHeader({
             <View style={styles.statusRow}>
               <StatusDot palette={palette} state={status.state} />
               <MotiView
-                key={status.statusText}
+                key={statusText}
                 from={{ opacity: 0, translateY: 4 }}
                 animate={{ opacity: 1, translateY: 0 }}
                 transition={{ type: 'timing', duration: 200 } as any}
@@ -139,11 +197,17 @@ export function MuseHeader({
                 <Text
                   style={[
                     styles.status,
-                    { color: waiting ? palette.statusWarning : palette.textSecondary },
+                    {
+                      color: waiting
+                        ? palette.statusWarning
+                        : status.state === 'thinking'
+                          ? palette.accentPrimary
+                          : palette.textSecondary,
+                    },
                   ]}
                   numberOfLines={1}
                   ellipsizeMode="tail">
-                  {status.statusText}
+                  {statusText}
                 </Text>
               </MotiView>
             </View>
@@ -194,6 +258,9 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
+  // The halo scales past the dot; a fixed wrapper keeps the text from shifting.
+  dotWrap: { width: 10, height: 10, alignItems: 'center', justifyContent: 'center' },
+  dotHalo: { position: 'absolute', width: 6, height: 6, borderRadius: 3 },
   dot: { width: 6, height: 6, borderRadius: 3 },
   status: {
     fontSize: 12,

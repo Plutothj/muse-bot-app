@@ -279,11 +279,21 @@ const StreamingText = memo(function StreamingText({
         !isFirstInGroup && { borderTopLeftRadius: 6 },
       ]}>
       {blocks.stable.map((block, index) => (
-        <Text key={index} style={[styles.bodyText, { color: palette.bubbleAgentText }]}>
-          {block}
-        </Text>
+        // Blocks only appear once text passes a paragraph break, so a one-shot
+        // fade is a real "ink settling in" cue rather than motion noise. The
+        // active tail below still updates at the provider's native rate.
+        <MotiView
+          key={index}
+          from={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ type: 'timing', duration: 220 } as never}>
+          <Text style={[styles.bodyText, { color: palette.bubbleAgentText }]}>{block}</Text>
+        </MotiView>
       ))}
       <View>
+        {/* The active tail is rewritten on every delta; a per-delta fade would
+            restart ~30x/s and read as flicker, so it renders plainly and only
+            finished blocks above get the one-shot fade. */}
         <Text style={[styles.bodyText, { color: palette.bubbleAgentText }]}>
           {repairIncompleteSyntax(blocks.active)}
         </Text>

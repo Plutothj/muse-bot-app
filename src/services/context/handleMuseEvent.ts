@@ -2,6 +2,7 @@ import { useA2UIStore } from '@/src/components/a2ui/useA2UIStore';
 import type { A2UIMessage } from '@/src/components/a2ui/types';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import type {
+  AgentStatus,
   ApprovalPayload,
   ArtifactRef,
   ParallelPlanState,
@@ -179,6 +180,23 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
       const approvalId = String(event.approvalId ?? '');
       const status = event.status === 'approved' ? 'approved' : 'rejected';
       if (approvalId) useMuseStore.getState().applyRemoteApprovalStatus(approvalId, status);
+      break;
+    }
+
+    case 'agent_status': {
+      // Pushed on every server-side state change, so cron/workflow work shows
+      // up in the header without waiting for the next poll.
+      const next = asRecord(event.status);
+      const state = String(next.state ?? '');
+      if (!['idle', 'thinking', 'working', 'waiting_approval'].includes(state)) break;
+      useMuseStore.setState({
+        status: {
+          state: state as AgentStatus['state'],
+          statusText: String(next.statusText ?? ''),
+          activeTaskCount: Number(next.activeTaskCount ?? 0),
+          pendingApprovalCount: Number(next.pendingApprovalCount ?? 0),
+        },
+      });
       break;
     }
 

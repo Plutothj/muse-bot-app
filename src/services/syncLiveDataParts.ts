@@ -115,7 +115,6 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
       seen.add(key);
       const approval = toApproval(asRecord(part.data));
       if (!approval.approvalId) return false;
-      const approved = approval.status === 'approved';
       const store = useMuseStore.getState();
       const dedupe = store.messages.find(
         (message) => message.approval?.approvalId === approval.approvalId,
@@ -129,7 +128,9 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
         createdAt: new Date().toISOString(),
         approval,
       });
-      if (approved) {
+      // A *pending* card is what raises the header into 等待批准; one that is
+      // already resolved must not (the condition used to be inverted).
+      if (approval.status === 'pending') {
         useMuseStore.setState((state) => ({
           status: {
             ...state.status,

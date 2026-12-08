@@ -196,31 +196,72 @@ export const useMuseStore = create<MuseState>()(
           workflows: state.workflows.map((item) => (item.id === id ? { ...item, enabled } : item)),
         })),
       setApprovalStatus: (approvalId, approvalStatus) => {
-        set((state) => ({
-          messages: state.messages.map((message) =>
+        set((state) => {
+          const wasPending = state.messages.some(
+            (message) =>
+              message.approval?.approvalId === approvalId && message.approval.status === 'pending',
+          );
+          const messages = state.messages.map((message) =>
             message.approval?.approvalId === approvalId
-              ? {
-                  ...message,
-                  approval: { ...message.approval, status: approvalStatus },
-                }
+              ? { ...message, approval: { ...message.approval, status: approvalStatus } }
               : message,
-          ),
-          status:
-            approvalStatus === 'approved'
-              ? { ...state.status, state: 'working', pendingApprovalCount: 0 }
-              : { ...state.status, state: 'idle', pendingApprovalCount: 0 },
-        }));
+          );
+          const pendingApprovalCount = wasPending
+            ? Math.max(0, state.status.pendingApprovalCount - 1)
+            : state.status.pendingApprovalCount;
+          return {
+            messages,
+            status: {
+              ...state.status,
+              pendingApprovalCount,
+              // Another card may still be waiting; only the last one falls back
+              // to the run's own state.
+              state:
+                pendingApprovalCount > 0
+                  ? 'waiting_approval'
+                  : approvalStatus === 'approved'
+                    ? 'working'
+                    : 'idle',
+              statusText:
+                pendingApprovalCount > 0
+                  ? '等待你的批准'
+                  : approvalStatus === 'approved'
+                    ? '已批准，继续执行'
+                    : '操作已取消',
+            },
+          };
+        });
         // Fire after state is committed so the handler can read the new status.
         approvalOutcomeHandler?.(approvalId, approvalStatus);
       },
       applyRemoteApprovalStatus: (approvalId, approvalStatus) => {
-        set((state) => ({
-          messages: state.messages.map((message) =>
+        set((state) => {
+          const wasPending = state.messages.some(
+            (message) =>
+              message.approval?.approvalId === approvalId && message.approval.status === 'pending',
+          );
+          const messages = state.messages.map((message) =>
             message.approval?.approvalId === approvalId
               ? { ...message, approval: { ...message.approval, status: approvalStatus } }
               : message,
-          ),
-        }));
+          );
+          const pendingApprovalCount = wasPending
+            ? Math.max(0, state.status.pendingApprovalCount - 1)
+            : state.status.pendingApprovalCount;
+          return {
+            messages,
+            status: {
+              ...state.status,
+              pendingApprovalCount,
+              ...(state.status.state === 'waiting_approval' && pendingApprovalCount === 0
+                ? {
+                    state: approvalStatus === 'approved' ? ('working' as const) : ('idle' as const),
+                    statusText: approvalStatus === 'approved' ? '已批准，继续执行' : '操作已取消',
+                  }
+                : {}),
+            },
+          };
+        });
       },
       setApprovalScope: (approvalId, scope) =>
         set((state) => ({
@@ -242,7 +283,9 @@ export const useMuseStore = create<MuseState>()(
       // on every streamed token was the performance problem SQLite exists to
       // fix. They are hydrated from SQLite at startup instead.
       partialize: (state) => {
-        const { messages: _messages, ...persisted } = state;
+        // `status` is runtime state: persisting it made a killed app come back
+        // showing "思考中…" forever. The poll repopulates it on launch.
+        const { messages: _messages, status: _status, ...persisted } = state;
         return persisted;
       },
     },
