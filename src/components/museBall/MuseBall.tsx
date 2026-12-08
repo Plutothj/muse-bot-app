@@ -188,7 +188,10 @@ export function MuseBall({
   interactive = true,
 }: MuseBallProps) {
   const spec: Emotion = emotionById(emotion);
-  const shades = orbShades(color);
+  // Emotions carry their own tint (error red, sleep cream, shy pink). That
+  // colour was declared in the table but never applied, so every state rendered
+  // as the same blue ball and the expression change was invisible.
+  const shades = orbShades(spec.body.color ?? color);
   const [uid] = useState(() => `mb${(gradientSeed += 1)}`);
   const [pressed, setPressed] = useState(false);
 
@@ -227,6 +230,19 @@ export function MuseBall({
   const zzzOpacity = useSharedValue(0);
 
   const unit = size / 100;
+
+  /**
+   * Emotion swap cue. Without it the face geometry snaps between expressions
+   * and the change is easy to miss at header size; a small squash on entry
+   * makes every transition read as "the orb reacted".
+   */
+  const lastEmotionRef = useRef(spec.id);
+  useEffect(() => {
+    if (lastEmotionRef.current === spec.id) return;
+    lastEmotionRef.current = spec.id;
+    squashX.value = withSequence(withTiming(1.1, { duration: 90 }), withTiming(1, { duration: 220 }));
+    squashY.value = withSequence(withTiming(0.92, { duration: 90 }), withTiming(1, { duration: 220 }));
+  }, [spec.id, squashX, squashY]);
 
   // --- breathing -------------------------------------------------------------
   useEffect(() => {

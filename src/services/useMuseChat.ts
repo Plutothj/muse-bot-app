@@ -55,6 +55,11 @@ export function useMuseChat(threadId: string = 'main', instanceId?: string) {
       localRunRef.current = true;
       beginLocalAgentRun();
     }
+    // 31 接收任务: a one-shot nod when the turn is submitted, so the orb reacts
+    // to the user's tap before any token arrives.
+    if (chat.status === 'submitted') {
+      useMuseStore.getState().pulseEmotion('31', 900);
+    }
     useMuseStore.setState((state) => {
       // A pending approval card owns the more specific label.
       if (state.status.state === 'waiting_approval') return state;
@@ -72,10 +77,14 @@ export function useMuseChat(threadId: string = 'main', instanceId?: string) {
     if (isStreaming || !localRunRef.current) return;
     localRunRef.current = false;
     endLocalAgentRun();
+    // Turn settled: celebrate or flag the failure, then hand the face back to
+    // the authoritative state.
+    const failed = Boolean(chat.error);
+    useMuseStore.getState().pulseEmotion(failed ? '34' : '33', failed ? 3000 : 2200);
     // The server's own snapshot is authoritative again; pull it now instead of
     // waiting for the next poll tick.
     void refreshAgentStatus();
-  }, [isStreaming]);
+  }, [isStreaming, chat.error]);
 
   useEffect(
     () => () => {

@@ -35,6 +35,13 @@ export type SideChat = {
 
 type MuseState = {
   status: AgentStatus;
+  /**
+   * Short-lived expression cue that outranks the state mapping: 接收任务 on
+   * send, 任务完成/出错 when a turn settles. Without this the orb only ever
+   * showed the four state faces and skipped the rest of the emotion table.
+   */
+  emotionPulse: { id: string; until: number } | null;
+  pulseEmotion: (id: string, durationMs?: number) => void;
   messages: ChatMessage[];
   ideas: IdeaCard[];
   goals: GoalItem[];
@@ -101,12 +108,26 @@ export function registerApprovalOutcomeHandler(handler: ApprovalOutcomeHandler):
   approvalOutcomeHandler = handler;
 }
 
+/** Pending auto-clear for the transient expression cue. */
+let emotionPulseTimer: ReturnType<typeof setTimeout> | null = null;
+
 export const useMuseStore = create<MuseState>()(
   persist(
     (set) => ({
       // No seed data: every space is filled by the backend. Showing demo rows
       // here made real responses look interleaved with fake ones.
       status: emptyStatus,
+      emotionPulse: null,
+      pulseEmotion: (id, durationMs = 1800) => {
+        if (emotionPulseTimer) clearTimeout(emotionPulseTimer);
+        set({ emotionPulse: { id, until: Date.now() + durationMs } });
+        // Cleared from the store rather than the view so every consumer sees
+        // the same cue window and the timer survives re-renders.
+        emotionPulseTimer = setTimeout(() => {
+          emotionPulseTimer = null;
+          set({ emotionPulse: null });
+        }, durationMs);
+      },
       messages: [],
       ideas: [],
       goals: [],
@@ -283,9 +304,15 @@ export const useMuseStore = create<MuseState>()(
       // on every streamed token was the performance problem SQLite exists to
       // fix. They are hydrated from SQLite at startup instead.
       partialize: (state) => {
-        // `status` is runtime state: persisting it made a killed app come back
-        // showing "思考中…" forever. The poll repopulates it on launch.
-        const { messages: _messages, status: _status, ...persisted } = state;
+        // `status` and `emotionPulse` are runtime state: persisting them made a
+        // killed app come back showing "思考中…" forever. They are repopulated
+        // by the poll and by live events.
+        const {
+          messages: _messages,
+          status: _status,
+          emotionPulse: _emotionPulse,
+          ...persisted
+        } = state;
         return persisted;
       },
     },

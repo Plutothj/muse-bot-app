@@ -21,7 +21,7 @@ import { MuseBall } from '@/src/components/museBall/MuseBall';
 import { emotionForState } from '@/src/services/agentStatus';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useMuseStore } from '@/src/store/useMuseStore';
-import { Colors, Palette, Radius, Shadows, Spacing, Typography } from '@/src/theme/tokens';
+import { Colors, Palette, Radius, Spacing, Typography } from '@/src/theme/tokens';
 import { Hairline, HeaderMetrics } from '@/src/theme/surfaces';
 import type { AgentRunState } from '@/src/types/muse';
 
@@ -114,6 +114,7 @@ export function MuseHeader({
   const palette = Colors[scheme];
   const insets = useSafeAreaInsets();
   const status = useMuseStore((s) => s.status);
+  const emotionPulse = useMuseStore((s) => s.emotionPulse);
   const running = status.state === 'thinking' || status.state === 'working';
   const waiting = status.state === 'waiting_approval';
   // Idle + tasks means the agent is working from another surface (automation,
@@ -126,7 +127,12 @@ export function MuseHeader({
         ? `后台任务运行中 · ${backgroundTasks} 项`
         : status.statusText;
 
-  const avatar = <MuseBall emotion={emotionForState(status.state)} size={38} />;
+  // Transient cues (收到任务 / 完成 / 出错) outrank the steady state face, so a
+  // turn reads as a sequence of expressions instead of one static ball.
+  const pulseActive = emotionPulse !== null && emotionPulse.until > Date.now();
+  const emotion = pulseActive ? emotionPulse.id : emotionForState(status.state);
+
+  const avatar = <MuseBall emotion={emotion} size={38} />;
 
   return (
     <BlurView
@@ -174,13 +180,22 @@ export function MuseHeader({
             <View
               style={[
                 styles.aura,
-                Shadows.sm,
-                { borderColor: waiting ? palette.statusWarning : palette.accentPrimary },
+                {
+                  borderColor: waiting ? palette.statusWarning : palette.accentPrimary,
+                  // Explicit circle: without a concrete radius Android draws the
+                  // border as a square outline around the 38px orb.
+                  width: 46,
+                  height: 46,
+                  borderRadius: 23,
+                },
               ]}>
               {avatar}
             </View>
           ) : (
-            <View style={Shadows.sm}>{avatar}</View>
+            // No elevation here: Android draws the shadow from the view's
+            // outline, and a square outline behind a round orb showed up as a
+            // white box in the header.
+            <View style={styles.avatarWrap}>{avatar}</View>
           )}
           <View style={styles.identityText}>
             <Text style={[styles.name, { color: palette.textPrimary }]} numberOfLines={1}>
@@ -248,7 +263,9 @@ const styles = StyleSheet.create({
   },
   identity: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: Spacing.sm },
   // Single-hue running ring: a solid brand-colored outline, no gradient sweep.
-  aura: { padding: 2, borderRadius: Radius.pill, borderWidth: 2 },
+  // Width/height + radius are set at the call site so the ring stays a circle.
+  aura: { alignItems: 'center', justifyContent: 'center', borderWidth: 2 },
+  avatarWrap: { borderRadius: Radius.pill },
   identityText: { flex: 1, justifyContent: 'center', minWidth: 0 },
   name: {
     fontSize: 17,

@@ -6,11 +6,21 @@ import type { AgentStatus } from '@/src/types/muse';
 
 export type AgentStatusPayload = AgentStatus & { updatedAt?: string };
 
+/**
+ * Agent state → orb expression.
+ *
+ * These ids are deliberately the *visually distinct* end of the 42-entry table.
+ * The original mapping used 30/32/35, whose faces differ only by a few viewBox
+ * units of eye offset — at 38px that reads as one unchanging expression. 40
+ * scans, 11 tilts its head, 33 smiles, 34 turns red.
+ */
 const emotionByState: Record<AgentStatus['state'], string> = {
   idle: '02',
+  // 30 carries the ribbon orbit, which — now that it actually spins — is the
+  // clearest "thinking" tell at header size. 40 scans fast, 11 tilts the head.
   thinking: '30',
-  working: '32',
-  waiting_approval: '35',
+  working: '40',
+  waiting_approval: '11',
 };
 
 export function emotionForState(state: AgentStatus['state']): string {
