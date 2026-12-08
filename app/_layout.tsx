@@ -88,8 +88,18 @@ export default function RootLayout() {
       void dispatchDeviceTool({ ...call, requiresUserConfirm: true });
     });
 
-    const subscription = onApprovalAction((action) => {
-      useMuseStore.getState().setApprovalStatus('a1', action === 'approve' ? 'approved' : 'rejected');
+    // Lock-screen approval: resolve the card the notification actually came
+    // from. Without an id there is nothing to resolve — previously this was
+    // hardcoded to 'a1', so the button silently did nothing for real cards.
+    const subscription = onApprovalAction((action, approvalId) => {
+      if (!approvalId) {
+        console.warn('[approval] notification action had no approvalId');
+        return;
+      }
+      useMuseStore.getState().setApprovalStatus(
+        approvalId,
+        action === 'approve' ? 'approved' : 'rejected',
+      );
     });
     return () => {
       subscription.remove();

@@ -130,7 +130,7 @@ export async function requestDeviceToolApproval(
     },
   }));
 
-  await presentLocalNotification('Muse 等待你的批准', presentation.title);
+  await presentLocalNotification('Muse 等待你的批准', presentation.title, approvalId);
 
   return approvalId;
 }

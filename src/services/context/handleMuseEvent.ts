@@ -66,7 +66,7 @@ function applyApproval(data: Record<string, unknown>): void {
       pendingApprovalCount: state.status.pendingApprovalCount + 1,
     },
   }));
-  void presentLocalNotification('Muse 等待你的批准', approval.title);
+  void presentLocalNotification('Muse 等待你的批准', approval.title, approvalId);
 }
 
 export function handleMuseEvent(event: Record<string, unknown>): void {

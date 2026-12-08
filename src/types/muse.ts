@@ -120,7 +120,15 @@ export interface ChatMessage {
   isProactive?: boolean;
   proactiveSource?: string;
   deliveryState?: 'queued' | 'sent' | 'failed';
-  toolSteps?: Array<{ id: string; label: string; status: 'running' | 'done' | 'error' }>;
+  toolSteps?: Array<{
+    id: string;
+    label: string;
+    status: 'running' | 'done' | 'error';
+    /** Wall-clock cost, filled in when the step settles. */
+    durationMs?: number;
+    /** Epoch ms the step started, used to measure durationMs on completion. */
+    startedAt?: number;
+  }>;
   approval?: ApprovalPayload;
   browserLive?: BrowserLivePayload;
   artifact?: ArtifactRef;

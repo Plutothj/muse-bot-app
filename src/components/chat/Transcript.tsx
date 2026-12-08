@@ -16,7 +16,7 @@ import {
 import { AnimatePresence, MotiView } from 'moti';
 import Animated, { LinearTransition } from 'react-native-reanimated';
 import { memo, useMemo, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useMarkdown, type MarkedStyles } from 'react-native-marked';
 
 import { A2UISurfaceRenderer } from '@/src/components/a2ui/A2UISurfaceRenderer';
@@ -367,9 +367,18 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
         ? steps.map((step) => (
             <View key={step.id} style={styles.stepRow}>
               <Text style={{ color: step.status === 'done' ? palette.success : palette.warning, fontSize: 11 }}>
-                {step.status === 'done' ? '✓' : '◌'}
+                {step.status === 'done' ? '✓' : step.status === 'error' ? '✕' : '◌'}
               </Text>
-              <Text style={{ color: palette.textSecondary, fontSize: 12 }}>{step.label}</Text>
+              <Text style={{ color: palette.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
+                {step.label}
+              </Text>
+              {step.durationMs !== undefined ? (
+                <Text style={{ color: palette.textTertiary, fontSize: 11 }}>
+                  {step.durationMs < 1000
+                    ? `${step.durationMs}ms`
+                    : `${(step.durationMs / 1000).toFixed(1)}s`}
+                </Text>
+              ) : null}
             </View>
           ))
         : null}
@@ -580,13 +589,72 @@ export const TimeDivider = memo(function TimeDivider({ time, palette }: { time: 
   );
 });
 
-export function TranscriptRow({ item, palette }: { item: TranscriptItem; palette: FlatColorScheme }) {
+export type TranscriptActions = {
+  /** Copies the message text to the system clipboard. */
+  onCopy: (text: string) => void;
+  /** Quotes this message back into the composer. */
+  onQuote?: (item: { id: string; role: 'user' | 'agent'; text: string }) => void;
+  /** Removes the message from the thread. */
+  onDelete?: (id: string) => void;
+};
+
+/**
+ * Long-press menu shared by both bubble kinds.
+ *
+ * Uses the system Alert instead of a custom sheet: nothing here needs rich
+ * layout, and a native sheet keeps the interaction consistent with the rest of
+ * Android without pulling in another dependency.
+ */
+function openMessageMenu(
+  item: { id: string; role: 'user' | 'agent'; text: string },
+  actions: TranscriptActions,
+): void {
+  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+  const buttons: Array<{
+    text: string;
+    style?: 'cancel' | 'destructive' | 'default';
+    onPress?: () => void;
+  }> = [{ text: '复制', onPress: () => actions.onCopy(item.text) }];
+
+  if (actions.onQuote) {
+    buttons.push({
+      text: '引用回复',
+      onPress: () => actions.onQuote?.({ id: item.id, role: item.role, text: item.text }),
+    });
+  }
+  if (actions.onDelete) {
+    buttons.push({
+      text: '删除',
+      style: 'destructive',
+      onPress: () => actions.onDelete?.(item.id),
+    });
+  }
+  buttons.push({ text: '取消', style: 'cancel' });
+
+  Alert.alert('消息操作', undefined, buttons);
+}
+
+export function TranscriptRow({
+  item,
+  palette,
+  actions,
+}: {
+  item: TranscriptItem;
+  palette: FlatColorScheme;
+  actions?: TranscriptActions;
+}) {
   if (item.kind === 'divider') return <TimeDivider time={item.time} palette={palette} />;
 
   if (item.kind === 'user') {
     return (
       <View style={[styles.userRow, item.isFirstInGroup && styles.userRowFirst]}>
-        <View
+        <Pressable
+          onLongPress={() =>
+            actions
+              ? openMessageMenu({ id: item.id, role: 'user', text: item.text }, actions)
+              : undefined
+          }
+          delayLongPress={320}
           style={[
             styles.userBubble,
             { backgroundColor: palette.bubbleUser },
@@ -605,7 +673,7 @@ export function TranscriptRow({ item, palette }: { item: TranscriptItem; palette
               ))}
             </View>
           ) : null}
-        </View>
+        </Pressable>
         {item.deliveryState === 'queued' ? (
           <Text style={{ color: palette.textTertiary, fontSize: 10.5, marginTop: 3 }}>已排队</Text>
         ) : null}
@@ -629,15 +697,23 @@ export function TranscriptRow({ item, palette }: { item: TranscriptItem; palette
   return (
     <AgentRow>
       {item.kind === 'agent-text' ? (
-        item.streaming ? (
-          <StreamingText
-            text={item.text}
-            palette={palette}
-            isFirstInGroup={item.isFirstInGroup}
-          />
-        ) : (
-          <PlainText text={item.text} palette={palette} isFirstInGroup={item.isFirstInGroup} />
-        )
+        <Pressable
+          onLongPress={() =>
+            actions
+              ? openMessageMenu({ id: item.id, role: 'agent', text: item.text }, actions)
+              : undefined
+          }
+          delayLongPress={320}>
+          {item.streaming ? (
+            <StreamingText
+              text={item.text}
+              palette={palette}
+              isFirstInGroup={item.isFirstInGroup}
+            />
+          ) : (
+            <PlainText text={item.text} palette={palette} isFirstInGroup={item.isFirstInGroup} />
+          )}
+        </Pressable>
       ) : item.kind === 'tool' ? (
         <ToolPill message={item.message} palette={palette} />
       ) : item.kind === 'approval' ? (

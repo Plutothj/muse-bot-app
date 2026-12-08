@@ -51,7 +51,15 @@ export async function deliverProactiveMessage({
 }
 
 /** Best-effort local notification; never throws into the caller. */
-export async function presentLocalNotification(title: string, body: string): Promise<void> {
+export async function presentLocalNotification(
+  title: string,
+  body: string,
+  /**
+   * Approval notifications pass their id so the lock-screen buttons can resolve
+   * the right card. Without it the native action had nothing to act on.
+   */
+  approvalId?: string,
+): Promise<void> {
   try {
     const permission = await Notifications.getPermissionsAsync();
     if (!permission.granted) return;
@@ -64,7 +72,12 @@ export async function presentLocalNotification(title: string, body: string): Pro
     }
 
     await Notifications.scheduleNotificationAsync({
-      content: { title, body, data: { kind: 'proactive' } },
+      content: {
+        title,
+        body,
+        data: approvalId ? { kind: 'approval', approvalId } : { kind: 'proactive' },
+        ...(approvalId ? { categoryIdentifier: 'APPROVAL_CATEGORY' } : {}),
+      },
       trigger: null,
     });
   } catch {

@@ -5,7 +5,9 @@ export async function enableNotifications(): Promise<string | null> {
 
 export async function registerApprovalCategory(): Promise<void> {}
 
-export function onApprovalAction(_handler: (action: 'approve' | 'reject') => void) {
+export function onApprovalAction(
+  _handler: (action: 'approve' | 'reject', approvalId: string | null) => void,
+) {
   return { remove() {} };
 }
 

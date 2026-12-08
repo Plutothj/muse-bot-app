@@ -1,4 +1,8 @@
-import { persistMessage, persistMessages } from '@/src/services/messagePersistence';
+import {
+  persistMessage,
+  persistMessages,
+  removePersistedMessage,
+} from '@/src/services/messagePersistence';
 import { createMMKV } from 'react-native-mmkv';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
@@ -54,6 +58,8 @@ type MuseState = {
   workflows: WorkflowRecord[];
   setActiveThread: (threadId: string) => void;
   addMessage: (message: ChatMessage) => void;
+  /** Removes one message (long-press → 删除). */
+  removeMessage: (id: string) => void;
   /**
    * Merges server history into the local thread without duplicating rows the
    * device already has. Used when a thread is opened and the cloud has more
@@ -169,6 +175,10 @@ export const useMuseStore = create<MuseState>()(
                 );
           return { messages, sideChats };
         });
+      },
+      removeMessage: (id) => {
+        removePersistedMessage(id);
+        set((state) => ({ messages: state.messages.filter((message) => message.id !== id) }));
       },
       markFeedRead: (id) =>
         set((state) => ({

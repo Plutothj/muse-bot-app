@@ -1,11 +1,12 @@
 import { LegendList } from '@legendapp/list/react-native';
 import { BlurTargetView } from 'expo-blur';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Redirect, router, useNavigation } from 'expo-router';
 import { AnimatePresence, MotiView } from 'moti';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -13,6 +14,7 @@ import { ActivitySheet } from '@/src/components/ActivitySheet';
 import {
   buildTranscript,
   TranscriptRow,
+  type TranscriptActions,
   type TranscriptItem,
 } from '@/src/components/chat/Transcript';
 import {
@@ -22,6 +24,7 @@ import {
 import { useComposerBlurTarget } from '@/src/components/chat/composer/ComposerUi';
 import { MuseHeader } from '@/src/components/MuseHeader';
 import { readClipboardSignal } from '@/src/services/context/SensorHub';
+import { clearDraft, loadDraft, saveDraft } from '@/src/services/composerDraft';
 import { useMessagesQuery } from '@/src/api/queries';
 import { uploadAttachments } from '@/src/api/upload';
 import { useMuseChat } from '@/src/services/useMuseChat';
@@ -86,6 +89,12 @@ export default function ChatScreen() {
 
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  /** Quoted message for the "引用回复" chip in the composer. */
+  const [quoteReply, setQuoteReply] = useState<{
+    messageId: string;
+    role: 'user' | 'agent';
+    previewText: string;
+  } | null>(null);
   const [showJumpPill, setShowJumpPill] = useState(false);
   const [clipboardHint, setClipboardHint] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -98,6 +107,41 @@ export default function ChatScreen() {
   const isStreaming = chatStatus === 'streaming' || chatStatus === 'submitted';
   const agentStatus = useMuseStore((s) => s.status);
   const feed = useMuseStore((s) => s.feed);
+  const removeMessage = useMuseStore((s) => s.removeMessage);
+
+  /**
+   * Long-press actions on any bubble: copy, quote back into the composer, or
+   * delete. Copy uses the system clipboard directly; the clipboard *intake* path
+   * stays privacy-gated, this is only the outbound direction the user asked for.
+   */
+  const messageActions = useMemo<TranscriptActions>(
+    () => ({
+      onCopy: (text) => {
+        void Clipboard.setStringAsync(text);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      },
+      onQuote: (item) =>
+        setQuoteReply({
+          messageId: item.id,
+          role: item.role,
+          previewText: item.text.slice(0, 120),
+        }),
+      onDelete: (id) => {
+        Alert.alert('删除这条消息？', '只从这台设备移除，不影响云端记录。', [
+          { text: '取消', style: 'cancel' },
+          {
+            text: '删除',
+            style: 'destructive',
+            onPress: () => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              removeMessage(id);
+            },
+          },
+        ]);
+      },
+    }),
+    [removeMessage],
+  );
 
   /**
    * Persists completed agent replies. The live AI SDK list only holds the
@@ -184,11 +228,14 @@ export default function ChatScreen() {
   const threadTitle = activeThreadId === 'main' ? null : activeSideChat?.title ?? '侧边对话';
 
   // Switching threads must reset the scroll anchor so we don't inherit the
-  // previous conversation's "at bottom" state.
+  // previous conversation's "at bottom" state. Drafts are swapped in the same
+  // pass: text typed in one thread must not leak into another.
   useEffect(() => {
     isAtBottomRef.current = true;
     lastLengthRef.current = 0;
     setShowJumpPill(false);
+    setInput(loadDraft(activeThreadId));
+    setQuoteReply(null);
     requestAnimationFrame(() => listRef.current?.scrollToEnd?.({ animated: false }));
   }, [activeThreadId]);
 
@@ -230,13 +277,18 @@ export default function ChatScreen() {
   async function handleSend(payload: {
     text: string;
     attachments?: ComposerAttachment[];
+    quoteMessageId?: string;
   }) {
     const value = payload.text.trim();
     const files = payload.attachments ?? [];
     if (!value && files.length === 0) return;
 
+    // Quote is consumed by this send, so the chip clears like any other input.
+    const quoted = quoteReply;
     setInput('');
     setAttachments([]);
+    setQuoteReply(null);
+    clearDraft(activeThreadId);
     isAtBottomRef.current = true;
 
     // Kick the upload off first but keep the composer non-blocking: the bubble
@@ -271,7 +323,12 @@ export default function ChatScreen() {
       const attachmentLines = uploaded
         .map((file) => `[附件 ${file.name}](${file.url ?? file.fileId})`)
         .join('\n');
-      const text = uploaded.length ? `${value}\n\n${attachmentLines}` : value;
+      const quotedLine =
+        quoted && quoted.messageId
+          ? `> 引用「${quoted.previewText.replace(/\n+/g, ' ')}」\n`
+          : '';
+      const base = uploaded.length ? `${value}\n\n${attachmentLines}` : value;
+      const text = quotedLine ? `${quotedLine}\n${base}` : base;
 
       const clientMessageId = `user-${Date.now()}`;
       await sendMessage({
@@ -330,10 +387,10 @@ export default function ChatScreen() {
         from={{ opacity: 0, translateY: 10, scale: 0.98 }}
         animate={{ opacity: 1, translateY: 0, scale: 1 }}
         transition={MotionPresets.springSmooth}>
-        <TranscriptRow item={item} palette={palette} />
+        <TranscriptRow item={item} palette={palette} actions={messageActions} />
       </MotiView>
     ),
-    [palette],
+    [palette, messageActions],
   );
 
   if (!hasCompletedOnboarding) {
@@ -440,12 +497,17 @@ export default function ChatScreen() {
         <MultiFunctionalComposer
           threadId={activeThreadId}
           value={input}
-          onChangeText={setInput}
+          onChangeText={(text) => {
+            setInput(text);
+            // Debounced implicitly by MMKV's synchronous write being cheap; a
+            // draft is a single short string.
+            saveDraft(activeThreadId, text);
+          }}
           isAgentStreaming={isStreaming}
           attachments={attachments}
-          quoteReply={null}
+          quoteReply={quoteReply}
           mentioned={[]}
-          onClearQuote={() => {}}
+          onClearQuote={() => setQuoteReply(null)}
           onRemoveMention={() => {}}
           onAddAttachments={(next) => setAttachments((current) => [...current, ...next].slice(0, 6))}
           onRemoveAttachment={(id) => setAttachments((current) => current.filter((item) => item.id !== id))}

@@ -56,8 +56,26 @@ export default function PermissionsScreen() {
           const Location = await import('expo-location');
           await Location.requestForegroundPermissionsAsync();
         } else if (key === 'notifications') {
-          const Notifications = await import('expo-notifications');
-          await Notifications.requestPermissionsAsync();
+          // Goes through the notifications module rather than the raw API:
+          // this is also what registers the push token with the cloud, and it
+          // had no caller at all before, so approvals could never reach the
+          // device in the background.
+          const { enableNotifications } = await import('@/src/notifications');
+          const token = await enableNotifications();
+          if (!token) return;
+        } else if (key === 'motion') {
+          // Steps come from the activity/pedometer APIs; asking here means the
+          // toggle reflects a real system grant instead of local state only.
+          const { Pedometer } = await import('expo-sensors');
+          const granted = await Pedometer.requestPermissionsAsync();
+          if (!granted.granted) return;
+        } else if (key === 'accessibility') {
+          // Accessibility has no runtime prompt; send the user to the system
+          // settings page where it is actually granted.
+          const IntentLauncher = await import('expo-intent-launcher');
+          await IntentLauncher.startActivityAsync(
+            'android.settings.ACCESSIBILITY_SETTINGS',
+          );
         }
       } catch {
         // Permission denied keeps the toggle off.

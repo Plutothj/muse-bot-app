@@ -35,10 +35,22 @@ export async function registerApprovalCategory(): Promise<void> {
   ]);
 }
 
-export function onApprovalAction(handler: (action: 'approve' | 'reject') => void) {
+/**
+ * Delivers the tapped approval action together with the approval id the
+ * notification carried. The id used to be dropped, which is why the caller
+ * hardcoded `'a1'` and every real approval card ignored the button.
+ */
+export function onApprovalAction(
+  handler: (action: 'approve' | 'reject', approvalId: string | null) => void,
+) {
   return Device.addNotificationResponseReceivedListener((response) => {
     const action = response.actionIdentifier;
-    if (action === 'approve' || action === 'reject') handler(action);
+    if (action !== 'approve' && action !== 'reject') return;
+    const data = response.notification.request.content.data as
+      | { approvalId?: unknown }
+      | undefined;
+    const approvalId = typeof data?.approvalId === 'string' ? data.approvalId : null;
+    handler(action, approvalId);
   });
 }
 

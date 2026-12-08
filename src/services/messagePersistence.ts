@@ -1,5 +1,5 @@
 import type { ChatMessage } from '@/src/types/muse';
-import { loadMessages, saveMessage, saveMessages } from '@/src/db/messages';
+import { deleteMessage, loadMessages, saveMessage, saveMessages } from '@/src/db/messages';
 
 /**
  * Bridges the in-memory store to SQLite.
@@ -21,6 +21,13 @@ export function persistMessages(messages: ChatMessage[]): void {
   if (messages.length === 0) return;
   void saveMessages(messages).catch((error) =>
     console.warn('[store] messages persist failed', error),
+  );
+}
+
+/** Drops one message from disk (long-press → 删除). */
+export function removePersistedMessage(id: string): void {
+  void deleteMessage(id).catch((error) =>
+    console.warn('[store] message delete failed', error),
   );
 }
 

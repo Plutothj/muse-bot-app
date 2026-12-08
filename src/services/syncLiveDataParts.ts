@@ -83,15 +83,28 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
         (message) => message.kind === 'tool_progress' && message.id === `tool-${toolCallId}`,
       );
       if (existing) {
+        const now = Date.now();
         useMuseStore.setState((state) => ({
           messages: state.messages.map((message) =>
             message.id === existing.id
               ? {
                   ...message,
                   content: label,
-                  toolSteps: (message.toolSteps ?? []).map((step) =>
-                    step.id === toolCallId ? { ...step, status } : step,
-                  ),
+                  toolSteps: (message.toolSteps ?? []).map((step) => {
+                    if (step.id !== toolCallId) return step;
+                    // Measure from the first `running` frame so the pill can
+                    // show real per-step cost instead of only a status glyph.
+                    const startedAt = step.startedAt ?? (step.status === 'running' ? now : undefined);
+                    return {
+                      ...step,
+                      status,
+                      startedAt,
+                      durationMs:
+                        status === 'running' || startedAt === undefined
+                          ? step.durationMs
+                          : now - startedAt,
+                    };
+                  }),
                 }
               : message,
           ),
@@ -105,7 +118,14 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
         kind: 'tool_progress',
         content: label,
         createdAt: new Date().toISOString(),
-        toolSteps: [{ id: toolCallId, label, status }],
+        toolSteps: [
+          {
+            id: toolCallId,
+            label,
+            status,
+            startedAt: status === 'running' ? Date.now() : undefined,
+          },
+        ],
       });
       return true;
     }
