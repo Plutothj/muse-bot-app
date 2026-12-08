@@ -87,8 +87,11 @@ export function MuseHeader({
           // bar height, otherwise the system clock gets clipped.
           paddingTop: insets.top + HeaderMetrics.contentPaddingTop,
           paddingBottom: HeaderMetrics.contentPaddingBottom,
+          // Near-opaque: without a working blur target the translucent fill
+          // let scrolling bubbles show through the status-bar strip. This keeps
+          // a hint of warmth while fully masking passing content.
           backgroundColor:
-            scheme === 'dark' ? 'rgba(11,12,15,0.74)' : 'rgba(255,255,255,0.78)',
+            scheme === 'dark' ? 'rgba(11,12,15,0.94)' : 'rgba(255,255,255,0.95)',
         },
       ]}>
       <View style={[styles.content, { borderBottomColor: Hairline[scheme] }]}>

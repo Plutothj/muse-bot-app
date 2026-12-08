@@ -333,7 +333,16 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
         setExpanded((value) => !value);
       }}
-      style={[styles.pill, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
+      style={[
+        styles.pill,
+        {
+          backgroundColor: palette.surfaceAlt,
+          borderColor: palette.border,
+          // A full 9999 radius turns the capsule into a circle once the step
+          // list expands; keep the pill shape only while collapsed.
+          borderRadius: expanded ? 16 : FlatRadii.pill,
+        },
+      ]}>
       <View style={styles.pillRow}>
         <View style={[styles.statusDot, { backgroundColor: running ? palette.warning : palette.success }]} />
         <Text style={{ color: palette.textSecondary, fontSize: 12.5, flex: 1 }}>{summary}</Text>
@@ -638,7 +647,9 @@ const styles = StyleSheet.create({
   bubble: { borderRadius: FlatRadii.bubble, borderTopLeftRadius: 6, paddingHorizontal: 14, paddingVertical: 10 },
   bodyText: { fontSize: 15.5, lineHeight: 23.5, includeFontPadding: false, marginBottom: 2 },
   cursor: { width: 7, height: 14, borderRadius: 2, marginTop: 2 },
-  pill: { alignSelf: 'flex-start', borderWidth: StyleSheet.hairlineWidth, borderRadius: FlatRadii.pill, paddingHorizontal: 12, paddingVertical: 8 },
+  // Radius is set per-state at the call site (pill when collapsed, rounded
+  // rectangle once the step list is open).
+  pill: { alignSelf: 'flex-start', borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8 },
   pillRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   statusDot: { width: 7, height: 7, borderRadius: 4 },
   stepRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
