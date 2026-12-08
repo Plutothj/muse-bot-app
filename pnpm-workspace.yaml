@@ -1,0 +1,13 @@
+# pnpm 11 moved every pnpm-specific setting out of `.npmrc`; only registry and
+# auth keys are still read from there. `nodeLinker` must live here.
+#
+# Why hoisted: the default `isolated` layout puts packages under
+#   node_modules/.pnpm/<name>@<40-char-hash>/node_modules/<name>
+# and Expo autolinking records that path verbatim. React Native's CMake codegen
+# then flattens it into object file names, which on Windows blows past the
+# 260-char limit:
+#   ninja: error: Stat(...\.pnpm\react-native-worklets@0.13._b234b1e9...): 
+#   Filename longer than 260 characters
+# Flat node_modules keeps every package at node_modules/<name> (~100 chars
+# shorter), so the whole graph builds on Windows.
+nodeLinker: hoisted
