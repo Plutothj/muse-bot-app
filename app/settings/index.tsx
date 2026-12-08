@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
 import { UsageBudgetCard } from '@/src/components/settings/UsageBudgetCard';
+import { ProfileCard } from '@/src/components/settings/ProfileCard';
 
 const rows: Array<{
   href: string;
@@ -63,6 +64,7 @@ export default function SettingsScreen() {
         </CardContent>
       </Card>
 
+      <ProfileCard />
       <UsageBudgetCard />
 
       {rows.map(({ href, title, description, icon: Icon, badge }) => (
