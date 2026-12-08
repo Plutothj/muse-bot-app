@@ -56,6 +56,12 @@ type MuseState = {
   workflows: WorkflowRecord[];
   setActiveThread: (threadId: string) => void;
   addMessage: (message: ChatMessage) => void;
+  /**
+   * Merges server history into the local thread without duplicating rows the
+   * device already has. Used when a thread is opened and the cloud has more
+   * history than MMKV kept.
+   */
+  mergeMessages: (threadId: string, incoming: ChatMessage[]) => void;
   markFeedRead: (id: string) => void;
   addSideChat: (chat: SideChat) => void;
   renameSideChat: (id: string, title: string) => void;
@@ -130,6 +136,19 @@ export const useMuseStore = create<MuseState>()(
       activeThreadId: 'main',
       workflows: [],
       setActiveThread: (activeThreadId) => set({ activeThreadId }),
+      mergeMessages: (threadId, incoming) => {
+        if (incoming.length === 0) return;
+        set((state) => {
+          const known = new Set(state.messages.map((message) => message.id));
+          const additions = incoming.filter((message) => !known.has(message.id));
+          if (additions.length === 0) return state;
+          // Keep the transcript chronological: server rows may predate local ones.
+          const merged = [...state.messages, ...additions].sort(
+            (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+          );
+          return { messages: merged };
+        });
+      },
       addMessage: (message) => {
         set((state) => {
           const messages = [...state.messages, message];

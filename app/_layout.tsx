@@ -18,6 +18,7 @@ import { FlatThemeProvider } from '@/src/theme/flat';
 import { useAgentStatusPolling } from '@/src/services/agentStatus';
 import { useServerSpacesSync } from '@/src/services/useServerSpacesSync';
 import { connectDeviceChannel } from '@/src/services/context/DeviceChannel';
+import { startContextSync } from '@/src/services/context/ContextSync';
 import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher';
 import { dropPendingCall, takePendingCall } from '@/src/services/context/pendingDeviceCalls';
 import { onApprovalAction, registerApprovalCategory } from '@/src/notifications';
@@ -60,6 +61,10 @@ export default function RootLayout() {
     registerApprovalCategory();
     connectDeviceChannel();
 
+    // Flushes the device context queue on foreground, on a timer, and once at
+    // startup for anything left over from the last session.
+    const stopContextSync = startContextSync();
+
     // Approving a card must actually execute the cloud device call that was
     // parked when it arrived. Rejecting (or a missing call) just clears it.
     registerApprovalOutcomeHandler((approvalId, status) => {
@@ -80,7 +85,10 @@ export default function RootLayout() {
     const subscription = onApprovalAction((action) => {
       useMuseStore.getState().setApprovalStatus('a1', action === 'approve' ? 'approved' : 'rejected');
     });
-    return () => subscription.remove();
+    return () => {
+      subscription.remove();
+      stopContextSync();
+    };
   }, []);
 
   return (

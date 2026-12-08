@@ -13,12 +13,13 @@ import { interceptA2UIStream } from '@/src/components/a2ui/interceptA2UIStream';
  * Each thread creates its own transport so the cloud agent receives the right
  * `threadId`, and A2UI frames are stripped into the surface store on the side.
  *
- * When no backend is reachable (the default state for this repo), the request
- * degrades to a local mock stream instead of surfacing a network error — the
- * full send → stream → A2UI loop has to stay demoable offline. Set
- * `EXPO_PUBLIC_MOCK_CHAT=off` to make transport failures loud instead.
+ * With `EXPO_PUBLIC_MOCK_CHAT=on` (opt-in, for design work without a server) a
+ * failed request degrades to a local mock stream. Otherwise transport failures
+ * propagate so a broken backend is visible rather than silently faked.
  */
-const MOCK_FALLBACK = process.env.EXPO_PUBLIC_MOCK_CHAT !== 'off';
+// Opt-in only: with a live backend a failed request must be visible, not
+// masked by a canned local reply.
+const MOCK_FALLBACK = process.env.EXPO_PUBLIC_MOCK_CHAT === 'on';
 
 export function createMuseChatTransport(threadId: string) {
   return new DefaultChatTransport<UIMessage>({

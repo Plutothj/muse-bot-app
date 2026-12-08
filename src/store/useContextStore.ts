@@ -79,18 +79,26 @@ export const useContextStore = create<ContextState>()(
         });
         set({
           snapshot,
-          events: [event, ...state.events].slice(0, 100),
+          events: [event, ...state.events].slice(0, 200),
           decisions: [decision, ...state.decisions].slice(0, 50),
           lastDelivered:
             decision.suppressed || decision.tier === 0
               ? state.lastDelivered
               : { ...state.lastDelivered, [event.type]: Date.now() },
+          // Queue for upload. `sync.pending` used to be decremented here even
+          // though nothing was ever sent, so the badge drifted to zero while
+          // events accumulated in MMKV.
           sync: {
-            online: true,
-            pending: Math.max(0, state.sync.pending - 1),
-            lastSyncedAt: new Date().toISOString(),
+            ...state.sync,
+            pending: Math.min(200, state.events.length + 1),
           },
         });
+        // Fire-and-forget: a failed upload keeps the event queued.
+        // Required lazily because ContextSync imports this store; a static
+        // import would be a cycle evaluated before the store exists.
+        void require('@/src/services/context/ContextSync')
+          .flushContextEvents()
+          .catch(() => undefined);
         return decision;
       },
       setSettings: (patch) =>

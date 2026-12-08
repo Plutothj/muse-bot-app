@@ -1,6 +1,9 @@
 import { fetch as expoFetch } from 'expo/fetch';
 
-const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3000';
+// Default targets the Android emulator's host loopback. `localhost` would point
+// at the emulator itself, which is the most common cause of "API unreachable"
+// during local development.
+const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://10.0.2.2:3000';
 const DEFAULT_TIMEOUT_MS = 20_000;
 
 export const API_BASE_URL = BASE_URL;

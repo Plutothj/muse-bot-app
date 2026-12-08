@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ExternalLink,
+  FileText,
   Globe,
   LayoutDashboard,
   ShieldAlert,
@@ -50,6 +51,7 @@ export type TranscriptItem =
       isFirstInGroup?: boolean;
       isLastInGroup?: boolean;
       deliveryState?: ChatMessage['deliveryState'];
+      attachmentNames?: string[];
     }
   | {
       kind: 'agent-text';
@@ -133,6 +135,7 @@ export function buildTranscript(
                 id: message.id,
                 text: message.content ?? '',
                 createdAt,
+                attachmentNames: message.attachmentNames,
                 deliveryState: message.deliveryState,
               }
             : { kind: 'agent-text', id: message.id, text: message.content ?? '', createdAt },
@@ -580,6 +583,18 @@ export function TranscriptRow({ item, palette }: { item: TranscriptItem; palette
             item.isFirstInGroup === false && { borderTopRightRadius: 6 },
           ]}>
           <Text style={{ color: palette.bubbleUserText, fontSize: 15.5, lineHeight: 23.5, includeFontPadding: false }}>{item.text}</Text>
+          {item.attachmentNames && item.attachmentNames.length > 0 ? (
+            <View style={styles.attachChipRow}>
+              {item.attachmentNames.map((name) => (
+                <View key={name} style={styles.attachChip}>
+                  <FileText size={11} color="rgba(255,255,255,0.9)" />
+                  <Text numberOfLines={1} style={styles.attachChipText}>
+                    {name}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
         </View>
         {item.deliveryState === 'queued' ? (
           <Text style={{ color: palette.textTertiary, fontSize: 10.5, marginTop: 3 }}>已排队</Text>
@@ -681,5 +696,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
+  attachChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+  attachChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: 9999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    maxWidth: 180,
+  },
+  attachChipText: { color: '#FFFFFF', fontSize: 11, flexShrink: 1 },
   dividerWrap: { alignItems: 'center', marginVertical: 12 },
 });

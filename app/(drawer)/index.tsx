@@ -22,6 +22,8 @@ import {
 import { useComposerBlurTarget } from '@/src/components/chat/composer/ComposerUi';
 import { MuseHeader } from '@/src/components/MuseHeader';
 import { readClipboardSignal } from '@/src/services/context/SensorHub';
+import { useMessagesQuery } from '@/src/api/queries';
+import { uploadAttachments } from '@/src/api/upload';
 import { useMuseChat } from '@/src/services/useMuseChat';
 import { abortCurrentRun } from '@/src/api/runControl';
 import { useMuseStore } from '@/src/store/useMuseStore';
@@ -29,6 +31,7 @@ import { useContextStore } from '@/src/store/useContextStore';
 import { loadOnboarding } from '@/src/store/useOnboardingStore';
 import { FlatRadii, useFlatPalette } from '@/src/theme/flat';
 import { ComposerMetrics, HeaderMetrics } from '@/src/theme/surfaces';
+import type { ChatMessage } from '@/src/types/muse';
 import { MotionPresets } from '@/src/theme/motion';
 
 const BOTTOM_THRESHOLD = 80;
@@ -77,11 +80,13 @@ export default function ChatScreen() {
   const allMessages = useMuseStore((s) => s.messages);
   const sideChats = useMuseStore((s) => s.sideChats);
   const addMessage = useMuseStore((s) => s.addMessage);
+  const mergeMessages = useMuseStore((s) => s.mergeMessages);
 
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [showJumpPill, setShowJumpPill] = useState(false);
   const [clipboardHint, setClipboardHint] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const listRef = useRef<any>(null);
   const isAtBottomRef = useRef(true);
   const lastLengthRef = useRef(0);
@@ -122,6 +127,44 @@ export default function ChatScreen() {
       });
     }
   }, [messages, isStreaming, activeThreadId, addMessage]);
+
+  /**
+   * Backfills history the device no longer has.
+   *
+   * MMKV keeps the whole store, but a fresh install (or a wiped cache) starts
+   * empty while the cloud still holds the thread. Pulling the last page and
+   * merging by id closes that gap without duplicating anything.
+   */
+  const serverHistory = useMessagesQuery(activeThreadId, hasCompletedOnboarding);
+  useEffect(() => {
+    const rows = serverHistory.data;
+    if (!rows || rows.length === 0) return;
+
+    const mapped: ChatMessage[] = [];
+    for (const row of rows) {
+      const text = (row.parts ?? [])
+        .filter(
+          (part): part is { type: 'text'; text: string } =>
+            Boolean(part) &&
+            typeof part === 'object' &&
+            (part as { type?: string }).type === 'text' &&
+            typeof (part as { text?: unknown }).text === 'string',
+        )
+        .map((part) => part.text)
+        .join('');
+      if (!text) continue;
+      const role = row.role === 'user' ? 'user' : row.role === 'assistant' ? 'agent' : 'system';
+      mapped.push({
+        id: row.id,
+        threadId: activeThreadId,
+        role,
+        kind: 'text',
+        content: text,
+        createdAt: row.createdAt,
+      });
+    }
+    if (mapped.length > 0) mergeMessages(activeThreadId, mapped);
+  }, [serverHistory.data, activeThreadId, mergeMessages]);
 
   // Only this thread's persisted history feeds the list.
   const history = useMemo(
@@ -182,12 +225,24 @@ export default function ChatScreen() {
     };
   }, [activeThreadId]);
 
-  async function handleSend({ text }: { text: string }) {
-    const value = text.trim();
-    if (!value) return;
+  async function handleSend(payload: {
+    text: string;
+    attachments?: ComposerAttachment[];
+  }) {
+    const value = payload.text.trim();
+    const files = payload.attachments ?? [];
+    if (!value && files.length === 0) return;
+
     setInput('');
     setAttachments([]);
     isAtBottomRef.current = true;
+
+    // Kick the upload off first but keep the composer non-blocking: the bubble
+    // lands immediately with the local URIs, and the request waits on the
+    // upload so the agent receives real file ids.
+    const uploads = uploadAttachments(
+      files.map((file) => ({ uri: file.uri, name: file.name, kind: file.kind })),
+    );
 
     // Persist the user's line immediately: the queue must never block on the
     // agent, and the message has to survive a failed/offline request.
@@ -196,13 +251,33 @@ export default function ChatScreen() {
       threadId: activeThreadId,
       role: 'user',
       kind: 'text',
-      content: value,
+      content: value || files.map((file) => file.name).join('、'),
       createdAt: new Date().toISOString(),
       deliveryState: isStreaming ? 'queued' : 'sent',
+      attachmentNames: files.map((file) => file.name),
     });
 
     try {
-      await sendMessage({ text: value });
+      const uploaded = await uploads;
+
+      if (uploaded.length === 0 && files.length > 0) {
+        // Every upload failed. Still send the text so the turn is not lost, but
+        // tell the user their files did not make it.
+        setUploadError('附件上传失败，已仅发送文字');
+      }
+
+      const attachmentLines = uploaded
+        .map((file) => `[附件 ${file.name}](${file.url ?? file.fileId})`)
+        .join('\n');
+      const text = uploaded.length ? `${value}\n\n${attachmentLines}` : value;
+
+      await sendMessage({
+        text,
+        // The AI SDK forwards unknown body fields to the server transport.
+        ...(uploaded.length
+          ? { attachments: uploaded.map(({ fileId, name, mimeType }) => ({ fileId, name, mimeType })) }
+          : {}),
+      });
     } catch {
       // The error banner below already surfaces transport failures.
     }
@@ -277,6 +352,14 @@ export default function ChatScreen() {
         />
       )}
       </BlurTargetView>
+
+      {uploadError ? (
+        <Pressable
+          onPress={() => setUploadError(null)}
+          style={[styles.errorBar, { backgroundColor: palette.warningSoft }]}>
+          <Text style={{ color: palette.warning, fontSize: 12 }}>{uploadError}（点击关闭）</Text>
+        </Pressable>
+      ) : null}
 
       {error ? (
         <View style={[styles.errorBar, { backgroundColor: palette.surfaceAlt }]}>

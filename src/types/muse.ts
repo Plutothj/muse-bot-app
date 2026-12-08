@@ -125,6 +125,8 @@ export interface ChatMessage {
   browserLive?: BrowserLivePayload;
   artifact?: ArtifactRef;
   a2uiSurfaceId?: string;
+  /** File names shown as chips under a user bubble. */
+  attachmentNames?: string[];
   plan?: ParallelPlanState;
   workflow?: WorkflowRecord;
 }
