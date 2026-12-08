@@ -26,6 +26,7 @@ import { useMessagesQuery } from '@/src/api/queries';
 import { uploadAttachments } from '@/src/api/upload';
 import { useMuseChat } from '@/src/services/useMuseChat';
 import { abortCurrentRun } from '@/src/api/runControl';
+import { enqueueOutbox, removeOutbox } from '@/src/db/outbox';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { useContextStore } from '@/src/store/useContextStore';
 import { loadOnboarding } from '@/src/store/useOnboardingStore';
@@ -271,6 +272,7 @@ export default function ChatScreen() {
         .join('\n');
       const text = uploaded.length ? `${value}\n\n${attachmentLines}` : value;
 
+      const clientMessageId = `user-${Date.now()}`;
       await sendMessage({
         text,
         // The AI SDK forwards unknown body fields to the server transport.
@@ -278,8 +280,16 @@ export default function ChatScreen() {
           ? { attachments: uploaded.map(({ fileId, name, mimeType }) => ({ fileId, name, mimeType })) }
           : {}),
       });
+      // A delivered message leaves nothing queued under its id.
+      void removeOutbox(`outbox-${clientMessageId}`).catch(() => undefined);
     } catch {
-      // The error banner below already surfaces transport failures.
+      // Offline or transport failure: keep the text in the outbox so it is
+      // retried on reconnect instead of silently vanishing from the thread.
+      void enqueueOutbox({
+        threadId: activeThreadId,
+        text: value,
+        clientMessageId: `user-${Date.now()}`,
+      }).catch((error) => console.warn('[chat] outbox enqueue failed', error));
     }
   }
 

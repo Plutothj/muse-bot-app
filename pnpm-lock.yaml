@@ -206,6 +206,9 @@ importers:
       expo-splash-screen:
         specifier: ~58.0.15
         version: 58.0.15(expo@58.1.1)(supports-color@8.0.0)(typescript@6.0.3)
+      expo-sqlite:
+        specifier: ~58.0.18
+        version: 58.0.18(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)
       expo-status-bar:
         specifier: ~58.0.5
         version: 58.0.5(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)
@@ -2293,6 +2296,9 @@ packages:
   asap@2.0.6:
     resolution: {integrity: sha512-BSHWgDSAiKs50o2Re8ppvp3seVHXSRM44cdSsT9FfNEUUZLOGWVCsiWaRPWM1Znn+mqZ1OfVZ3z3DWEzSp7hRA==}
 
+  await-lock@2.2.2:
+    resolution: {integrity: sha512-aDczADvlvTGajTDjcjpJMqRkOF6Qdz3YbPZm/PyW6tKPkx2hlYBzxMhEywM/tU72HrVZjgl5VCdRuMlA7pZ8Gw==}
+
   babel-plugin-polyfill-corejs2@0.4.17:
     resolution: {integrity: sha512-aTyf30K/rqAsNwN76zYrdtx8obu0E4KoUME29B1xj+B3WxgvWkp943vYQ+z8Mv3lw9xHXMHpvSPOBxzAkIa94w==}
     peerDependencies:
@@ -2989,6 +2995,13 @@ packages:
     resolution: {integrity: sha512-yPgRWGhmhdbvF7kVPOymQXtiB6l3yuDYaGM24wQY39QYPDXk004CZul2f0DWZxJwgKcmPKC65LbBrcosqnmmxQ==}
     peerDependencies:
       expo: '*'
+
+  expo-sqlite@58.0.18:
+    resolution: {integrity: sha512-EbRG/tb4Q+M28sZUY+58TSRrj/bK3RBOoGG8xXeobOJnMuBCMhstoKZlTJpu79ydzqURO5TXdbVhqk9suh39rQ==}
+    peerDependencies:
+      expo: '*'
+      react: '*'
+      react-native: '*'
 
   expo-status-bar@58.0.5:
     resolution: {integrity: sha512-Lq1h7QpNY2FY7+Dyrn15atrFZs1Yd4IfMfhwyyWb3TqWc+vwtYZH54W9VhhjqXtgitXe+RVAX7YZoCekjbLmug==}
@@ -7029,6 +7042,8 @@ snapshots:
 
   asap@2.0.6: {}
 
+  await-lock@2.2.2: {}
+
   babel-plugin-polyfill-corejs2@0.4.17(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0):
     dependencies:
       '@babel/compat-data': 7.29.17
@@ -7764,6 +7779,13 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
       - typescript
+
+  expo-sqlite@58.0.18(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0):
+    dependencies:
+      await-lock: 2.2.2
+      expo: 58.1.1(a4e90edf211dcbfd41ea91a94b1da34a)
+      react: 19.3.0
+      react-native: 0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0)
 
   expo-status-bar@58.0.5(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0):
     dependencies:

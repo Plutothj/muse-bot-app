@@ -1,3 +1,4 @@
+import { persistMessage, persistMessages } from '@/src/services/messagePersistence';
 import { createMMKV } from 'react-native-mmkv';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
@@ -119,6 +120,7 @@ export const useMuseStore = create<MuseState>()(
       setActiveThread: (activeThreadId) => set({ activeThreadId }),
       mergeMessages: (threadId, incoming) => {
         if (incoming.length === 0) return;
+        persistMessages(incoming);
         set((state) => {
           const known = new Set(state.messages.map((message) => message.id));
           const additions = incoming.filter((message) => !known.has(message.id));
@@ -131,6 +133,8 @@ export const useMuseStore = create<MuseState>()(
         });
       },
       addMessage: (message) => {
+        // SQLite is the durable copy; the array stays for rendering.
+        persistMessage(message);
         set((state) => {
           const messages = [...state.messages, message];
           // Keep side-chat previews in sync so the drawer list stays useful.
@@ -230,10 +234,17 @@ export const useMuseStore = create<MuseState>()(
         set((state) => ({ permissions: state.permissions.filter((item) => item.id !== id) })),
     }),
     {
-      // v4: the seed mock data was removed. Bumping the key drops any cached
-      // transcript that still contains those fake rows.
-      name: 'muse-store-v4',
+      // v5: messages moved to SQLite. The key is bumped so an old MMKV blob
+      // does not resurrect a transcript that SQLite now owns.
+      name: 'muse-store-v5',
       storage,
+      // Messages are excluded from MMKV entirely: serializing the whole array
+      // on every streamed token was the performance problem SQLite exists to
+      // fix. They are hydrated from SQLite at startup instead.
+      partialize: (state) => {
+        const { messages: _messages, ...persisted } = state;
+        return persisted;
+      },
     },
   ),
 );

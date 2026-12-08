@@ -17,6 +17,7 @@ import { ComposerUiProvider } from '@/src/components/chat/composer/ComposerUi';
 import { FlatThemeProvider } from '@/src/theme/flat';
 import { useAgentStatusPolling } from '@/src/services/agentStatus';
 import { useServerSpacesSync } from '@/src/services/useServerSpacesSync';
+import { startLocalFirst } from '@/src/services/localFirst';
 import { connectDeviceChannel } from '@/src/services/context/DeviceChannel';
 import { startContextSync } from '@/src/services/context/ContextSync';
 import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher';
@@ -118,7 +119,10 @@ function AppShell({ colorScheme }: { colorScheme: 'light' | 'dark' }) {
   // Server is the source of truth for the drawer spaces once reachable.
   // Held back until onboarding finishes: a dozen failing requests on the
   // welcome screen only produced a transport-error toast over the UI.
+  // Cached spaces paint first, then the live queries overwrite them.
   useServerSpacesSync(onboarded);
+  // SQLite: hydrate the transcript, then replay anything queued offline.
+  useEffect(() => startLocalFirst(), []);
 
   return (
     <BottomSheetModalProvider>

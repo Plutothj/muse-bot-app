@@ -2,6 +2,12 @@ import { AppState, type AppStateStatus } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
 import { useContextStore } from '@/src/store/useContextStore';
+import {
+  enqueueContextEvent,
+  listContextEvents,
+  markContextFailure,
+  removeContextEvents,
+} from '@/src/db/contextQueue';
 import type { ContextEventEnvelope } from '@/src/types/context';
 
 /**
@@ -35,7 +41,15 @@ export async function flushContextEvents(): Promise<{ ok: boolean; sent: number 
   if (inFlight) return { ok: true, sent: 0 };
 
   const state = useContextStore.getState();
-  const batch = state.events.slice(0, MAX_BATCH);
+  // Source of truth is SQLite: MMKV held the queue in one array that was
+  // rewritten on every append and hard-truncated at 200, so events were lost.
+  const queued = await listContextEvents(MAX_BATCH);
+  const batch = queued.map((item) => ({
+    eventId: item.eventId,
+    type: item.type,
+    occurredAt: item.occurredAt,
+    payload: item.payload,
+  }));
   if (batch.length === 0) {
     // Keep the badge honest even when the queue drained earlier.
     if (state.sync.pending !== 0) {
@@ -56,21 +70,25 @@ export async function flushContextEvents(): Promise<{ ok: boolean; sent: number 
 
     // Drop only what we actually sent: events appended while the request was
     // in flight must survive.
-    const sentIds = new Set(batch.map((event) => event.eventId));
-    useContextStore.setState((prev) => {
-      const remaining = prev.events.filter((event) => !sentIds.has(event.eventId));
-      return {
-        events: remaining,
-        sync: {
-          online: true,
-          pending: remaining.length,
-          lastSyncedAt: new Date().toISOString(),
-        },
-      };
-    });
+    const sentIds = batch.map((event) => event.eventId);
+    await removeContextEvents(sentIds);
+    const remaining = await listContextEvents(MAX_BATCH);
+    useContextStore.setState((prev) => ({
+      events: prev.events.filter((event) => !sentIds.includes(event.eventId)),
+      sync: {
+        online: true,
+        pending: remaining.length,
+        lastSyncedAt: new Date().toISOString(),
+      },
+    }));
 
     return { ok: true, sent: batch.length };
-  } catch {
+  } catch (error) {
+    // Bump attempts so a permanently rejected event cannot retry forever.
+    const message = error instanceof Error ? error.message : 'upload failed';
+    await Promise.all(batch.map((event) => markContextFailure(event.eventId, message))).catch(
+      () => undefined,
+    );
     useContextStore.setState((prev) => ({
       sync: { ...prev.sync, online: false, pending: prev.events.length },
     }));
@@ -106,9 +124,21 @@ export function recordContextEvent(events: ContextEventEnvelope[]): void {
   if (events.length === 0) return;
   useContextStore.setState((prev) => ({
     events: [...events, ...prev.events].slice(0, 200),
-    sync: { ...prev.sync, pending: Math.min(200, prev.events.length + events.length) },
+    sync: { ...prev.sync, pending: prev.events.length + events.length },
   }));
-  void flushContextEvents();
+
+  // Persist first, then flush: a crash between the two loses nothing.
+  void (async () => {
+    for (const event of events) {
+      await enqueueContextEvent({
+        eventId: event.eventId,
+        type: event.type,
+        payload: (event.payload ?? {}) as Record<string, unknown>,
+        occurredAt: event.occurredAt,
+      });
+    }
+    await flushContextEvents();
+  })().catch((error) => console.warn('[contextSync] enqueue failed', error));
 }
 
 let started = false;

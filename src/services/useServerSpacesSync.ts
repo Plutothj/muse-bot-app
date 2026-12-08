@@ -8,16 +8,19 @@ import {
   useThreadsQuery,
   useWorkflowsQuery,
 } from '@/src/api/queries';
+import { readSpace, writeSpace } from '@/src/db/spaceCache';
 import { useMuseStore, type SideChat } from '@/src/store/useMuseStore';
 
 /**
- * Hydrates the drawer spaces from the backend.
+ * Hydrates the drawer spaces from the backend, with a local cache in front.
  *
- * The store starts empty — there is no seeded demo data any more, so a
- * response that never arrives leaves an honest empty state instead of a
- * transcript mixed with fake rows. Each effect only writes when the server
- * actually returned something, so a failed request leaves the previous data
- * (or emptiness) alone rather than blanking a populated screen.
+ * Render order matters on a cold start:
+ *   1. the SQLite snapshot paints immediately, so tabs are never blank;
+ *   2. the live query overwrites it and writes through to the cache.
+ *
+ * Each live effect only writes when the server actually returned something, so a
+ * failed request leaves the previous data (or emptiness) alone rather than
+ * blanking a populated screen.
  *
  * Pass `enabled: false` before onboarding finishes: firing a dozen requests on
  * the welcome screen surfaced transport errors on top of content the user
@@ -31,24 +34,65 @@ export function useServerSpacesSync(enabled = true): void {
   const workflows = useWorkflowsQuery(enabled);
   const threads = useThreadsQuery(enabled);
 
+  // 1. Cache pass: last known contents, rendered before any network answer.
   useEffect(() => {
-    if (ideas.data) useMuseStore.setState({ ideas: ideas.data });
+    let cancelled = false;
+
+    void (async () => {
+      const [cachedIdeas, cachedGoals, cachedFeed, cachedArtifacts, cachedWorkflows] =
+        await Promise.all([
+          readSpace('ideas'),
+          readSpace('goals'),
+          readSpace('feed'),
+          readSpace('artifacts'),
+          readSpace('workflows'),
+        ]);
+      if (cancelled) return;
+
+      const patch: Record<string, unknown> = {};
+      if (cachedIdeas) patch.ideas = cachedIdeas;
+      if (cachedGoals) patch.goals = cachedGoals;
+      if (cachedFeed) patch.feed = cachedFeed;
+      if (cachedArtifacts) patch.artifacts = cachedArtifacts;
+      if (cachedWorkflows) patch.workflows = cachedWorkflows;
+
+      if (Object.keys(patch).length > 0) useMuseStore.setState(patch as never);
+    })().catch((error) => console.warn('[spaces] cache read failed', error));
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 2. Live pass: server truth wins, then flows back into the cache.
+  useEffect(() => {
+    if (!ideas.data) return;
+    useMuseStore.setState({ ideas: ideas.data });
+    void writeSpace('ideas', ideas.data).catch(() => undefined);
   }, [ideas.data]);
 
   useEffect(() => {
-    if (goals.data) useMuseStore.setState({ goals: goals.data });
+    if (!goals.data) return;
+    useMuseStore.setState({ goals: goals.data });
+    void writeSpace('goals', goals.data).catch(() => undefined);
   }, [goals.data]);
 
   useEffect(() => {
-    if (feed.data) useMuseStore.setState({ feed: feed.data });
+    if (!feed.data) return;
+    useMuseStore.setState({ feed: feed.data });
+    void writeSpace('feed', feed.data).catch(() => undefined);
   }, [feed.data]);
 
   useEffect(() => {
-    if (library.data) useMuseStore.setState({ artifacts: library.data });
+    if (!library.data) return;
+    useMuseStore.setState({ artifacts: library.data });
+    void writeSpace('artifacts', library.data).catch(() => undefined);
   }, [library.data]);
 
   useEffect(() => {
-    if (workflows.data) useMuseStore.setState({ workflows: workflows.data });
+    if (!workflows.data) return;
+    useMuseStore.setState({ workflows: workflows.data });
+    void writeSpace('workflows', workflows.data).catch(() => undefined);
   }, [workflows.data]);
 
   useEffect(() => {
@@ -60,9 +104,15 @@ export function useServerSpacesSync(enabled = true): void {
       .map((thread) => ({
         id: thread.id,
         title: thread.title,
-        state: thread.status === 'running' ? 'running' : thread.status === 'waiting' ? 'waiting' : 'idle',
+        state:
+          thread.status === 'running'
+            ? 'running'
+            : thread.status === 'waiting'
+              ? 'waiting'
+              : 'idle',
         createdAt: thread.updatedAt,
       }));
     useMuseStore.getState().setSideChats(mapped);
+    void writeSpace('threads', threads.data).catch(() => undefined);
   }, [threads.data]);
 }
