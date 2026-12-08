@@ -50,7 +50,8 @@
       "expo-sharing",
       "expo-audio",
       "expo-speech-recognition",
-      "./modules/muse-android-agent/app.plugin.js"
+      "./modules/muse-android-agent/app.plugin.js",
+      "./plugins/withWindowsCmakeFix.js"
     ],
     "experiments": {
       "typedRoutes": true

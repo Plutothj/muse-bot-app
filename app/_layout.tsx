@@ -54,9 +54,6 @@ export default function RootLayout() {
       }),
   );
   const colorScheme = useColorScheme();
-  useAgentStatusPolling(5000);
-  // Server is the source of truth for the drawer spaces once reachable.
-  useServerSpacesSync();
 
   useEffect(() => {
     registerApprovalCategory();
@@ -89,43 +86,57 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <KeyboardProvider>
         <QueryClientProvider client={queryClient}>
-          <BottomSheetModalProvider>
-            <ThemeProvider value={NAV_THEME[colorScheme]}>
-              <FlatThemeProvider scheme={colorScheme}>
-                <ComposerUiProvider>
-                  <AuroraBackground>
-                    <Stack
-                      screenOptions={{
-                        headerShown: false,
-                        contentStyle: { backgroundColor: 'transparent' },
-                      }}>
-                      <Stack.Screen name="index" options={{ headerShown: false }} />
-                      <Stack.Screen name="(drawer)" options={{ headerShown: false }} />
-                      <Stack.Screen name="settings" options={{ headerShown: false }} />
-                      <Stack.Screen name="(onboarding)" options={{ headerShown: false }} />
-                      <Stack.Screen name="modal" options={{ presentation: 'modal' }} />
-                      <Stack.Screen
-                        name="voice"
-                        options={{ headerShown: false, presentation: 'fullScreenModal' }}
-                      />
-                      <Stack.Screen
-                        name="browser-takeover"
-                        options={{ headerShown: false, presentation: 'fullScreenModal' }}
-                      />
-                      <Stack.Screen
-                        name="artifact/[id]"
-                        options={{ headerShown: false, presentation: 'modal' }}
-                      />
-                    </Stack>
-                  </AuroraBackground>
-                  <PortalHost />
-                  <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
-                </ComposerUiProvider>
-              </FlatThemeProvider>
-            </ThemeProvider>
-          </BottomSheetModalProvider>
+          <AppShell colorScheme={colorScheme} />
         </QueryClientProvider>
       </KeyboardProvider>
     </GestureHandlerRootView>
+  );
+}
+
+/**
+ * Sits *inside* QueryClientProvider on purpose: the data-sync hooks below call
+ * useQuery, and a hook invoked above the provider cannot see its context.
+ */
+function AppShell({ colorScheme }: { colorScheme: 'light' | 'dark' }) {
+  useAgentStatusPolling(5000);
+  // Server is the source of truth for the drawer spaces once reachable.
+  useServerSpacesSync();
+
+  return (
+    <BottomSheetModalProvider>
+      <ThemeProvider value={NAV_THEME[colorScheme]}>
+        <FlatThemeProvider scheme={colorScheme}>
+          <ComposerUiProvider>
+            <AuroraBackground>
+              <Stack
+                screenOptions={{
+                  headerShown: false,
+                  contentStyle: { backgroundColor: 'transparent' },
+                }}>
+                <Stack.Screen name="index" options={{ headerShown: false }} />
+                <Stack.Screen name="(drawer)" options={{ headerShown: false }} />
+                <Stack.Screen name="settings" options={{ headerShown: false }} />
+                <Stack.Screen name="(onboarding)" options={{ headerShown: false }} />
+                <Stack.Screen name="modal" options={{ presentation: 'modal' }} />
+                <Stack.Screen
+                  name="voice"
+                  options={{ headerShown: false, presentation: 'fullScreenModal' }}
+                />
+                <Stack.Screen
+                  name="browser-takeover"
+                  options={{ headerShown: false, presentation: 'fullScreenModal' }}
+                />
+                <Stack.Screen
+                  name="artifact/[id]"
+                  options={{ headerShown: false, presentation: 'modal' }}
+                />
+              </Stack>
+            </AuroraBackground>
+            <PortalHost />
+            <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
+          </ComposerUiProvider>
+        </FlatThemeProvider>
+      </ThemeProvider>
+    </BottomSheetModalProvider>
   );
 }
