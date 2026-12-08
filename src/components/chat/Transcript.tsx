@@ -16,9 +16,11 @@ import {
 import { AnimatePresence, MotiView } from 'moti';
 import Animated, { LinearTransition } from 'react-native-reanimated';
 import { memo, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useMarkdown, type MarkedStyles } from 'react-native-marked';
 
 import { A2UISurfaceRenderer } from '@/src/components/a2ui/A2UISurfaceRenderer';
+import { MarkdownBody } from '@/src/components/chat/MarkdownBody';
 import { ParallelPlanCard } from '@/src/components/chat/ParallelPlanCard';
 import { WorkflowProposalCard } from '@/src/components/chat/WorkflowProposalCard';
 import { useMuseStore } from '@/src/store/useMuseStore';
@@ -287,16 +289,14 @@ const StreamingText = memo(function StreamingText({
           from={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ type: 'timing', duration: 220 } as never}>
-          <Text style={[styles.bodyText, { color: palette.bubbleAgentText }]}>{block}</Text>
+          <MarkdownBody text={block} palette={palette} />
         </MotiView>
       ))}
       <View>
         {/* The active tail is rewritten on every delta; a per-delta fade would
             restart ~30x/s and read as flicker, so it renders plainly and only
             finished blocks above get the one-shot fade. */}
-        <Text style={[styles.bodyText, { color: palette.bubbleAgentText }]}>
-          {repairIncompleteSyntax(blocks.active)}
-        </Text>
+        <MarkdownBody text={repairIncompleteSyntax(blocks.active)} palette={palette} />
         <MotiView
           from={{ opacity: 0.2 }}
           animate={{ opacity: 1 }}
@@ -324,7 +324,7 @@ const PlainText = memo(function PlainText({
         { backgroundColor: palette.bubbleAgent },
         !isFirstInGroup && { borderTopLeftRadius: 6 },
       ]}>
-      <Text style={[styles.bodyText, { color: palette.bubbleAgentText }]}>{text}</Text>
+      <MarkdownBody text={text} palette={palette} />
     </View>
   );
 });
