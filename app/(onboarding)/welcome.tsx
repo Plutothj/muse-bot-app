@@ -1,6 +1,7 @@
+import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { MotiView } from 'moti';
-import { StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 
 import {
   GhostButton,
@@ -68,9 +69,33 @@ export default function WelcomeScreen() {
       <View style={styles.valueList}>
         {VALUES.map((item, index) => (
           <StaggeredItem key={item.text} index={index}>
-            <View style={[styles.valueCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-              <Text style={styles.valueEmoji}>{item.emoji}</Text>
+            {/*
+              Frosted brand glass without BlurView: on Android the native blur
+              is a no-op unless blurMethod is set, and its fallback renders a
+              flat white rectangle behind the text. A translucent gradient plus
+              a hairline brand border reads as glass and stays consistent on
+              both platforms.
+            */}
+            <View
+              style={[
+                styles.glassShell,
+                { borderColor: palette.glassBorder, shadowColor: palette.accent },
+              ]}>
+              <LinearGradient
+                colors={
+                  palette.glassGradient as unknown as readonly [string, string, ...string[]]
+                }
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={StyleSheet.absoluteFill}
+              />
+              {/* Top-edge sheen, the detail that sells the material. */}
+              <View style={[styles.glassSheen, { backgroundColor: palette.glassSheen }]} />
+              <View style={[styles.glassIcon, { backgroundColor: palette.glassIconBg }]}>
+                <Text style={styles.valueEmoji}>{item.emoji}</Text>
+              </View>
               <Text style={[styles.valueText, { color: palette.title }]}>{item.text}</Text>
+              <View style={[styles.glassDot, { backgroundColor: palette.accent }]} />
             </View>
           </StaggeredItem>
         ))}
@@ -84,15 +109,44 @@ const styles = StyleSheet.create({
   title: { fontSize: 28, fontWeight: '700', letterSpacing: -0.6, textAlign: 'center' },
   subtitle: { fontSize: 15, lineHeight: 22, textAlign: 'center', marginTop: 10, maxWidth: 300 },
   valueList: { gap: 12, marginTop: 8 },
-  valueCard: {
+  glassShell: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
     borderWidth: 1,
-    borderRadius: 16,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 15,
+    overflow: 'hidden',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.12,
+    shadowRadius: 16,
+    // No `elevation` here: Android needs an opaque background to draw the
+    // shadow and otherwise paints a white patch behind the card content.
   },
-  valueEmoji: { fontSize: 18 },
-  valueText: { fontSize: 14, fontWeight: '500', flex: 1 },
+  glassSheen: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 1,
+    opacity: Platform.OS === 'android' ? 0.9 : 1,
+  },
+  glassIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  valueEmoji: { fontSize: 17 },
+  valueText: {
+    fontSize: 14,
+    fontWeight: '500',
+    flex: 1,
+    // Android renders a white patch behind <Text> inside a translucent
+    // container unless the background is explicitly transparent.
+    backgroundColor: 'transparent',
+  },
+  glassDot: { width: 5, height: 5, borderRadius: 3, opacity: 0.5 },
 });

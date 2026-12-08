@@ -20,6 +20,14 @@ export const ONBOARD_THEME = {
     chipBg: '#EBF3FF',
     chipBorder: '#BFDBFE',
     ghost: '#5B6270',
+    // Frosted brand glass, used by the welcome value cards. A translucent
+    // gradient rather than BlurView: Android's blur is a no-op by default and
+    // its fallback paints a flat white block behind the label.
+    glassGradient: ['rgba(219,234,254,0.86)', 'rgba(235,243,255,0.62)'] as const,
+    glassBorder: 'rgba(0,100,224,0.16)',
+    glassSheen: 'rgba(255,255,255,0.9)',
+    glassIconBg: 'rgba(0,100,224,0.10)',
+    blurTint: 'light' as const,
   },
   dark: {
     canvas: '#0B0C0F',
@@ -33,10 +41,19 @@ export const ONBOARD_THEME = {
     chipBg: '#172554',
     chipBorder: '#1E3A8A',
     ghost: '#9CA3AF',
+    glassGradient: ['rgba(30,58,138,0.55)', 'rgba(23,37,84,0.34)'] as const,
+    glassBorder: 'rgba(96,165,250,0.26)',
+    glassSheen: 'rgba(147,197,253,0.35)',
+    glassIconBg: 'rgba(96,165,250,0.16)',
+    blurTint: 'dark' as const,
   },
 } as const;
 
-export type OnboardPalette = { [K in keyof typeof ONBOARD_THEME.light]: string };
+export type OnboardPalette = {
+  [K in keyof typeof ONBOARD_THEME.light]: K extends 'glassGradient'
+    ? readonly string[]
+    : string;
+};
 
 export function useOnboardTheme(): OnboardPalette {
   const scheme = useColorScheme();
@@ -151,15 +168,16 @@ export function PrimaryButton({
   onPress: () => void;
   palette: OnboardPalette;
 }) {
+  // Static style + android_ripple rather than the Pressable style-callback:
+  // the callback form renders with no background under the New Architecture
+  // here, which showed up as a white bar with invisible white label text.
   return (
     <Pressable
       onPress={onPress}
-      style={({ pressed }) => [
+      android_ripple={{ color: 'rgba(255,255,255,0.18)' }}
+      style={[
         styles.primaryButton,
-        {
-          backgroundColor: pressed ? palette.accentPressed : palette.accent,
-          shadowColor: palette.accent,
-        },
+        { backgroundColor: palette.accent, shadowColor: palette.accent },
       ]}>
       <Text style={styles.primaryLabel}>{label}</Text>
     </Pressable>

@@ -269,7 +269,8 @@ export function MuseBall({
       }}
       onTouchEnd={() => setGaze({ x: 0, y: 0 })}>
       <Reanimated.View style={[{ flex: 1 }, bodyStyle]}>
-        <Svg width="100%" height="100%" viewBox="0 0 100 100">          <Defs>
+        <Svg width="100%" height="100%" viewBox="0 0 100 100">
+          <Defs>
             {/* Monochrome sphere shading — single hue, light from upper-left. */}
             <RadialGradient id={`${uid}-body`} cx="33%" cy="28%" r="76%">
               <Stop offset="0" stopColor={shades.highlight} />
