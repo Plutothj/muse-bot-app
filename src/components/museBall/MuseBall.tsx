@@ -155,7 +155,6 @@ const POOL_MS: Record<string, [number, number]> = {  '00': [6000, 10000],
   '40': [1000, 1800],
 };
 
-type EyeColors = { catchlight: string; pupil: string };
 type EyeGeometry = { cx: number; cy: number; rx: number; ry: number; rotate: number };
 
 /** Stable fallback so a custom emotion id never re-triggers the pool timer. */
@@ -185,12 +184,10 @@ function EyeMark({
   geometry,
   variant,
   isLeft,
-  colors,
 }: {
   geometry: EyeGeometry;
   variant: EyeVariant;
   isLeft: boolean;
-  colors: EyeColors;
 }) {
   const { cx, cy, rx, ry } = geometry;
 
@@ -258,18 +255,7 @@ function EyeMark({
 
   if (variant === 'surprised') {
     const radius = Math.max(rx * 1.06, ry * 0.96);
-    return (
-      <G>
-        <Circle cx={cx} cy={cy} r={radius} fill="#FFFFFF" />
-        <Circle
-          cx={cx - radius * 0.24}
-          cy={cy - radius * 0.26}
-          r={radius * 0.22}
-          fill={colors.pupil}
-          fillOpacity={0.2}
-        />
-      </G>
-    );
+    return <Circle cx={cx} cy={cy} r={radius} fill="#FFFFFF" />;
   }
 
   if (variant === 'scan') {
@@ -277,65 +263,30 @@ function EyeMark({
     const width = rx * 2.05;
     const height = Math.max(2.9, ry * 1.05);
     return (
-      <G>
-        <Rect
-          x={cx - width / 2}
-          y={cy - height / 2}
-          width={width}
-          height={height}
-          rx={height / 2}
-          fill="#FFFFFF"
-        />
-        <Circle cx={cx + width * 0.16} cy={cy} r={height * 0.28} fill={colors.pupil} fillOpacity={0.22} />
-      </G>
+      <Rect
+        x={cx - width / 2}
+        y={cy - height / 2}
+        width={width}
+        height={height}
+        rx={height / 2}
+        fill="#FFFFFF"
+      />
     );
   }
 
   if (variant === 'curious') {
     // Deliberately asymmetric pair — 疑惑 / 困惑 need one eye to look bigger.
     const factor = isLeft ? 1.12 : 0.84;
-    return (
-      <G>
-        <Ellipse cx={cx} cy={cy} rx={rx * factor} ry={ry * factor} fill="#FFFFFF" />
-        <Circle
-          cx={cx - rx * 0.26}
-          cy={cy - ry * 0.3}
-          r={Math.max(1, rx * 0.2)}
-          fill={colors.catchlight}
-          fillOpacity={0.55}
-        />
-      </G>
-    );
+    return <Ellipse cx={cx} cy={cy} rx={rx * factor} ry={ry * factor} fill="#FFFFFF" />;
   }
 
   if (variant === 'shy') {
-    return (
-      <G>
-        <Ellipse cx={cx} cy={cy} rx={rx * 0.88} ry={ry * 0.9} fill="#FFFFFF" />
-        <Circle
-          cx={cx - rx * 0.22}
-          cy={cy - ry * 0.26}
-          r={Math.max(0.9, rx * 0.18)}
-          fill={colors.catchlight}
-          fillOpacity={0.5}
-        />
-      </G>
-    );
+    return <Ellipse cx={cx} cy={cy} rx={rx * 0.88} ry={ry * 0.9} fill="#FFFFFF" />;
   }
 
-  // Neutral & the open eye of a wink: soft oval with a catchlight.
-  return (
-    <G>
-      <Ellipse cx={cx} cy={cy} rx={rx} ry={ry} fill="#FFFFFF" />
-      <Circle
-        cx={cx - rx * 0.28}
-        cy={cy - ry * 0.3}
-        r={Math.max(1.1, rx * 0.22)}
-        fill={colors.catchlight}
-        fillOpacity={0.55}
-      />
-    </G>
-  );
+  // Neutral & the open eye of a wink: a clean solid oval, no pupil/catchlight
+  // dot. The extra dot read as a grey speck at header size instead of an eye.
+  return <Ellipse cx={cx} cy={cy} rx={rx} ry={ry} fill="#FFFFFF" />;
 }
 
 const AnimatedG = Reanimated.createAnimatedComponent(G);
@@ -347,7 +298,6 @@ function AnimatedEye({
   geometry,
   variant,
   isLeft,
-  colors,
   dx,
   dy,
   open,
@@ -355,14 +305,13 @@ function AnimatedEye({
   geometry: EyeGeometry;
   variant: EyeVariant;
   isLeft: boolean;
-  colors: EyeColors;
   dx: { value: number };
   dy: { value: number };
   open: { value: number };
 }) {
   const animatedProps = useAnimatedProps(() => {
-    // SVG transforms are in viewBox units, not pixels: translating by `size`
-    // here (the old code did) made every offset shrink with the orb.
+    // SVG transforms are in viewBox units, not pixels: the old code multiplied
+    // these offsets by the px-per-unit scale, so every glance shrank with size.
     const scaleY = Math.max(0.08, 1 + open.value * 0.35);
     return {
       translateX: dx.value,
@@ -376,7 +325,7 @@ function AnimatedEye({
 
   return (
     <AnimatedG animatedProps={animatedProps}>
-      <EyeMark geometry={geometry} variant={variant} isLeft={isLeft} colors={colors} />
+      <EyeMark geometry={geometry} variant={variant} isLeft={isLeft} />
     </AnimatedG>
   );
 }
@@ -735,7 +684,12 @@ export function MuseBall({
   // 1 unit = 0.5px while the 152-unit stage bleeds outside the layout box.
   const unit = size / (SPHERE_R * 2);
   const canvasSize = VIEW_SPAN * unit;
-  const canvasOffset = -(SPHERE_R + BLEED) * unit;
+  // Centre the bleed canvas on the sphere. The distance from the sphere's edge
+  // to the canvas edge is exactly BLEED, and the viewBox centre is (50, 50),
+  // the same as the sphere centre. Using -(radius + bleed) here pushed the SVG
+  // another 46 units up/left and put the ball's centre on the layout box's
+  // top-left corner.
+  const canvasOffset = -BLEED * unit;
   const canvasStyle = {
     position: 'absolute' as const,
     left: canvasOffset,
@@ -1213,11 +1167,6 @@ export function MuseBall({
 
   const zzzStyle = useAnimatedStyle(() => ({ opacity: zzzOpacity.value }));
 
-  const eyeColors: EyeColors = {
-    catchlight: shades.highlight,
-    pupil: shades.deepest,
-  };
-
   return (
     <View style={[styles.root, { width: size, height: size }]}>
       <Reanimated.View style={[styles.groundShadow, groundShadowStyle]} pointerEvents="none" />
@@ -1252,7 +1201,7 @@ export function MuseBall({
                 tiltDeg={-12}
                 arc={Math.PI * 1.15}
                 width={4.6}
-                opacity={0.7}
+                opacity={0.62}
               />
             ) : null}
 
@@ -1268,7 +1217,7 @@ export function MuseBall({
                   tiltDeg={-24}
                   arc={Math.PI * 1.1}
                   width={5.2}
-                  opacity={0.76}
+                  opacity={0.6}
                 />
                 <Ribbon
                   phase={ribbonPhase}
@@ -1280,7 +1229,7 @@ export function MuseBall({
                   tiltDeg={22}
                   arc={Math.PI * 0.95}
                   width={4.4}
-                  opacity={0.68}
+                  opacity={0.52}
                   phaseOffset={0.5}
                 />
               </>
@@ -1417,7 +1366,6 @@ export function MuseBall({
               geometry={leftEye}
               variant={activeVariant}
               isLeft
-              colors={eyeColors}
               dx={animLeftX}
               dy={animLeftY}
               open={animLeftOpen}
@@ -1426,7 +1374,6 @@ export function MuseBall({
               geometry={rightEye}
               variant={activeVariant}
               isLeft={false}
-              colors={eyeColors}
               dx={animRightX}
               dy={animRightY}
               open={animRightOpen}
