@@ -1,11 +1,15 @@
 import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
 import {
-  ExpoSpeechRecognitionModule,
-  useSpeechRecognitionEvent,
-} from 'expo-speech-recognition';
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+  useAudioRecorderState,
+} from 'expo-audio';
 
-import { DictationWaveform, useDictationVolume } from './DictationWaveform';
+import { transcribeAudio } from '@/src/api/upload';
+import { DictationWaveform, useRecorderVolume } from './DictationWaveform';
 import {
   AudioLines,
   ArrowUp,
@@ -41,7 +45,6 @@ import Animated, { LinearTransition } from 'react-native-reanimated';
 import { useColorScheme } from '@/components/useColorScheme';
 import { LayoutMetrics, useComposerBlurTarget, useComposerUi } from './ComposerUi';
 import { FlatRadii, useFlatPalette } from '@/src/theme/flat';
-import { APP_PACKAGE } from '@/src/constants/app';
 import { MotionPresets } from '@/src/theme/motion';
 
 export type ComposerMode = 'idle' | 'streaming' | 'typing' | 'dictating';
@@ -143,49 +146,37 @@ export function MultiFunctionalComposer({
   const blurTarget = useComposerBlurTarget();
   const ui = useComposerUi();
   const [focused, setFocused] = useState(false);
-  const [transcript, setTranscript] = useState('');
-  /** Why dictation stopped, surfaced inline rather than silently reverting. */
+  /** Why dictation failed, surfaced inline rather than silently reverting. */
   const [dictationError, setDictationError] = useState<string | null>(null);
+  /** True while the recorded clip is being uploaded and transcribed. */
+  const [transcribing, setTranscribing] = useState(false);
+
   /**
-   * True once *we* asked the recognizer to stop (accept / cancel).
+   * Dictation is press-and-hold: press starts recording, release stops it and
+   * sends the clip to the backend ASR.
    *
-   * `end` fires in that case too, so without this the UI could not distinguish
-   * "the user finished" from "the recognizer died on its own" — and the failure
-   * path silently flipped the composer back to typing, which is the
-   * flash-and-revert the mic button was doing.
+   * Not `expo-speech-recognition`: DeepSeek's ASR only accepts a whole file and
+   * returns one JSON result (no `/stream`, `/realtime` or `/ws`), so there are no
+   * live partials to show. Given that, hold-to-talk is the honest interaction —
+   * the user knows nothing appears until they let go.
    */
-  const stopRequestedRef = useRef(false);
+  const recorder = useAudioRecorder({
+    ...RecordingPresets.HIGH_QUALITY,
+    isMeteringEnabled: true,
+  });
+  const recorderState = useAudioRecorderState(recorder, 60);
+  /**
+   * Guards against a press/release race: `prepareToRecordAsync` + `record()` are
+   * async, so a very quick tap can release before recording has actually begun.
+   * Holding the in-flight promise lets the release path await it and then stop
+   * cleanly instead of calling `stop()` on a recorder that never started.
+   */
+  const startingRef = useRef<Promise<void> | null>(null);
+  const holdingRef = useRef(false);
   const [userSkills, setUserSkills] = useState<
     Array<{ id: string; label: string; prompt: string }>
   >([]);
   const inputRef = useRef<any>(null);
-
-  useSpeechRecognitionEvent('result', (event) => {
-    setTranscript(event.results?.[0]?.transcript ?? '');
-  });
-
-  // Without this the recognizer's own failure was invisible: it emits `error`
-  // then `end`, and all the app saw was `end`.
-  useSpeechRecognitionEvent('error', (event) => {
-    const detail = event.message?.trim();
-    setDictationError(
-      detail
-        ? `语音识别失败：${detail}`
-        : `语音识别失败（${event.error}）`,
-    );
-    ui.setDictating(false);
-  });
-
-  useSpeechRecognitionEvent('end', () => {
-    // A stop we initiated is a normal finish. Anything else means the service
-    // ended on its own — keep the reason visible instead of pretending the tap
-    // never happened.
-    if (!stopRequestedRef.current) {
-      setDictationError((current) => current ?? '语音识别意外结束，请重试');
-    }
-    stopRequestedRef.current = false;
-    ui.setDictating(false);
-  });
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -201,9 +192,9 @@ export function MultiFunctionalComposer({
   const hasText = value.trim().length > 0;
   const hasAttachments = attachments.length > 0;
 
-  // Level lives in a SharedValue, not state: the recognizer emits every 60ms and
+  // Level lives in a SharedValue, not state: metering updates ~16x/s and
   // re-rendering the composer that often made typing lag while dictating.
-  const dictationVolume = useDictationVolume(ui.dictating);
+  const dictationVolume = useRecorderVolume(ui.dictating, recorderState.metering);
 
   const mode: ComposerMode = ui.dictating
     ? 'dictating'
@@ -212,6 +203,16 @@ export function MultiFunctionalComposer({
       : isAgentStreaming
         ? 'streaming'
         : 'idle';
+
+  /**
+   * Hold-to-talk keeps the mic mounted while recording.
+   *
+   * `mode` drives the text field vs. waveform swap, but the mic button itself
+   * must stay in place for the whole gesture: if it unmounts when recording
+   * starts, the element the finger is holding disappears and `onPressOut` never
+   * fires — the release that should end the recording is lost.
+   */
+  const micMounted = mode === 'idle' || mode === 'dictating' || transcribing;
 
   const slashOpen = value.startsWith('/') && !value.includes(' ');
   const atIndex = value.lastIndexOf('@');
@@ -258,68 +259,96 @@ export function MultiFunctionalComposer({
     ui.setDictating(ui.dictating);
   }, [ui]);
 
-  async function startDictation() {
+  /**
+   * Press: start recording.
+   *
+   * Deliberately *not* using `expo-speech-recognition`: DeepSeek's ASR accepts a
+   * whole file and returns one JSON result (`POST /v1/tools/asr` has no
+   * streaming variant — `/stream`, `/realtime` and `/ws` all 404), so a live
+   * partial transcript cannot come from it. Dictation therefore records a clip
+   * with `expo-audio` and posts it on release, exactly like the voice screen.
+   */
+  function startDictation() {
     setDictationError(null);
-    try {
-      const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
+    holdingRef.current = true;
+
+    const start = (async () => {
+      const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) {
-        setDictationError('未授予麦克风/语音识别权限');
+        setDictationError('未授予麦克风权限');
+        holdingRef.current = false;
         return;
       }
 
-      // Muse declares its own `RecognitionService` because the assistant role
-      // requires an `android:recognitionService`. The recognizer library then
-      // resolved *that* service, which answered with an immediate error, so the
-      // mic flashed and reverted before any audio was captured.
-      //
-      // Point the recognizer at a real service when one is visible. This is only
-      // a preference, never a gate: the list comes from
-      // `queryIntentServices`, which is subject to package-visibility rules and
-      // can come back empty on a device that does have a recognizer. Deciding
-      // "no speech available" from an empty list is what produced the bogus
-      // "本机没有可用的语音识别服务" message.
-      const services = ExpoSpeechRecognitionModule.getSpeechRecognitionServices?.() ?? [];
-      const external = services.filter((pkg) => pkg !== APP_PACKAGE);
-
-      setTranscript('');
-      stopRequestedRef.current = false;
-      ui.setDictating(true);
-      ExpoSpeechRecognitionModule.start({
-        lang: 'zh-CN',
-        interimResults: true,
-        // Without continuous the recognizer ends after the first pause, which
-        // made dictating a sentence feel like it kept hanging up on the user.
-        continuous: true,
-        // The waveform is driven by real input level; without this the bars
-        // just looped on a fixed animation regardless of whether anyone spoke.
-        // 60ms matches the waveform's spring settling time; slower reads as jerky.
-        volumeChangeEventOptions: { enabled: true, intervalMillis: 60 },
-        // Skip our own placeholder when a real service is known; otherwise let
-        // the library resolve one itself.
-        ...(external[0] ? { androidRecognitionServicePackage: external[0] } : {}),
-        // Give short phrases a moment before the service declares the utterance
-        // finished, so "嗯" or a two-word command is not cut off.
-        androidIntentOptions: {
-          EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 2000,
-          EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 2000,
-        },
-      });
-    } catch (error) {
+      await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: true });
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+      // Only claim the recording UI once audio is actually rolling, so a failed
+      // permission or prepare does not flash the dictating state.
+      if (holdingRef.current) ui.setDictating(true);
+    })().catch((error: unknown) => {
+      holdingRef.current = false;
       ui.setDictating(false);
       setDictationError(
-        error instanceof Error ? `语音识别启动失败：${error.message}` : '语音识别启动失败',
+        error instanceof Error ? `无法开始录音：${error.message}` : '无法开始录音',
       );
-    }
+    });
+
+    startingRef.current = start;
   }
 
-  function stopDictation(accept: boolean) {
-    stopRequestedRef.current = true;
-    ExpoSpeechRecognitionModule.stop();
+  /**
+   * Release: stop recording, then transcribe the clip.
+   *
+   * Awaits the start promise first — a quick tap can release before
+   * `prepareToRecordAsync()` has resolved, and calling `stop()` on a recorder
+   * that never began throws.
+   *
+   * `RecordingPresets.HIGH_QUALITY` produces AAC in an `.m4a` container; sending
+   * it as `clip.wav` / `audio/wav` (the old labels) described a format the
+   * recorder never produced.
+   */
+  async function stopDictation() {
+    holdingRef.current = false;
+    await startingRef.current?.catch(() => undefined);
+    startingRef.current = null;
+
     ui.setDictating(false);
-    if (accept && transcript) {
-      onChangeText(`${value}${transcript}`);
+
+    let uri: string | null = null;
+    try {
+      await recorder.stop();
+      uri = recorder.uri;
+    } catch (error) {
+      setDictationError(
+        error instanceof Error ? `录音结束失败：${error.message}` : '录音结束失败',
+      );
+      return;
     }
-    setTranscript('');
+
+    if (!uri) return;
+
+    setTranscribing(true);
+    try {
+      const { text } = await transcribeAudio({
+        uri,
+        name: 'clip.m4a',
+        mimeType: 'audio/m4a',
+      });
+      const said = text.trim();
+      if (!said) {
+        setDictationError('没有识别到语音内容，请靠近麦克风重试');
+        return;
+      }
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      onChangeText(`${value}${said}`);
+    } catch (error) {
+      setDictationError(
+        error instanceof Error ? `语音识别失败：${error.message}` : '语音识别失败',
+      );
+    } finally {
+      setTranscribing(false);
+    }
   }
 
   function submit() {
@@ -589,14 +618,10 @@ export function MultiFunctionalComposer({
               inactiveColor={palette.border}
             />
             <Text numberOfLines={1} style={{ color: palette.textSecondary, fontSize: 12, flex: 1, marginLeft: 8 }}>
-              {transcript || '正在聆听…'}
+              {/* Hold-to-talk: releasing is the only way to finish, so the hint
+                  names that action rather than offering separate buttons. */}
+              {transcribing ? '识别中…' : '松手转文字'}
             </Text>
-            <Pressable onPress={() => stopDictation(false)} style={styles.dictationButton}>
-              <X size={16} color={palette.textSecondary} />
-            </Pressable>
-            <Pressable onPress={() => stopDictation(true)} style={styles.dictationButton}>
-              <Check size={16} color={palette.primary} />
-            </Pressable>
           </View>
         ) : (
           <TextInput
@@ -618,18 +643,42 @@ export function MultiFunctionalComposer({
           />
         )}
 
-        {mode !== 'dictating' ? (
+        {/* Press-and-hold to talk. `onPressIn`/`onPressOut` rather than a toggle:
+            hold-to-talk is the gesture people already use, and it makes the
+            "nothing appears until I let go" behaviour self-evident.
+            Long-press is suppressed so the hold does not also trigger it. */}
+        {micMounted ? (
           <Pressable
+            disabled={transcribing}
             onPress={() => {
+              // Tapping the mic when there is text would otherwise start a
+              // recording the user did not ask for; send instead.
               if (mode === 'typing') {
                 submit();
-              } else {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                startDictation();
+                return;
               }
             }}
-            style={styles.micButton}>
-            <Mic size={19} color={palette.textSecondary} />
+            onPressIn={() => {
+              if (mode === 'typing' || transcribing) return;
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              startDictation();
+            }}
+            onPressOut={() => {
+              if (mode === 'typing' || transcribing) return;
+              void stopDictation();
+            }}
+            delayLongPress={100000}
+            style={[
+              styles.micButton,
+              // While recording the button is the thing being held, so it reads
+              // as active rather than merely present.
+              mode === 'dictating' && { backgroundColor: palette.primarySoft },
+            ]}>
+            {transcribing || mode === 'dictating' ? (
+              <AudioLines size={19} color={palette.primary} />
+            ) : (
+              <Mic size={19} color={palette.textSecondary} />
+            )}
           </Pressable>
         ) : null}
 
@@ -731,5 +780,4 @@ const styles = StyleSheet.create({
   micButton: { width: 34, height: 36, alignItems: 'center', justifyContent: 'center' },
   actionButton: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   dictation: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 3, minHeight: 36 },
-  dictationButton: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
 });

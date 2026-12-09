@@ -18,14 +18,48 @@ import { useSpeechRecognitionEvent } from 'expo-speech-recognition';
  * Two design points matter here:
  *
  *  1. The mic level is written straight into a Reanimated SharedValue, so a
- *     60ms volume event never re-renders the composer. Rendering it through
+ *     60ms metering update never re-renders the composer. Rendering it through
  *     React state (the previous approach) made the whole sheet repaint ~16x/s
  *     while the user was speaking.
  *  2. The bars combine a bell-shaped envelope with per-bar phase offsets, so the
  *     shape reads as a wave instead of N copies of the same value.
  */
 
-/** Subscribes to `volumechange` and normalises the -2..10 range to 0..1. */
+/**
+ * Turns a recorder metering reading into a 0..1 level.
+ *
+ * `expo-audio` reports metering in dBFS (roughly -160..0), which is unusable as
+ * a bar height directly. Speech sits around -40..-8 dB, so that band is mapped
+ * onto the full range and anything quieter collapses to silence.
+ *
+ * This replaces the old `volumechange` source: dictation no longer uses the
+ * speech-recognition module, because the transcript now comes from the backend
+ * ASR (DeepSeek), which only accepts a whole file.
+ */
+export function useRecorderVolume(
+  active: boolean,
+  metering: number | undefined,
+): SharedValue<number> {
+  const volume = useSharedValue(0);
+
+  useEffect(() => {
+    if (!active) {
+      volume.value = withTiming(0, { duration: 180 });
+      return;
+    }
+    if (metering === undefined || Number.isNaN(metering)) return;
+
+    const FLOOR_DB = -40;
+    const CEIL_DB = -8;
+    const clamped = Math.max(FLOOR_DB, Math.min(CEIL_DB, metering));
+    const normalized = (clamped - FLOOR_DB) / (CEIL_DB - FLOOR_DB);
+    volume.value = withSpring(normalized, { damping: 14, stiffness: 240, mass: 0.45 });
+  }, [active, metering, volume]);
+
+  return volume;
+}
+
+/** Kept for the few surfaces that still drive the waveform from the recognizer. */
 export function useDictationVolume(active: boolean): SharedValue<number> {
   const volume = useSharedValue(0);
 
