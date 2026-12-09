@@ -3,20 +3,23 @@ import * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
 
 import { recordContextEvent } from '@/src/services/context/ContextSync';
+import { gcj02ToWgs84 } from '@/src/services/context/geo';
+import { getBestAvailablePosition, hasForegroundLocationGrant } from '@/src/services/device/liveSensors';
 import { useContextStore } from '@/src/store/useContextStore';
 import type { PlaceSemanticTag } from '@/src/types/context';
 
 /**
- * Background geofencing.
+ * Background geofencing with CRS normalization.
  *
- * The spec is explicit about what NOT to do here: no continuous high-accuracy
- * GPS in the background. System geofences wake the app only when the user
- * crosses a boundary, which is what makes "left home, it is about to rain" and
- * "near the supermarket, remember the coffee beans" cheap enough to run always.
+ * All stored geofences are normalized to **WGS-84** on Android (matching
+ * Android GPS & LocationManager). Callers passing coordinates from Amap search
+ * (`crs: 'gcj02'`) are automatically converted via `gcj02ToWgs84`, eliminating
+ * the 300–600m China offset that used to break 150m home/office fences.
  *
- * Fences are user-defined (home / office / gym / supermarket) because a semantic
- * tag without a location is useless, and coordinates are the one thing the app
- * cannot guess.
+ * System `Location.startGeofencingAsync` (GMS) is registered best-effort; on
+ * mainland China ROMs where GMS GeofencingClient is unavailable or frozen,
+ * our native `AndroidLocationProvider` distance-gated watch +
+ * `locationTransitions.ts` evaluates these exact same fences without GMS.
  */
 
 export const GEOFENCE_TASK = 'muse-geofence';
@@ -27,6 +30,7 @@ export type Geofence = {
   id: string;
   label: string;
   tag: PlaceSemanticTag;
+  /** Always stored in device CRS (WGS-84 on Android, GCJ-02 on iOS). */
   latitude: number;
   longitude: number;
   radius: number;
@@ -54,36 +58,47 @@ function saveGeofences(fences: Geofence[]): void {
   storage().set(STORAGE_KEY, JSON.stringify(fences));
 }
 
-export async function upsertGeofence(input: Omit<Geofence, 'id'> & { id?: string }): Promise<Geofence> {
+export async function upsertGeofence(
+  input: Omit<Geofence, 'id'> & { id?: string; crs?: 'wgs84' | 'gcj02' },
+): Promise<Geofence> {
+  const { crs, ...rest } = input;
+  let latitude = rest.latitude;
+  let longitude = rest.longitude;
+
+  // Amap returns GCJ-02, while Android GPS/geofences operate in WGS-84.
+  if (Platform.OS === 'android' && crs === 'gcj02') {
+    const converted = gcj02ToWgs84(latitude, longitude);
+    latitude = converted.lat;
+    longitude = converted.lng;
+  }
+
   const fences = listGeofences();
-  const fence: Geofence = { ...input, id: input.id ?? `fence-${Date.now()}` };
+  const fence: Geofence = {
+    ...rest,
+    latitude,
+    longitude,
+    id: rest.id ?? `fence-${Date.now()}`,
+  };
   const next = [...fences.filter((item) => item.id !== fence.id), fence];
   saveGeofences(next);
-  await syncGeofencesToSystem();
+  await syncGeofencesToSystem({ requestPermission: false });
   return fence;
 }
 
 export async function removeGeofence(id: string): Promise<void> {
   saveGeofences(listGeofences().filter((fence) => fence.id !== id));
-  await syncGeofencesToSystem();
+  await syncGeofencesToSystem({ requestPermission: false });
 }
 
 /**
- * Pushes the current fence list to the OS.
- *
- * `startGeofencingAsync` is idempotent by task name: calling it again replaces
- * the region set, which is exactly what an edit needs.
+ * Registers the saved fence list with OS geofencing (best-effort on Android
+ * when GMS is present; native distance-gated transitions always remain active).
  */
 export async function syncGeofencesToSystem(
-  /**
-   * When false, an existing background grant is used but a missing one is NOT
-   * requested. Cold-start restore passes false: the app must never raise a
-   * system permission dialog before the user has asked for the feature.
-   */
   options: { requestPermission?: boolean } = {},
 ): Promise<{ ok: boolean; count: number; message: string }> {
   if (Platform.OS === 'web') return { ok: false, count: 0, message: 'Web 预览不支持地理围栏' };
-  const requestPermission = options.requestPermission ?? true;
+  const requestPermission = options.requestPermission ?? false;
 
   const fences = listGeofences();
   if (fences.length === 0) {
@@ -92,22 +107,26 @@ export async function syncGeofencesToSystem(
     return { ok: true, count: 0, message: '已清除所有围栏' };
   }
 
-  // Background location is a separate grant from foreground on both platforms.
-  // Read the current state first; only prompt when the caller explicitly allows
-  // it (an edit made in settings, never a cold start).
-  const current = await Location.getBackgroundPermissionsAsync().catch(() => null);
-  let granted = current?.granted ?? false;
-  if (!granted && requestPermission) {
-    const requested = await Location.requestBackgroundPermissionsAsync().catch(() => null);
-    granted = requested?.granted ?? false;
-  }
-  if (!granted) {
+  const fgGranted = await hasForegroundLocationGrant();
+  if (!fgGranted) {
     return {
       ok: false,
       count: fences.length,
-      message: requestPermission
-        ? '需要在系统设置里允许「始终」定位，围栏才能在后台生效'
-        : '后台定位未授权，围栏暂未生效（可在设置里开启）',
+      message: '尚未授予位置权限，请先开启定位权限后再同步围栏',
+    };
+  }
+
+  const currentBg = await Location.getBackgroundPermissionsAsync().catch(() => null);
+  let bgGranted = currentBg?.granted ?? false;
+  if (!bgGranted && requestPermission) {
+    const requested = await Location.requestBackgroundPermissionsAsync().catch(() => null);
+    bgGranted = requested?.granted ?? false;
+  }
+  if (!bgGranted) {
+    return {
+      ok: true,
+      count: fences.length,
+      message: `已保存 ${fences.length} 个围栏（前台移动时实时生效；升级「始终允许」后可后台自动唤醒）`,
     };
   }
 
@@ -122,22 +141,18 @@ export async function syncGeofencesToSystem(
 
   try {
     await Location.startGeofencingAsync(GEOFENCE_TASK, regions);
-    return { ok: true, count: regions.length, message: `已注册 ${regions.length} 个围栏` };
-  } catch (error) {
+    return { ok: true, count: regions.length, message: `已同步 ${regions.length} 个后台围栏` };
+  } catch {
+    // Mainland China ROMs without GMS often throw here; our native LocationManager
+    // watcher + locationTransitions.ts handles these exact fences without GMS.
     return {
-      ok: false,
-      count: 0,
-      message: error instanceof Error ? error.message : '围栏注册失败',
+      ok: true,
+      count: regions.length,
+      message: `已启用 ${regions.length} 个本地低功耗围栏（不依赖 Google 服务）`,
     };
   }
 }
 
-/**
- * Task body.
- *
- * Defined at module scope so it exists when the OS relaunches the app headless
- * to deliver a transition. Everything it needs is read from storage.
- */
 TaskManager.defineTask(GEOFENCE_TASK, async ({ data, error }) => {
   if (error) {
     console.warn('[geofence] task error', error);
@@ -154,24 +169,20 @@ TaskManager.defineTask(GEOFENCE_TASK, async ({ data, error }) => {
   const isEnter = payload.eventType === Location.GeofencingEventType.Enter;
   const eventType = isEnter ? 'geofence.enter' : 'geofence.exit';
 
-  // Report the device's real position, not the fence centre. The fence is a
-  // boundary, not a location: using its midpoint made the cloud snapshot sit
-  // at a point the user may be hundreds of metres from.
   let coords: { lat: number; lng: number } | null = null;
   try {
-    const position = await Location.getCurrentPositionAsync({
-      accuracy: Location.Accuracy.Balanced,
-    });
-    coords = { lat: position.coords.latitude, lng: position.coords.longitude };
+    const position = await getBestAvailablePosition();
+    if (position) {
+      coords = { lat: position.coords.latitude, lng: position.coords.longitude };
+    }
   } catch {
-    // Task may run headless with no GPS fix; the fence tag still applies.
+    // Headless fallback: fence metadata still applies.
   }
 
   try {
     recordContextEvent([
       {
         eventId: `geo-${identifier}-${Date.now()}`,
-        // The union type in types/context.ts matches this literal set.
         type: eventType as never,
         occurredAt: new Date().toISOString(),
         payload: {
@@ -183,11 +194,6 @@ TaskManager.defineTask(GEOFENCE_TASK, async ({ data, error }) => {
         },
         snapshotDelta: {
           location: {
-            // Honour the user's precision setting: a fence transition must not
-            // silently upgrade them to exact location tracking.
-            // Headless launch may not have a hydrated store; 'city' is the
-            // safe default because it keeps the feature usable without
-            // persisting a raw coordinate.
             precision: (() => {
               try {
                 return useContextStore.getState().settings.locationPrecision;
@@ -205,46 +211,49 @@ TaskManager.defineTask(GEOFENCE_TASK, async ({ data, error }) => {
       },
     ]);
   } catch (taskError) {
-    // Throwing here would fail the OS task and might disable it.
     console.warn('[geofence] event enqueue failed', taskError);
   }
 });
 
-/** Convenience for the settings screen: use the current position as a fence. */
+/** Convenience for settings: captures current real position via GMS-free native provider. */
 export async function geofenceAtCurrentLocation(input: {
   label: string;
   tag: PlaceSemanticTag;
   radius?: number;
-}): Promise<{ ok: boolean; message: string }> {
-  const permission = await Location.requestForegroundPermissionsAsync().catch(() => null);
-  if (!permission?.granted) return { ok: false, message: '需要定位权限' };
-
-  try {
-    const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-    await upsertGeofence({
-      label: input.label,
-      tag: input.tag,
-      latitude: position.coords.latitude,
-      longitude: position.coords.longitude,
-      radius: input.radius ?? 150,
-      notifyOnEnter: true,
-      notifyOnExit: input.tag === 'home',
-    });
-    return { ok: true, message: `已保存「${input.label}」围栏` };
-  } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : '定位失败' };
+}): Promise<{ ok: boolean; code?: 'permission_required' | 'no_fix'; message: string; fence?: Geofence }> {
+  const granted = await hasForegroundLocationGrant();
+  if (!granted) {
+    return { ok: false, code: 'permission_required', message: '请先开启位置权限' };
   }
+
+  const position = await getBestAvailablePosition({ forceFresh: true });
+  if (!position) {
+    return {
+      ok: false,
+      code: 'no_fix',
+      message: '暂时未能获取当前坐标，请确认手机「位置信息」总开关已开启后重试',
+    };
+  }
+
+  const fence = await upsertGeofence({
+    id: `fence-${input.tag}`,
+    label: input.label,
+    tag: input.tag,
+    latitude: position.coords.latitude,
+    longitude: position.coords.longitude,
+    crs: Platform.OS === 'android' ? 'wgs84' : 'gcj02',
+    radius: input.radius ?? 150,
+    notifyOnEnter: true,
+    notifyOnExit: input.tag === 'home',
+  });
+  return {
+    ok: true,
+    fence,
+    message: `已保存「${input.label}」围栏（${position.coords.latitude.toFixed(4)}, ${position.coords.longitude.toFixed(4)}）`,
+  };
 }
 
-/** Re-registers fences at startup so an update or reboot restores them. */
-/**
- * Re-registers saved fences on launch.
- *
- * Never prompts: a cold start must be permission-dialog-free. If the grant is
- * missing the fences simply stay dormant until the user enables background
- * location from settings, which calls `syncGeofencesToSystem({requestPermission:
- * true})`.
- */
+/** Re-registers saved fences at startup without ever prompting a permission dialog. */
 export async function restoreGeofences(): Promise<void> {
   if (Platform.OS === 'web') return;
   if (listGeofences().length === 0) return;

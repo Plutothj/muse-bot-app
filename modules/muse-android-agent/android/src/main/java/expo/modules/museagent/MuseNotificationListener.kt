@@ -36,7 +36,8 @@ class MuseNotificationListener : NotificationListenerService() {
     fun isEnabled(context: Context?): Boolean {
       if (context == null) return false
       val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: return false
-      return flat.contains(context.packageName)
+      val prefix = "${context.packageName}/"
+      return flat.split(':').any { it.startsWith(prefix) }
     }
 
     fun listReplyable(): List<Map<String, Any?>> = previews.values.toList()

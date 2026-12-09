@@ -1252,7 +1252,7 @@ export function TranscriptRow({
           onCancelled={() => void resolveTakeoverCard({ messageId: item.id, card: item.takeover, resumed: false })}
         />
       ) : item.kind === 'permission' ? (
-        <PermissionCard payload={item.permission} />
+        <PermissionCard messageId={item.id} payload={item.permission} />
       ) : item.kind === 'plan' ? (
         <ParallelPlanCard plan={item.plan} />
       ) : item.kind === 'workflow' ? (

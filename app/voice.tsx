@@ -193,7 +193,9 @@ export default function VoiceScreen() {
       const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) {
         setPhase('idle');
-        Alert.alert('需要麦克风权限', '请在系统设置里允许 Muse 使用麦克风。');
+        sheets.openPermissionPrimer('microphone', {
+          reasonOverride: '语音对话需要使用麦克风收音，请开启权限后再次轻点麦克风说话。',
+        });
         return;
       }
       await recorder.prepareToRecordAsync();
@@ -202,7 +204,7 @@ export default function VoiceScreen() {
       setPhase('error');
       Alert.alert('无法开始录音', error instanceof Error ? error.message : '请重试');
     }
-  }, [recorder, sendMessage]);
+  }, [recorder, sendMessage, sheets]);
 
   const voiceEmotion =
     phase === 'listening' ? '35' : phase === 'thinking' ? '30' : phase === 'speaking' ? '39' : phase === 'error' ? '34' : '02';

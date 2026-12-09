@@ -6,12 +6,15 @@ import expo.modules.kotlin.Promise
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.app.ActivityCompat
 
 private const val ASSISTANT_ROLE_REQUEST = 4713
 
 class MuseAgentModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("MuseAndroidAgent")
+
+    Events("onNativeLocationUpdate")
 
     AsyncFunction("hasNotificationAccess") {
       MuseNotificationListener.isEnabled(appContext.reactContext)
@@ -64,12 +67,14 @@ class MuseAgentModule : Module() {
         promise.resolve(mapOf("ok" to false, "message" to "原生上下文不可用"))
         return@AsyncFunction
       }
-      val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        Manifest.permission.READ_MEDIA_IMAGES
+      val hasFull = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
       } else {
-        Manifest.permission.READ_EXTERNAL_STORAGE
+        context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
       }
-      if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+      val hasLimited = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+      if (!hasFull && !hasLimited) {
         promise.resolve(mapOf("ok" to false, "code" to "PERMISSION_REQUIRED"))
         return@AsyncFunction
       }
@@ -160,6 +165,83 @@ class MuseAgentModule : Module() {
 
     AsyncFunction("hasHealthConnectPermissions") {
       HealthConnectBridge.hasPermissions(appContext.reactContext)
+    }
+
+    AsyncFunction("getHealthConnectStatus") {
+      HealthConnectBridge.getPermissionStatus(appContext.reactContext)
+    }
+
+    AsyncFunction("hasPhotoAccess") {
+      val context = appContext.reactContext
+        ?: return@AsyncFunction mapOf("granted" to false, "limited" to false)
+      val full = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+      } else {
+        context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+      }
+      val limited = !full &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+      mapOf("granted" to full, "limited" to limited)
+    }
+
+    AsyncFunction("shouldShowPermissionRationale") { permission: String ->
+      val activity = appContext.currentActivity ?: return@AsyncFunction false
+      try {
+        ActivityCompat.shouldShowRequestPermissionRationale(activity, permission)
+      } catch (_: Throwable) {
+        false
+      }
+    }
+
+    AsyncFunction("restartCallStateObserver") {
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      CallStateObserver.stop(context)
+      CallStateObserver.start(context)
+      true
+    }
+
+    // --- GMS-free native Android location ---------------------------------
+    AsyncFunction("getLocationProvidersState") {
+      AndroidLocationProvider.getProvidersState(appContext.reactContext)
+    }
+
+    AsyncFunction("getNativeLastKnownLocation") { maxAgeMs: Double? ->
+      AndroidLocationProvider.getLastKnownLocation(
+        appContext.reactContext,
+        maxAgeMs?.toLong() ?: (30 * 60 * 1000L),
+      )
+    }
+
+    AsyncFunction("getNativeFreshLocation") { timeoutMs: Int?, promise: Promise ->
+      AndroidLocationProvider.getFreshLocation(
+        appContext.reactContext,
+        (timeoutMs ?: 10_000).toLong(),
+        promise,
+      )
+    }
+
+    AsyncFunction("reverseGeocodeNative") { lat: Double, lng: Double ->
+      AndroidLocationProvider.reverseGeocodeNative(appContext.reactContext, lat, lng)
+    }
+
+    AsyncFunction("startNativeLocationWatch") { minDistanceMeters: Double?, minTimeMs: Double? ->
+      AndroidLocationProvider.startWatch(
+        appContext.reactContext,
+        (minDistanceMeters ?: 80.0).toFloat(),
+        (minTimeMs ?: 60_000.0).toLong(),
+      ) { update ->
+        try {
+          sendEvent("onNativeLocationUpdate", update)
+        } catch (_: Throwable) {
+          // React bridge may be detaching while a location callback fires.
+        }
+      }
+    }
+
+    AsyncFunction("stopNativeLocationWatch") {
+      AndroidLocationProvider.stopWatch()
+      true
     }
 
     AsyncFunction("openHealthConnect") {
@@ -297,6 +379,7 @@ class MuseAgentModule : Module() {
     }
 
     OnDestroy {
+      AndroidLocationProvider.stopWatch()
       CallStateObserver.stop(appContext.reactContext)
     }
   }

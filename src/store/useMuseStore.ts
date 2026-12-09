@@ -17,6 +17,7 @@ import type {
   FeedEdition,
   GoalItem,
   IdeaCard,
+  PermissionCardPayload,
   PermissionGrant,
   WorkflowRecord,
 } from '@/src/types/muse';
@@ -111,6 +112,7 @@ type MuseState = {
   /** Applies a decision that another surface (e.g. the cloud) already made. */
   applyRemoteApprovalStatus: (approvalId: string, status: 'approved' | 'rejected') => void;
   setApprovalScope: (approvalId: string, scope: ApprovalPayload['selectedScope']) => void;
+  updatePermissionCard: (messageId: string, patch: Partial<PermissionCardPayload>) => void;
   revokePermission: (id: string) => void;
 };
 
@@ -361,6 +363,20 @@ export const useMuseStore = create<MuseState>()(
               : message,
           ),
         })),
+      updatePermissionCard: (messageId, patch) => {
+        let updated: ChatMessage | null = null;
+        set((state) => ({
+          messages: state.messages.map((message) => {
+            if (message.id !== messageId || !message.permission) return message;
+            updated = {
+              ...message,
+              permission: { ...message.permission, ...patch },
+            };
+            return updated;
+          }),
+        }));
+        if (updated) persistMessage(updated);
+      },
       revokePermission: (id) =>
         set((state) => ({ permissions: state.permissions.filter((item) => item.id !== id) })),
     }),

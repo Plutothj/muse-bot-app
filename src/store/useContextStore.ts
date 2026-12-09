@@ -25,17 +25,13 @@ const storage = createJSONStorage(() => ({
 }));
 
 const defaultSettings: SensingSettings = {
-  // Exact by default: the user granted precise location, and the agent's
-  // location tools (resolve_location / search_nearby / estimate_route) read
-  // the snapshot. Defaulting to 'city' dropped lat/lng from the snapshot while
-  // the city still resolved, which surfaced as "手机未授权定位" for a phone
-  // whose permission was actually granted. Users who want city-only can still
-  // switch it in 感知设置.
-  locationPrecision: 'exact',
-  motion: true,
+  // Never pretend a permission is active on a fresh install: reconcile with
+  // real OS grants once permissions are granted (or on boot for existing grants).
+  locationPrecision: 'off',
+  motion: false,
   health: false,
   device: true,
-  calendar: true,
+  calendar: false,
   clipboard: true,
   nfc: false,
   shareIntent: true,

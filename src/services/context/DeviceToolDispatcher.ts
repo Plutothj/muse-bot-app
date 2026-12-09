@@ -1,7 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import * as Linking from 'expo-linking';
 import * as Calendar from 'expo-calendar';
-import * as Location from 'expo-location';
 
 import { useContextStore } from '@/src/store/useContextStore';
 import type { DeviceToolCallRequest } from '@/src/types/deviceTools';
@@ -14,7 +13,6 @@ import {
   searchContact,
 } from '@/src/services/device/calendarTools';
 import {
-  getTelephonyPermissionState,
   getUsageSummary,
   hasAccessibilityEnabled,
   hasHealthConnectPermissions,
@@ -33,16 +31,21 @@ import {
   describeDeviceStatus,
   diagnoseLocation,
   getPreciseLocation,
-  readCurrentCity,
+  hasForegroundLocationGrant,
+  isLocationServicesOn,
+  readCurrentCityDetailed,
   readDeviceStatus,
   readHealthSummary,
 } from '@/src/services/device/liveSensors';
 import { scheduleLocalReminder, speakBriefing } from '@/src/services/device/deviceActions';
 import { promptPermission } from '@/src/services/context/permissionPrompts';
+import { collectDevicePermissionSummary } from '@/src/services/permissions/orchestrator';
 import { restorePIIValue } from '@/src/ai/local/piiRedaction';
 import { saveChecklist, toggleChecklistItem } from '@/src/db/checklists';
 
-export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{ ok: boolean; message: string }> {
+export async function dispatchDeviceTool(
+  call: DeviceToolCallRequest,
+): Promise<{ ok: boolean; message: string; data?: Record<string, unknown> }> {
   // Cloud tool arguments carry placeholders, never the real phone number or
   // contact name. Restore them here, at the last possible moment before native
   // code runs. Local callers pass real values and are unaffected.
@@ -58,50 +61,62 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
       return { ok: true, message: describeDeviceStatus(status) };
     }
     case 'device.get_current_city': {
-      const place = await readCurrentCity();
-      if (!place) {
+      const result = await readCurrentCityDetailed();
+      if (result.status === 'permission_required') {
+        promptPermission({
+          permission: 'location',
+          title: '位置与地理围栏',
+          reason: '开启位置权限后，我才能感知你当前所在城市与街道，帮你查天气、附近地点和路况。',
+          retry: { tool: 'device.get_current_city', args: call.args },
+        });
+        return { ok: false, message: '未授予位置权限：已在对话中弹出权限卡，请开启后继续。' };
+      }
+      if (result.status === 'services_disabled') {
         return {
           ok: false,
-          message:
-            '本次主动定位失败：系统没有返回新坐标（不是权限问题）。请确认「位置信息」总开关和「提高定位精度」已开，或到窗边/室外再试。',
+          message: '手机系统「位置信息」总开关已关闭，请先在下拉快捷面板或系统设置里打开总开关后再试。',
         };
       }
-      const label = [place.city, place.district, place.placeName].filter(Boolean).join(' · ');
-      return { ok: true, message: label || place.address || '未知位置' };
-    }
-    case 'device.get_precise_location': {
-      // Reads the GPS right now; the cached snapshot can be minutes old and the
-      // agent asks for "precise" when it actually needs a fix.
-      const location = await getPreciseLocation();
-      if (!location) {
-        const foreground = await Location.getForegroundPermissionsAsync().catch(() => null);
-        if (!foreground?.granted) {
-          promptPermission({
-            permission: 'location',
-            title: '精确位置',
-            reason: '开启后我才能反推路况、判断你到家没有，并给街道级位置。',
-            retry: { tool: 'device.get_precise_location', args: call.args },
-          });
-          return { ok: false, message: '需要精确位置权限：你可以直接在对话里的权限卡中开启。' };
-        }
-        // A granted permission with no fresh fix is not "unauthorized", and a
-        // stale snapshot must not masquerade as the current position. Report the
-        // failed active acquisition with the provider-level next step.
-        const services = await Location.hasServicesEnabledAsync().catch(() => true);
-        if (!services) {
-          return {
-            ok: false,
-            message: '系统「位置信息」总开关是关的，请先打开，然后我再主动定位一次。',
-          };
-        }
+      if (result.status === 'no_fix') {
         return {
           ok: false,
           message:
-            '本次主动定位失败：系统没有在 18 秒内返回新坐标（权限已授权，总开关也开着）。' +
-            '请打开系统「提高定位精度 / Wi-Fi 扫描」，或到窗边、室外重试；我不会用旧缓存冒充当前位置。',
+            '本次主动定位超时：权限与总开关都正常，但系统未在 10 秒内返回坐标。可调用 device.location_diagnostics 查看定位源，或到窗边重试。',
+        };
+      }
+      const label = [result.city, result.district, result.placeName].filter(Boolean).join(' · ');
+      return {
+        ok: true,
+        message: label || result.address || '未知位置',
+        data: { lat: result.lat, lng: result.lng, city: result.city, provider: result.provider },
+      };
+    }
+    case 'device.get_precise_location': {
+      if (!(await hasForegroundLocationGrant())) {
+        promptPermission({
+          permission: 'location',
+          title: '位置与地理围栏',
+          reason: '开启位置权限后，我才能反推实时路况、判断你是否到家，并提供精准周边检索。',
+          retry: { tool: 'device.get_precise_location', args: call.args },
+        });
+        return { ok: false, message: '未授予位置权限：你可以直接在对话里的权限卡中开启。' };
+      }
+      if (!(await isLocationServicesOn())) {
+        return {
+          ok: false,
+          message: '系统「位置信息」总开关是关的，请先打开，然后我再重新定位。',
+        };
+      }
+      const location = await getPreciseLocation();
+      if (!location) {
+        return {
+          ok: false,
+          message:
+            '本次主动定位失败：系统没有返回新坐标（权限与总开关均已开）。请确认系统「提高定位精度 / Wi-Fi 扫描」已开启，或到窗边重试。',
         };
       }
       const accuracy = location.accuracyM ? ` ±${Math.round(location.accuracyM)}m` : '';
+      const providerTag = location.provider ? ` [${location.provider}]` : '';
       const ageLabel =
         location.ageMs < 60_000
           ? `${Math.max(1, Math.round(location.ageMs / 1000))} 秒前`
@@ -110,11 +125,12 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
         location.source === 'gps'
           ? ''
           : location.activeFailed
-            ? `（${ageLabel}的缓存；本次主动定位未拿到新坐标）`
+            ? `（${ageLabel}的缓存；本次实时定位未拿到新坐标）`
             : `（${ageLabel}的近期缓存）`;
       return {
         ok: true,
-        message: `${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}${accuracy}${note}`,
+        message: `${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}${accuracy}${providerTag}${note}`,
+        data: { lat: location.lat, lng: location.lng, accuracyM: location.accuracyM, provider: location.provider },
       };
     }
     case 'device.location_diagnostics': {
@@ -177,7 +193,16 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
             ? new Date(String(call.args.at)).toISOString()
             : undefined,
       });
-      if (!result.ok) return { ok: false, message: result.error ?? '提醒创建失败' };
+      if (!result.ok) {
+        if (result.error === '通知权限未开启') {
+          promptPermission({
+            permission: 'post_notifications',
+            title: '允许发送通知',
+            reason: '开启通知权限后，定时提醒与后台任务结果才能准时弹出提醒你。',
+          });
+        }
+        return { ok: false, message: result.error ?? '提醒创建失败' };
+      }
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       return { ok: true, message: `提醒已排期：${result.atIso}` };
     }
@@ -284,7 +309,11 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
         notes: call.args.notes as string | undefined,
         alarmOffsetsMinutes: call.args.alarmOffsetsMinutes as number[] | undefined,
       });
-      return { ok: result.ok, message: result.ok ? `日程已保存 (${result.eventId})` : result.error ?? '写入失败' };
+      return {
+        ok: result.ok,
+        message: result.ok ? `日程已保存 (${result.eventId})` : result.error ?? '写入失败',
+        ...(result.ok && result.eventId ? { data: { eventId: result.eventId } } : {}),
+      };
     }
     case 'device.calendar_delete_event': {
       // Deletion is irreversible: the call must arrive pre-approved.
@@ -317,12 +346,18 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
       const result = await searchContact(String(call.args.query ?? ''));
 
       if (result.status === 'denied') {
+        promptPermission({
+          permission: 'contacts',
+          title: '通讯录读取',
+          reason: '开启通讯录权限后，我才能按姓名准确匹配手机号与邮箱，避免发错人。',
+          retry: { tool: 'device.search_contact', args: call.args },
+        });
         return {
           ok: false,
           // Naming the permission explicitly stops the model from retrying the
           // same lookup: the answer is not "no such person", it is "I am not
           // allowed to look".
-          message: '未授予通讯录权限，无法查询联系人。请让用户在系统设置中允许「通讯录」权限后重试。',
+          message: '未授予通讯录权限：已在对话中弹出权限卡，请开启后重试。',
         };
       }
       if (result.status === 'error') {
@@ -347,21 +382,14 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
       };
     }
     case 'device.send_sms': {
-      // Same server-side contract as reply_notification: no approval, no send.
       if (!call.requiresUserConfirm && !call.preApproved) {
         return { ok: false, message: '发送短信必须先经用户批准' };
       }
-      const telephony = await getTelephonyPermissionState().catch(() => ({ sms: false, call: false }));
-      if (!telephony.sms) {
-        promptPermission({
-          permission: 'comms',
-          title: '短信与拨号',
-          reason: '开启后，经过你审批的短信才能真正发出。',
-        });
-        return { ok: false, message: '需要短信权限：请在对话里的权限卡中开启。' };
-      }
       const phoneNumber = String(call.args.phoneNumber ?? '');
       const body = String(call.args.body ?? '');
+      // Let PhoneCommsHelper run even without SEND_SMS: it gracefully falls
+      // back to opening the system SMS composer prefilled so an already-approved
+      // action still succeeds instead of stranding the user.
       const result = await sendSms({
         phoneNumber,
         body,
@@ -375,15 +403,8 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
       if (!call.requiresUserConfirm && !call.preApproved) {
         return { ok: false, message: '拨打电话必须先经用户批准' };
       }
-      const telephony = await getTelephonyPermissionState().catch(() => ({ sms: false, call: false }));
-      if (!telephony.call) {
-        promptPermission({
-          permission: 'comms',
-          title: '短信与拨号',
-          reason: '开启后，经过你审批的电话才能真正拨出。',
-        });
-        return { ok: false, message: '需要拨号权限：请在对话里的权限卡中开启。' };
-      }
+      // Both `dialer_only` (zero permissions needed) and missing CALL_PHONE
+      // gracefully open the system dialer prefilled via PhoneCommsHelper.
       const result = await placeCall({
         phoneNumber: String(call.args.phoneNumber ?? ''),
         mode: call.args.mode === 'dialer_only' ? 'dialer_only' : 'direct_call',
@@ -400,9 +421,9 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
       }
       if (!(await hasNotificationAccess())) {
         promptPermission({
-          permission: 'notifications',
+          permission: 'notification_listener',
           title: '通知使用权',
-          reason: '开启后我才能读取通知并在通知栏内静默回复。',
+          reason: '开启后我才能读取通知并在通知栏内静默回复，验证码仍会本地过滤。',
         });
         return { ok: false, message: '需要「通知使用权」：请在对话里的权限卡中开启。' };
       }
@@ -479,8 +500,8 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
         }`,
       };
     }
-    case 'device.get_usage_summary': {      const usage = await getUsageSummary((call.args.range as 'today' | 'last_24h') ?? 'today');
-      if (usage.length === 0) {
+    case 'device.get_usage_summary': {
+      if (!(await hasUsageAccess())) {
         promptPermission({
           permission: 'usage',
           title: '使用情况访问',
@@ -488,6 +509,10 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
           retry: { tool: 'device.get_usage_summary', args: call.args },
         });
         return { ok: false, message: '需要「使用情况访问」权限：请在对话里的权限卡中开启。' };
+      }
+      const usage = await getUsageSummary((call.args.range as 'today' | 'last_24h') ?? 'today');
+      if (usage.length === 0) {
+        return { ok: true, message: '该时间段内暂无应用使用记录' };
       }
       return {
         ok: true,
@@ -519,40 +544,43 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
       };
     }
     case 'device.android_permission_status': {
-      // Location and calendar are the two grants the agent asks about most, and
-      // omitting them made it tell the user "定位压根没授权" on a phone whose
-      // precise location was already granted. Report every grant the tools use.
-      const [accessibility, notification, usage, foreground, background, calendarGranted, telephony] =
-        await Promise.all([
-          hasAccessibilityEnabled(),
-          hasNotificationAccess(),
-          hasUsageAccess(),
-          Location.getForegroundPermissionsAsync()
-            .then((result) => result.granted)
-            .catch(() => false),
-          Location.getBackgroundPermissionsAsync()
-            .then((result) => result.granted)
-            .catch(() => false),
-          Calendar.getCalendarPermissionsAsync()
-            .then((result) => result.granted)
-            .catch(() => false),
-          getTelephonyPermissionState().catch(() => ({ sms: false, call: false })),
-        ]);
-      const locationLabel = foreground
-        ? background
+      const summary = await collectDevicePermissionSummary();
+      const locLabel =
+        summary.location === 'always'
           ? '始终允许'
-          : '仅使用中'
-        : '未授权';
+          : summary.location === 'foreground'
+            ? '仅使用时'
+            : '未授权';
+      const healthLabel =
+        summary.health === 'granted'
+          ? '开'
+          : summary.health === 'partial'
+            ? '部分'
+            : summary.health === 'unavailable'
+              ? '不支持'
+              : '关';
+      const photoLabel =
+        summary.photos === 'granted' ? '开' : summary.photos === 'limited' ? '仅所选' : '关';
       return {
         ok: true,
         message:
-          `定位 ${locationLabel}（精确位置${foreground ? '已授权' : '未授权'}）` +
-          ` · 日历 ${calendarGranted ? '开' : '关'}` +
-          ` · 短信 ${telephony.sms ? '开' : '关'}` +
-          ` · 拨号 ${telephony.call ? '开' : '关'}` +
-          ` · 无障碍 ${accessibility ? '开' : '关'}` +
-          ` · 通知使用权 ${notification ? '开' : '关'}` +
-          ` · 使用统计 ${usage ? '开' : '关'}`,
+          `发通知 ${summary.postNotifications ? '开' : '关'}` +
+          ` · 定位 ${locLabel}` +
+          ` · 电池白名单 ${summary.batteryExempt ? '开' : '关'}` +
+          ` · 日历 ${summary.calendar ? '开' : '关'}` +
+          ` · 运动 ${summary.motion ? '开' : '关'}` +
+          ` · 健康 ${healthLabel}` +
+          ` · 通讯录 ${summary.contacts ? '开' : '关'}` +
+          ` · 麦克风 ${summary.microphone ? '开' : '关'}` +
+          ` · 相机 ${summary.camera ? '开' : '关'}` +
+          ` · 短信 ${summary.sms ? '开' : '关'}` +
+          ` · 拨号 ${summary.call ? '开' : '关'}` +
+          ` · 通话记录 ${summary.callLog ? '开' : '关'}` +
+          ` · 截图 ${photoLabel}` +
+          ` · 无障碍 ${summary.accessibility ? '开' : '关'}` +
+          ` · 通知使用权 ${summary.notificationListener ? '开' : '关'}` +
+          ` · 使用统计 ${summary.usage ? '开' : '关'}`,
+        data: summary as unknown as Record<string, unknown>,
       };
     }
 

@@ -63,6 +63,65 @@ object HealthConnectBridge {
   }
 
   /**
+   * Detailed Health Connect state so the UI can distinguish unavailable,
+   * update-required, partial grants, full grants and ungranted.
+   */
+  fun getPermissionStatus(context: Context?): Map<String, Any?> {
+    val required = requiredPermissions()
+    if (context == null) {
+      return mapOf(
+        "available" to false,
+        "status" to "unavailable",
+        "granted" to emptyList<String>(),
+        "required" to required.toList(),
+        "missing" to required.toList(),
+        "hasAll" to false,
+        "hasAny" to false,
+      )
+    }
+    val sdkStatus = try {
+      HealthConnectClient.getSdkStatus(context)
+    } catch (_: Throwable) {
+      HealthConnectClient.SDK_UNAVAILABLE
+    }
+    if (sdkStatus != HealthConnectClient.SDK_AVAILABLE) {
+      val label = if (sdkStatus == HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED) {
+        "update_required"
+      } else {
+        "unavailable"
+      }
+      return mapOf(
+        "available" to false,
+        "status" to label,
+        "granted" to emptyList<String>(),
+        "required" to required.toList(),
+        "missing" to required.toList(),
+        "hasAll" to false,
+        "hasAny" to false,
+      )
+    }
+    val granted = grantedScopes(context)
+    val matched = required.filter { granted.contains(it) }
+    val missing = required.filter { !granted.contains(it) }
+    val hasAll = missing.isEmpty()
+    val hasAny = matched.isNotEmpty()
+    val status = when {
+      hasAll -> "granted"
+      hasAny -> "partial"
+      else -> "denied"
+    }
+    return mapOf(
+      "available" to true,
+      "status" to status,
+      "granted" to matched,
+      "required" to required.toList(),
+      "missing" to missing,
+      "hasAll" to hasAll,
+      "hasAny" to hasAny,
+    )
+  }
+
+  /**
    * Total sleep time in the 24 hours ending now, in hours, or null when there is
    * nothing to report.
    *
@@ -163,13 +222,24 @@ object HealthConnectBridge {
   )
 
   /**
-   * Opens the Health Connect app's own settings, where read scopes are granted.
-   *
-   * Falls back to the store page when the provider is not installed.
+   * Opens Muse's own Health Connect permission page directly on Android 14+,
+   * falling back to Health Connect settings or the provider install page.
    */
   fun openPermissionSettings(context: Context?): Boolean {
     if (context == null) return false
     if (!isAvailable(context)) return openInstallPage(context)
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+      try {
+        val direct = android.content.Intent("android.health.connect.action.MANAGE_HEALTH_PERMISSIONS").apply {
+          putExtra(android.content.Intent.EXTRA_PACKAGE_NAME, context.packageName)
+          addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(direct)
+        return true
+      } catch (_: Throwable) {
+        // Fall through to the generic Health Connect settings screen.
+      }
+    }
     return try {
       context.startActivity(
         android.content.Intent(

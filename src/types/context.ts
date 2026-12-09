@@ -11,9 +11,13 @@ export interface LiveContextSnapshot {
     district?: string;
     lat?: number;
     lng?: number;
+    accuracyM?: number;
+    provider?: string;
+    address?: string;
     placeTag: PlaceSemanticTag;
     placeName?: string;
     isMoving: boolean;
+    fixedAt?: string;
   };
   motion?: {
     currentActivity: ActivityType;
@@ -27,6 +31,7 @@ export interface LiveContextSnapshot {
     lastNightSleepHours?: number;
     restingHeartRate?: number;
     hrvMs?: number;
+    stepsToday?: number;
     readinessLevel?: 'low' | 'normal' | 'high';
   };
   parkingPin?: {
@@ -58,6 +63,26 @@ export interface LiveContextSnapshot {
     isInMeetingNow: boolean;
     nextEventTitle?: string;
     nextEventStartAt?: string;
+  };
+  /** Truthful device capability flags so the cloud brain knows what the phone can do. */
+  permissions?: {
+    postNotifications: boolean;
+    location: 'always' | 'foreground' | 'denied';
+    calendar: boolean;
+    batteryExempt: boolean;
+    motion: boolean;
+    health: 'granted' | 'partial' | 'denied' | 'unavailable';
+    notificationListener: boolean;
+    usage: boolean;
+    contacts: boolean;
+    microphone: boolean;
+    camera: boolean;
+    accessibility: boolean;
+    sms: boolean;
+    call: boolean;
+    callLog: boolean;
+    phoneState: boolean;
+    photos: 'granted' | 'limited' | 'denied';
   };
 }
 

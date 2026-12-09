@@ -44,6 +44,14 @@ const PERMISSIONS = [
   // NFC tag routines (sleep, desk, car).
   'android.permission.NFC',
   // Post-call suggestion reads the name from contacts.
+  // Photo / screenshot OCR (Android 13+ granular media + Android 14+ partial access + <=12 legacy)
+  'android.permission.READ_MEDIA_IMAGES',
+  'android.permission.READ_MEDIA_VISUAL_USER_SELECTED',
+  // Camera & microphone for multimodal capture, voice mode and wake word
+  'android.permission.CAMERA',
+  'android.permission.RECORD_AUDIO',
+  // Hardware step counter / activity recognition
+  'android.permission.ACTIVITY_RECOGNITION',
   // Battery optimisation exemption: without this declared, the
   // ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS intent resolves to no activity
   // and the "忽略电池优化" button silently does nothing.
@@ -65,6 +73,16 @@ const withMuseAndroidAgent = (config) =>
         manifest['uses-permission'].push({ $: { 'android:name': name } });
       }
     }
+    // Legacy photo read for Android 12 and below; capped at SDK 32 so Android 13+
+    // uses READ_MEDIA_IMAGES / READ_MEDIA_VISUAL_USER_SELECTED cleanly.
+    if (!hasPermission('android.permission.READ_EXTERNAL_STORAGE')) {
+      manifest['uses-permission'].push({
+        $: {
+          'android:name': 'android.permission.READ_EXTERNAL_STORAGE',
+          'android:maxSdkVersion': '32',
+        },
+      });
+    }
 
     // --- soft input mode ---------------------------------------------------
     // `adjustNothing`, not `adjustResize`. Under edge-to-edge the window is not
@@ -77,6 +95,19 @@ const withMuseAndroidAgent = (config) =>
       const attrs = activity.$ || {};
       if (attrs['android:name'] === '.MainActivity' || attrs['android:name'] === 'com.anonymous.museapp.MainActivity') {
         attrs['android:windowSoftInputMode'] = 'adjustNothing';
+        // Health Connect on Android 13 and below (and rationale clicks on 14+)
+        // looks for this intent-filter on the main activity before allowing grants.
+        activity['intent-filter'] = activity['intent-filter'] || [];
+        const hasHealthRationale = activity['intent-filter'].some((filter) =>
+          (filter.action || []).some(
+            (action) => action.$['android:name'] === 'androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE',
+          ),
+        );
+        if (!hasHealthRationale) {
+          activity['intent-filter'].push({
+            action: [{ $: { 'android:name': 'androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE' } }],
+          });
+        }
       }
     }
 
@@ -140,10 +171,12 @@ const withMuseAndroidAgent = (config) =>
     }
 
     // Read scopes that HealthConnectBridge.requiredPermissions() actually reads.
-    // Declaring more than we use would make the consent screen ask for
-    // unrelated data; these four drive sleep, resting HR, steps and HRV.
+    // Declaring READ_RESTING_HEART_RATE (not only READ_HEART_RATE) is critical:
+    // HealthConnectBridge checks RestingHeartRateRecord, so omitting it made
+    // hasPermissions() permanently return false even after "Allow all".
     for (const scope of [
       'android.permission.health.READ_SLEEP',
+      'android.permission.health.READ_RESTING_HEART_RATE',
       'android.permission.health.READ_HEART_RATE',
       'android.permission.health.READ_STEPS',
       'android.permission.health.READ_HEART_RATE_VARIABILITY',

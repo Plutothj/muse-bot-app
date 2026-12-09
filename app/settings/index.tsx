@@ -157,11 +157,11 @@ export default function SettingsScreen() {
           onPress={() => router.push('/settings/places' as never)}
         />
         <ListRow
-          title="Android 权限矩阵"
-          description="无障碍、通知读取、定位与电池优化"
+          title="系统权限中心"
+          description="通知、精准定位、健康、无障碍与后台保活"
           right={
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <Text style={[Typography.caption, { color: palette.textSecondary }]}>查看</Text>
+              <Text style={[Typography.caption, { color: palette.textSecondary }]}>管理</Text>
               <ChevronRight size={16} color={palette.textTertiary} />
             </View>
           }

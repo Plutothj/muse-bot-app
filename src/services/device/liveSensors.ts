@@ -2,37 +2,32 @@ import * as Battery from 'expo-battery';
 import * as Device from 'expo-device';
 import * as Location from 'expo-location';
 import * as Network from 'expo-network';
+import { Platform } from 'react-native';
 
-import { readHealthConnect } from '@/src/services/device/nativeAgent';
+import {
+  getLocationProvidersState,
+  getNativeFreshLocation,
+  getNativeLastKnownLocation,
+  readHealthConnect,
+  reverseGeocodeNative,
+  type NativeLocationFix,
+} from '@/src/services/device/nativeAgent';
 import { resolveLocation } from '@/src/services/context/amapClient';
 import { useContextStore } from '@/src/store/useContextStore';
 
-/** How long each live location attempt may take before falling through. */
-const LIVE_BALANCED_TIMEOUT_MS = 6_000;
-const LIVE_HIGH_TIMEOUT_MS = 9_000;
-/**
- * A last-known fix this fresh may stand in for a live one when the active watch
- * times out. Anything older is not an answer to "where am I now".
- */
-const RECENT_CACHE_MS = 2 * 60_000;
-/** After a failed active read, a cache this old is still better than nothing. */
+/** How long a live acquisition may run before falling back to cache. */
+const NATIVE_LIVE_TIMEOUT_MS = 10_000;
+const EXPO_BALANCED_TIMEOUT_MS = 6_000;
+/** Fresh last-known cache window that can answer immediately without blocking. */
+const INSTANT_CACHE_MS = 90_000;
+/** Maximum age for a degraded fallback cache after live providers time out. */
 const FALLBACK_CACHE_MS = 30 * 60_000;
-/** Diagnostics may show older cached fixes so the provider state is visible. */
+/** Diagnostics window so provider history stays visible. */
 const DIAGNOSTIC_CACHE_MAX_AGE_MS = 24 * 60 * 60_000;
 
-/**
- * Races a promise against a hard deadline.
- *
- * The device channel times out at 25s (`DEVICE_TIMEOUT_MS`), and a cold GPS
- * start indoors can exceed that before the platform gives up. Racing keeps the
- * tool call bounded so the phone answers with the degraded fix instead of the
- * WebSocket request dying first.
- */
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`${label}_timeout`)), ms);
-    // Attach handlers on both legs: a timeout that wins must not leave the
-    // platform promise as an unhandled rejection when it settles later.
     promise.then(
       (value) => {
         clearTimeout(timer);
@@ -46,42 +41,260 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
-/** Last known fix, used when a live read is too slow or unavailable. */
-async function getLastKnownPosition(): Promise<Location.LocationObject | null> {
-  try {
-    return await Location.getLastKnownPositionAsync({ maxAge: DIAGNOSTIC_CACHE_MAX_AGE_MS });
-  } catch {
-    return null;
-  }
+function toLocationObject(fix: NativeLocationFix): Location.LocationObject | null {
+  if (!fix.ok || typeof fix.lat !== 'number' || typeof fix.lng !== 'number') return null;
+  if (!Number.isFinite(fix.lat) || !Number.isFinite(fix.lng)) return null;
+  if (fix.lat === 0 && fix.lng === 0) return null;
+  return {
+    coords: {
+      latitude: fix.lat,
+      longitude: fix.lng,
+      altitude: null,
+      accuracy: fix.accuracy ?? null,
+      altitudeAccuracy: null,
+      heading: null,
+      speed: null,
+    },
+    timestamp: fix.timestamp ?? Date.now(),
+  };
 }
 
 /**
- * Best available position reading.
- *
- * Three attempts, in order of cost:
- *  1. `Balanced` for 6s — usually fast on Wi-Fi indoors;
- *  2. `High` for 9s — some Samsung/Play-services stacks only fulfil a live
- *     request at high accuracy, even when the caller only needs a street;
- *  3. the last known fix up to 24h old, returned with its timestamp so callers
- *     can label it as cached instead of pretending it is live.
+ * Checks whether foreground location permission is currently granted.
+ * Checks both native Android state (GMS-free) and `expo-location`.
  */
-export async function getBestAvailablePosition(): Promise<Location.LocationObject | null> {
-  try {
-    const balanced = await withTimeout(
+export async function hasForegroundLocationGrant(): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+  if (Platform.OS === 'android') {
+    const nativeState = await getLocationProvidersState();
+    if (nativeState) return nativeState.fineGranted || nativeState.coarseGranted;
+  }
+  const perm = await Location.getForegroundPermissionsAsync().catch(() => null);
+  return perm?.granted === true;
+}
+
+export async function isLocationServicesOn(): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+  if (Platform.OS === 'android') {
+    const nativeState = await getLocationProvidersState();
+    if (nativeState) return nativeState.servicesEnabled;
+  }
+  return Location.hasServicesEnabledAsync().catch(() => true);
+}
+
+export type LocationAnswer = {
+  lat: number;
+  lng: number;
+  accuracyM?: number;
+  provider?: string;
+  source: 'live' | 'cached';
+  ageMs: number;
+  activeFailed: boolean;
+};
+
+/**
+ * Fastest reliable last-known position across Android native providers
+ * (Fused / Network / GPS / Passive) + Expo GMS cache.
+ */
+export async function getLastKnownBest(maxAgeMs = FALLBACK_CACHE_MS): Promise<LocationAnswer | null> {
+  const candidates: LocationAnswer[] = [];
+
+  if (Platform.OS === 'android') {
+    const nativeFix = await getNativeLastKnownLocation(maxAgeMs).catch(() => null);
+    if (nativeFix?.ok && typeof nativeFix.lat === 'number' && typeof nativeFix.lng === 'number') {
+      const ageMs = nativeFix.ageMs ?? Math.max(0, Date.now() - (nativeFix.timestamp ?? Date.now()));
+      if (ageMs <= maxAgeMs) {
+        candidates.push({
+          lat: nativeFix.lat,
+          lng: nativeFix.lng,
+          accuracyM: nativeFix.accuracy ?? undefined,
+          provider: nativeFix.provider ?? 'native',
+          source: 'cached',
+          ageMs,
+          activeFailed: false,
+        });
+      }
+    }
+  }
+
+  const expoLast = await Location.getLastKnownPositionAsync({ maxAge: maxAgeMs }).catch(() => null);
+  if (expoLast && !(expoLast.coords.latitude === 0 && expoLast.coords.longitude === 0)) {
+    const ageMs = Math.max(0, Date.now() - expoLast.timestamp);
+    if (ageMs <= maxAgeMs) {
+      candidates.push({
+        lat: expoLast.coords.latitude,
+        lng: expoLast.coords.longitude,
+        accuracyM: expoLast.coords.accuracy ?? undefined,
+        provider: 'gms_cache',
+        source: 'cached',
+        ageMs,
+        activeFailed: false,
+      });
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  // Prefer fresher fix; break close ties by tighter accuracy.
+  candidates.sort((a, b) => {
+    const ageDiff = a.ageMs - b.ageMs;
+    if (Math.abs(ageDiff) > 45_000) return ageDiff;
+    return (a.accuracyM ?? 9999) - (b.accuracyM ?? 9999);
+  });
+  return candidates[0];
+}
+
+/**
+ * Actively acquires a fresh position by racing GMS-free Android LocationManager
+ * (Fused + Network + GPS) against `expo-location` Balanced.
+ *
+ * On mainland China Android phones, GMS network location is blocked indoors
+ * while Android's system LocationManager (Samsung/Xiaomi/Huawei/OPPO/Vivo NLP)
+ * resolves in ~0.5–2s. Racing both makes both China ROMs and Pixel/iOS fast.
+ */
+export async function acquireFreshLocation(timeoutMs = NATIVE_LIVE_TIMEOUT_MS): Promise<{
+  position: Location.LocationObject;
+  live: boolean;
+  ageMs: number;
+  provider?: string;
+} | null> {
+  if (!(await hasForegroundLocationGrant())) return null;
+  if (!(await isLocationServicesOn())) return null;
+
+  const racers: Array<
+    Promise<{
+      position: Location.LocationObject;
+      live: boolean;
+      ageMs: number;
+      provider?: string;
+    } | null>
+  > = [];
+
+  if (Platform.OS === 'android') {
+    racers.push(
+      getNativeFreshLocation(timeoutMs)
+        .then((fix) => {
+          if (!fix) return null;
+          const loc = toLocationObject(fix);
+          if (!loc) return null;
+          return {
+            position: loc,
+            live: fix.source === 'native_live',
+            ageMs: fix.ageMs ?? Math.max(0, Date.now() - loc.timestamp),
+            provider: fix.provider ?? 'native',
+          };
+        })
+        .catch(() => null),
+    );
+  }
+
+  racers.push(
+    withTimeout(
       Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
-      LIVE_BALANCED_TIMEOUT_MS,
-      'location_balanced',
-    ).catch(() => null);
-    if (balanced) return balanced;
+      Math.min(timeoutMs, EXPO_BALANCED_TIMEOUT_MS),
+      'expo_balanced',
+    )
+      .then((position) => {
+        if (position.coords.latitude === 0 && position.coords.longitude === 0) return null;
+        return {
+          position,
+          live: true,
+          ageMs: Math.max(0, Date.now() - position.timestamp),
+          provider: Platform.OS === 'android' ? 'gms_fused' : 'corelocation',
+        };
+      })
+      .catch(() => null),
+  );
 
-    const high = await withTimeout(
-      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }),
-      LIVE_HIGH_TIMEOUT_MS,
-      'location_high',
-    ).catch(() => null);
-    if (high) return high;
+  // Settle as soon as ANY racer delivers a live fix; don't wait for a dead GMS racer to time out!
+  return new Promise((resolve) => {
+    let remaining = racers.length;
+    let settled = false;
+    let cachedFallback: {
+      position: Location.LocationObject;
+      live: boolean;
+      ageMs: number;
+      provider?: string;
+    } | null = null;
 
-    return await getLastKnownPosition();
+    for (const racer of racers) {
+      void racer.then((result) => {
+        remaining -= 1;
+        if (settled) return;
+        if (result && result.live) {
+          settled = true;
+          resolve(result);
+          return;
+        }
+        if (result && !cachedFallback) {
+          cachedFallback = result;
+        }
+        if (remaining === 0) {
+          settled = true;
+          resolve(cachedFallback);
+        }
+      });
+    }
+  });
+}
+
+/**
+ * Best available position for snapshot syncs, geofence creation and refresh ticks.
+ * Uses a fast fresh cache if under 90s, otherwise runs the parallel native+Expo race,
+ * and degrades cleanly to the best last-known cache up to 30 minutes old.
+ */
+export async function getBestAvailablePosition(
+  options: { forceFresh?: boolean } = {},
+): Promise<(Location.LocationObject & { provider?: string; source?: 'live' | 'cached' }) | null> {
+  try {
+    if (!(await hasForegroundLocationGrant())) return null;
+
+    if (!options.forceFresh) {
+      const instant = await getLastKnownBest(INSTANT_CACHE_MS);
+      if (instant && (instant.accuracyM ?? 999) <= 200) {
+        return {
+          coords: {
+            latitude: instant.lat,
+            longitude: instant.lng,
+            altitude: null,
+            accuracy: instant.accuracyM ?? null,
+            altitudeAccuracy: null,
+            heading: null,
+            speed: null,
+          },
+          timestamp: Date.now() - instant.ageMs,
+          provider: instant.provider,
+          source: 'cached',
+        };
+      }
+    }
+
+    const fresh = await acquireFreshLocation(NATIVE_LIVE_TIMEOUT_MS);
+    if (fresh) {
+      return Object.assign(fresh.position, {
+        provider: fresh.provider,
+        source: fresh.live ? ('live' as const) : ('cached' as const),
+      });
+    }
+
+    const fallback = await getLastKnownBest(FALLBACK_CACHE_MS);
+    if (fallback) {
+      return {
+        coords: {
+          latitude: fallback.lat,
+          longitude: fallback.lng,
+          altitude: null,
+          accuracy: fallback.accuracyM ?? null,
+          altitudeAccuracy: null,
+          heading: null,
+          speed: null,
+        },
+        timestamp: Date.now() - fallback.ageMs,
+        provider: fallback.provider,
+        source: 'cached',
+      };
+    }
+
+    return null;
   } catch (error) {
     console.warn('[device] position read failed', error);
     return null;
@@ -89,75 +302,46 @@ export async function getBestAvailablePosition(): Promise<Location.LocationObjec
 }
 
 /**
- * Location policy for an explicit "where am I" answer.
- *
- * Active acquisition is the primary path. A cache is only a fallback:
- *  - a cache under 2 minutes is fresh enough to answer immediately;
- *  - otherwise a short live watch is attempted;
- *  - if that fails, a cache under 30 minutes is returned with its age and an
- *    `activeFailed` flag so the caller can say the live read did not land.
+ * Location policy for explicit "where am I" / tool queries.
+ * Fresh cache (<90s) answers instantly; otherwise live race; otherwise cache (<30min).
  */
-export type LocationAnswer = {
-  lat: number;
-  lng: number;
-  accuracyM?: number;
-  source: 'live' | 'cached';
-  ageMs: number;
-  activeFailed: boolean;
-};
+export async function getLocationForAnswer(
+  options: { forceFresh?: boolean } = {},
+): Promise<LocationAnswer | null> {
+  if (!(await hasForegroundLocationGrant())) return null;
 
-export async function getLocationForAnswer(): Promise<LocationAnswer | null> {
-  const permission = await Location.getForegroundPermissionsAsync().catch(() => null);
-  if (!permission?.granted) return null;
-
-  const recent = await Location.getLastKnownPositionAsync({ maxAge: RECENT_CACHE_MS }).catch(
-    () => null,
-  );
-  if (recent) {
-    return {
-      lat: recent.coords.latitude,
-      lng: recent.coords.longitude,
-      accuracyM: recent.coords.accuracy ?? undefined,
-      source: 'cached',
-      ageMs: Math.max(0, Date.now() - recent.timestamp),
-      activeFailed: false,
-    };
+  if (!options.forceFresh) {
+    const instant = await getLastKnownBest(INSTANT_CACHE_MS);
+    if (instant) return instant;
   }
 
-  const fresh = await acquireFreshLocation(12_000);
+  const fresh = await acquireFreshLocation(NATIVE_LIVE_TIMEOUT_MS);
   if (fresh) {
     return {
       lat: fresh.position.coords.latitude,
       lng: fresh.position.coords.longitude,
       accuracyM: fresh.position.coords.accuracy ?? undefined,
+      provider: fresh.provider,
       source: fresh.live ? 'live' : 'cached',
       ageMs: fresh.ageMs,
       activeFailed: !fresh.live,
     };
   }
 
-  const fallback = await Location.getLastKnownPositionAsync({ maxAge: FALLBACK_CACHE_MS }).catch(
-    () => null,
-  );
+  const fallback = await getLastKnownBest(FALLBACK_CACHE_MS);
   if (fallback) {
-    return {
-      lat: fallback.coords.latitude,
-      lng: fallback.coords.longitude,
-      accuracyM: fallback.coords.accuracy ?? undefined,
-      source: 'cached',
-      ageMs: Math.max(0, Date.now() - fallback.timestamp),
-      activeFailed: true,
-    };
+    return { ...fallback, activeFailed: true };
   }
 
   return null;
 }
 
-/** Agent-facing location read; uses the active-first policy above. */
+/** Agent-facing location read; uses the active-first GMS-free policy above. */
 export async function getPreciseLocation(): Promise<{
   lat: number;
   lng: number;
   accuracyM?: number;
+  provider?: string;
   source: 'gps' | 'cached';
   ageMs: number;
   activeFailed: boolean;
@@ -168,135 +352,67 @@ export async function getPreciseLocation(): Promise<{
     lat: answer.lat,
     lng: answer.lng,
     accuracyM: answer.accuracyM,
+    provider: answer.provider,
     source: answer.source === 'live' ? 'gps' : 'cached',
     ageMs: answer.ageMs,
     activeFailed: answer.activeFailed,
   };
 }
 
-/**
- * Actively acquires a location fix.
- *
- * `getCurrentPositionAsync` returns whatever the provider has (often a stale
- * cache) or times out; a short-lived `watchPositionAsync` actually subscribes to
- * the provider and waits for a new fix. Only a fix stamped during this request
- * counts as live; anything older is returned separately as a cached fallback so
- * callers can label it.
- */
-export async function acquireFreshLocation(timeoutMs = 18_000): Promise<{
-  position: Location.LocationObject;
-  live: boolean;
-  ageMs: number;
-} | null> {
-  const permission = await Location.getForegroundPermissionsAsync().catch(() => null);
-  if (!permission?.granted) return null;
-
-  const services = await Location.hasServicesEnabledAsync().catch(() => true);
-  if (!services) return null;
-
-  // If the network provider is not usable, Android can show its "提高定位精度"
-  // dialog. This is the one switch that makes indoor fixes possible.
-  const providers = await Location.getProviderStatusAsync().catch(() => null);
-  if (providers && providers.networkAvailable === false) {
-    await Location.enableNetworkProviderAsync().catch(() => undefined);
-  }
-
-  const startedAt = Date.now();
-  return new Promise((resolve) => {
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let subscription: Location.LocationSubscription | null = null;
-
-    const finish = (value: {
-      position: Location.LocationObject;
-      live: boolean;
-      ageMs: number;
-    } | null) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      subscription?.remove();
-      resolve(value);
-    };
-
-    timer = setTimeout(() => {
-      // The caller decides whether to fall back to a cache; the active attempt
-      // itself reports failure so "live" is never confused with "cached".
-      finish(null);
-    }, timeoutMs);
-
-    void Location.watchPositionAsync(
-      {
-        accuracy: Location.Accuracy.High,
-        timeInterval: 1000,
-        distanceInterval: 0,
-      },
-      (position) => {
-        const ageMs = Math.max(0, Date.now() - position.timestamp);
-        // A provider may replay its last fix on subscribe. Only a fix produced
-        // during this request proves that active acquisition worked.
-        if (position.timestamp >= startedAt - 5_000) {
-          finish({ position, live: true, ageMs });
-        }
-      },
-    )
-      .then((sub) => {
-        subscription = sub;
-        if (settled) sub.remove();
-      })
-      .catch(() => {
-        // The timeout still handles the cached fallback.
-      });
-  });
-}
+/** Full diagnostic readout including native Android LocationManager providers. */
 export async function diagnoseLocation(): Promise<string> {
-  const [permission, services, providers, last] = await Promise.all([
+  const startedAt = Date.now();
+  const [nativeState, expoPerm, services, last] = await Promise.all([
+    Platform.OS === 'android' ? getLocationProvidersState() : Promise.resolve(null),
     Location.getForegroundPermissionsAsync().catch(() => null),
-    Location.hasServicesEnabledAsync().catch(() => false),
-    Location.getProviderStatusAsync().catch(() => null),
-    Location.getLastKnownPositionAsync({ maxAge: DIAGNOSTIC_CACHE_MAX_AGE_MS }).catch(() => null),
+    isLocationServicesOn(),
+    getLastKnownBest(DIAGNOSTIC_CACHE_MAX_AGE_MS),
   ]);
-  const lastAge = last ? Math.round((Date.now() - last.timestamp) / 1000) : null;
-  const fresh = await acquireFreshLocation(12_000);
+
+  const granted = nativeState
+    ? nativeState.fineGranted || nativeState.coarseGranted
+    : expoPerm?.granted === true;
+  const grantLabel = !granted
+    ? '未授权'
+    : nativeState?.backgroundGranted
+      ? '始终允许'
+      : '仅使用时';
+
+  const fresh = granted && services ? await acquireFreshLocation(10_000) : null;
+  const elapsedMs = Date.now() - startedAt;
+
+  const providerSummary = nativeState
+    ? `Native[Fused:${nativeState.fusedEnabled ? '开' : '关'} Network:${nativeState.networkEnabled ? '开' : '关'} GPS:${nativeState.gpsEnabled ? '开' : '关'} 监听:${nativeState.watching ? '开' : '关'}]`
+    : '非 Android';
+
   const liveLabel = fresh
-    ? `${fresh.position.coords.latitude.toFixed(5)}, ${fresh.position.coords.longitude.toFixed(5)}（${
-        fresh.live ? '本次实时' : '缓存'
-      }, ${Math.round(fresh.ageMs / 1000)}s 前）`
-    : '失败';
+    ? `${fresh.position.coords.latitude.toFixed(5)}, ${fresh.position.coords.longitude.toFixed(5)} (±${Math.round(fresh.position.coords.accuracy ?? 0)}m, ${fresh.provider ?? 'native'}, ${elapsedMs}ms)`
+    : granted && services
+      ? `超时失败 (${elapsedMs}ms)`
+      : '跳过（未授权或总开关已关）';
+
+  const lastLabel = last
+    ? `${last.lat.toFixed(5)}, ${last.lng.toFixed(5)} (${Math.round(last.ageMs / 1000)}s前, ${last.provider ?? 'cache'})`
+    : '无';
 
   return [
-    `权限 ${permission?.granted ? '已授权' : '未授权'}`,
+    `权限 ${grantLabel}`,
     `定位总开关 ${services ? '开' : '关'}`,
-    `GPS ${providers?.gpsAvailable ? '可用' : '不可用'} · 网络 ${providers?.networkAvailable ? '可用' : '不可用'}`,
-    `最后缓存 ${
-      last
-        ? `${last.coords.latitude.toFixed(5)}, ${last.coords.longitude.toFixed(5)}（${lastAge}s 前）`
-        : '无'
-    }`,
-    `本次主动获取 ${liveLabel}`,
+    providerSummary,
+    `最近缓存 ${lastLabel}`,
+    `本次实时获取 ${liveLabel}`,
   ].join(' · ');
 }
 
-/** Whole-device health snapshot as the tool layer can see it. */
 export type HealthSummary = {
   sleepHours?: number;
   hrvMs?: number;
   restingHeartRate?: number;
   stepsToday?: number;
   source: 'snapshot';
-  /** True when no health provider is connected, so the caller can say so. */
   unavailable?: boolean;
 };
 
-/**
- * Live device status.
- *
- * The cloud agent holds only the context snapshot it was last pushed, and that
- * snapshot is deliberately refreshed on a slow, power-aware cadence. Asked "how
- * much battery do I have", reading the snapshot meant answering with minutes-old
- * (or placeholder) numbers — the phone was at 90% and plugged in while the
- * answer said 80%. This reads the hardware at call time.
- */
 export type DeviceStatus = {
   batteryLevel: number | null;
   isCharging: boolean | null;
@@ -314,7 +430,6 @@ export async function readDeviceStatus(): Promise<DeviceStatus> {
     Network.getNetworkStateAsync().catch(() => null),
   ]);
 
-  // `Battery.getPowerStateAsync` returns a level in 0..1 on both platforms.
   const level = power?.batteryLevel;
   const networkType =
     network?.type === Network.NetworkStateType.WIFI
@@ -337,7 +452,6 @@ export async function readDeviceStatus(): Promise<DeviceStatus> {
   };
 }
 
-/** Formats a status reading as one line the agent can quote verbatim. */
 export function describeDeviceStatus(status: DeviceStatus): string {
   const parts: string[] = [];
   if (status.batteryLevel !== null) {
@@ -353,48 +467,93 @@ export function describeDeviceStatus(status: DeviceStatus): string {
   return parts.length ? parts.join(' · ') : '设备信息不可用';
 }
 
+export type CurrentCityResult =
+  | {
+      status: 'ok';
+      city?: string;
+      district?: string;
+      address?: string;
+      placeName?: string;
+      lat: number;
+      lng: number;
+      provider?: string;
+    }
+  | { status: 'permission_required' }
+  | { status: 'services_disabled' }
+  | { status: 'no_fix' };
+
 /**
- * Current city/district, resolved live.
- *
- * Deliberately does not read the snapshot: a stale or placeholder city is what
- * made the agent keep insisting the user was in Beijing after they moved and
- * deleted that place.
+ * Current city/district resolved live with Amap + native Android Geocoder fallback.
+ * Returns a discriminated union so callers NEVER misreport missing permission as "not a permission issue".
  */
+export async function readCurrentCityDetailed(): Promise<CurrentCityResult> {
+  if (!(await hasForegroundLocationGrant())) {
+    return { status: 'permission_required' };
+  }
+  if (!(await isLocationServicesOn())) {
+    return { status: 'services_disabled' };
+  }
+
+  const answer = await getLocationForAnswer();
+  if (!answer) return { status: 'no_fix' };
+
+  const resolved = await resolveLocation({ lat: answer.lat, lng: answer.lng }).catch(() => null);
+  if (resolved?.found) {
+    return {
+      status: 'ok',
+      city: resolved.city,
+      district: resolved.district,
+      address: resolved.address,
+      placeName: resolved.poiName,
+      lat: answer.lat,
+      lng: answer.lng,
+      provider: answer.provider,
+    };
+  }
+
+  // Fallback to Android built-in Geocoder when backend/Amap is unreachable
+  if (Platform.OS === 'android') {
+    const nativeGeo = await reverseGeocodeNative(answer.lat, answer.lng).catch(() => null);
+    if (nativeGeo?.found) {
+      return {
+        status: 'ok',
+        city: nativeGeo.city,
+        district: nativeGeo.district,
+        address: nativeGeo.address,
+        placeName: nativeGeo.poiName,
+        lat: answer.lat,
+        lng: answer.lng,
+        provider: answer.provider,
+      };
+    }
+  }
+
+  return {
+    status: 'ok',
+    address: `${answer.lat.toFixed(5)}, ${answer.lng.toFixed(5)}`,
+    lat: answer.lat,
+    lng: answer.lng,
+    provider: answer.provider,
+  };
+}
+
+/** Convenience wrapper retained for legacy callers. */
 export async function readCurrentCity(): Promise<{
   city?: string;
   district?: string;
   address?: string;
   placeName?: string;
 } | null> {
-  try {
-    const permission = await Location.getForegroundPermissionsAsync();
-    if (!permission.granted) return null;
-    // A "where am I" question uses the active-first policy (recent cache may
-    // short-circuit), never an arbitrary old snapshot.
-    const answer = await getLocationForAnswer();
-    if (!answer) return null;
-    const resolved = await resolveLocation({ lat: answer.lat, lng: answer.lng });
-    if (!resolved?.found) return null;
-    return {
-      city: resolved.city,
-      district: resolved.district,
-      address: resolved.address,
-      placeName: resolved.poiName,
-    };
-  } catch (error) {
-    console.warn('[device] current city failed', error);
-    return null;
-  }
+  const res = await readCurrentCityDetailed();
+  if (res.status !== 'ok') return null;
+  return {
+    city: res.city,
+    district: res.district,
+    address: res.address,
+    placeName: res.placeName,
+  };
 }
 
-/**
- * Health summary.
- *
- * There is no Health Connect / HealthKit bridge in this build, so the only
- * truthful answer is the snapshot the sensing layer already collected — and an
- * explicit "not available" when it has nothing. Returning fabricated vitals
- * would be worse than saying nothing.
- */
 export function readHealthSummary(): HealthSummary {
   const snapshot = useContextStore.getState().snapshot;
   const health = snapshot.health;
@@ -402,38 +561,39 @@ export function readHealthSummary(): HealthSummary {
     sleepHours: health?.lastNightSleepHours ?? undefined,
     hrvMs: health?.hrvMs ?? undefined,
     restingHeartRate: health?.restingHeartRate ?? undefined,
-    stepsToday: snapshot.motion?.todaySteps ?? undefined,
+    stepsToday: health?.stepsToday ?? snapshot.motion?.todaySteps ?? undefined,
     source: 'snapshot',
   };
   const hasAnything =
-    summary.sleepHours !== undefined || summary.hrvMs !== undefined || summary.stepsToday !== undefined;
+    summary.sleepHours !== undefined ||
+    summary.hrvMs !== undefined ||
+    summary.restingHeartRate !== undefined ||
+    (summary.stepsToday !== undefined && summary.stepsToday > 0);
   if (!hasAnything) summary.unavailable = true;
   return summary;
 }
 
-/**
- * Refreshes health fields from Health Connect (Android) into the context
- * snapshot.
- *
- * Previously the snapshot's health block was only ever written by the Dev
- * Simulator, so the morning brief and the health tool both reported numbers that
- * came from a mock scenario rather than the user's device.
- */
 export async function syncHealthSnapshot(): Promise<{
   updated: boolean;
   sleepHours?: number;
   restingHeartRate?: number;
+  hrvMs?: number;
+  stepsToday?: number;
 }> {
   const reading = await readHealthConnect();
   if (!reading.available) return { updated: false };
-  const { sleepHours: sleep, restingHeartRate: resting } = reading;
-  if (sleep === null && resting === null) return { updated: false };
+  const { sleepHours: sleep, restingHeartRate: resting, hrvMs, stepsToday } = reading;
+  if (sleep === null && resting === null && hrvMs === null && stepsToday === null) {
+    return { updated: false };
+  }
 
   const store = useContextStore.getState();
   const nextHealth = {
     ...store.snapshot.health,
     ...(sleep !== null ? { lastNightSleepHours: sleep } : {}),
     ...(resting !== null ? { restingHeartRate: Number(resting) } : {}),
+    ...(hrvMs !== null ? { hrvMs: Math.round(hrvMs) } : {}),
+    ...(stepsToday !== null ? { stepsToday: Number(stepsToday) } : {}),
   };
 
   useContextStore.getState().setSnapshot({ health: nextHealth });
@@ -441,5 +601,7 @@ export async function syncHealthSnapshot(): Promise<{
     updated: true,
     sleepHours: sleep ?? undefined,
     restingHeartRate: resting ?? undefined,
+    hrvMs: hrvMs !== null ? Math.round(hrvMs) : undefined,
+    stepsToday: stepsToday !== null ? Number(stepsToday) : undefined,
   };
 }

@@ -24,12 +24,20 @@ class MuseAccessibilityService : AccessibilityService() {
     private val sessionActive = AtomicBoolean(false)
 
     fun isEnabled(context: Context?): Boolean {
+      if (instance != null) return true
       if (context == null) return false
+      val master = Settings.Secure.getInt(
+        context.contentResolver,
+        Settings.Secure.ACCESSIBILITY_ENABLED,
+        0,
+      )
+      if (master != 1) return false
       val enabled = Settings.Secure.getString(
         context.contentResolver,
-        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
       ) ?: return false
-      return enabled.contains(context.packageName)
+      val prefix = "${context.packageName}/"
+      return enabled.split(':').any { it.startsWith(prefix) }
     }
 
     fun readCompressedTree(context: Context?): Map<String, Any?>? {

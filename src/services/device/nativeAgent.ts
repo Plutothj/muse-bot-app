@@ -60,6 +60,65 @@ type NativeAgent = {
   startForegroundService?: (title?: string, text?: string) => Promise<boolean>;
   stopForegroundService?: () => Promise<boolean>;
   isForegroundServiceRunning?: () => Promise<boolean>;
+  getHealthConnectStatus?: () => Promise<HealthConnectStatus>;
+  hasPhotoAccess?: () => Promise<{ granted: boolean; limited: boolean }>;
+  shouldShowPermissionRationale?: (permission: string) => Promise<boolean>;
+  restartCallStateObserver?: () => Promise<boolean>;
+  getLocationProvidersState?: () => Promise<NativeLocationProvidersState>;
+  getNativeLastKnownLocation?: (maxAgeMs?: number) => Promise<NativeLocationFix | null>;
+  getNativeFreshLocation?: (timeoutMs?: number) => Promise<NativeLocationFix>;
+  reverseGeocodeNative?: (
+    lat: number,
+    lng: number,
+  ) => Promise<{
+    found: boolean;
+    city?: string;
+    district?: string;
+    address?: string;
+    poiName?: string;
+  } | null>;
+  startNativeLocationWatch?: (minDistanceMeters?: number, minTimeMs?: number) => Promise<boolean>;
+  stopNativeLocationWatch?: () => Promise<boolean>;
+  addListener?: (
+    eventName: 'onNativeLocationUpdate',
+    listener: (fix: NativeLocationFix) => void,
+  ) => { remove: () => void };
+};
+
+export type NativeLocationFix = {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  lat?: number;
+  lng?: number;
+  accuracy?: number | null;
+  timestamp?: number;
+  ageMs?: number;
+  provider?: string;
+  source?: 'native_live' | 'last_known' | 'native_watch';
+  providers?: string[];
+};
+
+export type NativeLocationProvidersState = {
+  servicesEnabled: boolean;
+  gpsEnabled: boolean;
+  networkEnabled: boolean;
+  fusedEnabled: boolean;
+  passiveEnabled: boolean;
+  fineGranted: boolean;
+  coarseGranted: boolean;
+  backgroundGranted: boolean;
+  watching: boolean;
+};
+
+export type HealthConnectStatus = {
+  available: boolean;
+  status: 'granted' | 'partial' | 'denied' | 'unavailable' | 'update_required';
+  granted: string[];
+  required: string[];
+  missing: string[];
+  hasAll: boolean;
+  hasAny: boolean;
 };
 
 function loadNativeAgent(): NativeAgent | null {
@@ -462,6 +521,176 @@ export async function hasHealthConnectPermissions(): Promise<boolean> {
   }
 }
 
+/** Detailed Health Connect availability and scope breakdown. */
+export async function getHealthConnectStatus(): Promise<HealthConnectStatus> {
+  const agent = loadNativeAgent();
+  if (!agent) {
+    return {
+      available: false,
+      status: 'unavailable',
+      granted: [],
+      required: [],
+      missing: [],
+      hasAll: false,
+      hasAny: false,
+    };
+  }
+  try {
+    if (typeof agent.getHealthConnectStatus === 'function') {
+      return await agent.getHealthConnectStatus();
+    }
+    const available = await isHealthConnectAvailable();
+    if (!available) {
+      return {
+        available: false,
+        status: 'unavailable',
+        granted: [],
+        required: [],
+        missing: [],
+        hasAll: false,
+        hasAny: false,
+      };
+    }
+    const granted = await hasHealthConnectPermissions();
+    return {
+      available: true,
+      status: granted ? 'granted' : 'denied',
+      granted: [],
+      required: [],
+      missing: [],
+      hasAll: granted,
+      hasAny: granted,
+    };
+  } catch {
+    return {
+      available: false,
+      status: 'unavailable',
+      granted: [],
+      required: [],
+      missing: [],
+      hasAll: false,
+      hasAny: false,
+    };
+  }
+}
+
+/** Photo / screenshot read access, including Android 14+ partial access. */
+export async function hasPhotoAccess(): Promise<{ granted: boolean; limited: boolean } | null> {
+  const agent = loadNativeAgent();
+  if (!agent?.hasPhotoAccess) return null;
+  try {
+    return await agent.hasPhotoAccess();
+  } catch {
+    return null;
+  }
+}
+
+export async function shouldShowPermissionRationale(permission: string): Promise<boolean> {
+  const agent = loadNativeAgent();
+  if (!agent?.shouldShowPermissionRationale) return false;
+  try {
+    return await agent.shouldShowPermissionRationale(permission);
+  } catch {
+    return false;
+  }
+}
+
+export async function restartCallStateObserver(): Promise<boolean> {
+  const agent = loadNativeAgent();
+  if (!agent?.restartCallStateObserver) return false;
+  try {
+    return await agent.restartCallStateObserver();
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// GMS-free native Android location
+// ---------------------------------------------------------------------------
+
+export async function getLocationProvidersState(): Promise<NativeLocationProvidersState | null> {
+  const agent = loadNativeAgent();
+  if (!agent?.getLocationProvidersState) return null;
+  try {
+    return await agent.getLocationProvidersState();
+  } catch {
+    return null;
+  }
+}
+
+export async function getNativeLastKnownLocation(maxAgeMs = 30 * 60_000): Promise<NativeLocationFix | null> {
+  const agent = loadNativeAgent();
+  if (!agent?.getNativeLastKnownLocation) return null;
+  try {
+    return await agent.getNativeLastKnownLocation(maxAgeMs);
+  } catch {
+    return null;
+  }
+}
+
+export async function getNativeFreshLocation(timeoutMs = 10_000): Promise<NativeLocationFix | null> {
+  const agent = loadNativeAgent();
+  if (!agent?.getNativeFreshLocation) return null;
+  try {
+    return await agent.getNativeFreshLocation(timeoutMs);
+  } catch {
+    return null;
+  }
+}
+
+export async function reverseGeocodeNative(lat: number, lng: number): Promise<{
+  found: boolean;
+  city?: string;
+  district?: string;
+  address?: string;
+  poiName?: string;
+} | null> {
+  const agent = loadNativeAgent();
+  if (!agent?.reverseGeocodeNative) return null;
+  try {
+    return await agent.reverseGeocodeNative(lat, lng);
+  } catch {
+    return null;
+  }
+}
+
+export async function startNativeLocationWatch(
+  minDistanceMeters = 80,
+  minTimeMs = 60_000,
+): Promise<boolean> {
+  const agent = loadNativeAgent();
+  if (!agent?.startNativeLocationWatch) return false;
+  try {
+    return await agent.startNativeLocationWatch(minDistanceMeters, minTimeMs);
+  } catch {
+    return false;
+  }
+}
+
+export async function stopNativeLocationWatch(): Promise<boolean> {
+  const agent = loadNativeAgent();
+  if (!agent?.stopNativeLocationWatch) return false;
+  try {
+    return await agent.stopNativeLocationWatch();
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeNativeLocationUpdates(
+  listener: (fix: NativeLocationFix) => void,
+): () => void {
+  const agent = loadNativeAgent();
+  if (!agent?.addListener) return () => undefined;
+  try {
+    const subscription = agent.addListener('onNativeLocationUpdate', listener);
+    return () => subscription.remove();
+  } catch {
+    return () => undefined;
+  }
+}
+
 /** Opens Health Connect's permission screen; resolves false when unavailable. */
 export async function requestHealthConnectPermissions(): Promise<boolean> {
   const agent = loadNativeAgent();
@@ -503,7 +732,8 @@ export async function readHealthConnect(): Promise<HealthReading> {
   try {
     const stepsReader = (agent as { readStepsToday?: () => Promise<number | null> }).readStepsToday;
     const hrvReader = (agent as { readHrv?: () => Promise<number | null> }).readHrv;
-    const [sleepHours, restingHeartRate, stepsToday, hrvMs] = await Promise.all([
+    const [status, sleepHours, restingHeartRate, stepsToday, hrvMs] = await Promise.all([
+      getHealthConnectStatus(),
       agent.readSleepHours(),
       agent.readRestingHeartRate?.() ?? Promise.resolve(null),
       // Optional: an older native build without these methods simply reports
@@ -512,12 +742,8 @@ export async function readHealthConnect(): Promise<HealthReading> {
       hrvReader ? hrvReader() : Promise.resolve(null),
     ]);
     return {
-      available: true,
-      permitted:
-        sleepHours !== null ||
-        restingHeartRate !== null ||
-        stepsToday !== null ||
-        hrvMs !== null,
+      available: status.available,
+      permitted: status.hasAny || sleepHours !== null || restingHeartRate !== null || stepsToday !== null || hrvMs !== null,
       sleepHours,
       restingHeartRate,
       stepsToday,

@@ -1,3 +1,4 @@
+import { normalizePermissionKey } from '@/src/services/permissions/catalog';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import type { PermissionCardPayload } from '@/src/types/muse';
 
@@ -20,33 +21,53 @@ const REPLAYABLE_TOOLS = new Set([
   'device.read_recent_screenshot',
 ]);
 
+const DEDUPE_WINDOW_MS = 5 * 60_000;
+
 /**
- * Appends a local permission card to the main thread.
- *
- * The server never sends this kind: it exists only when a device tool failed on
- * a missing grant, and it carries the exact failed call so the card can replay
- * it once the permission is on.
+ * Appends a local permission card to the active thread, deduplicating against
+ * any recent pending card for the same permission so model retries never spam
+ * identical cards into the transcript.
  */
 export function promptPermission(input: {
   permission: PermissionCardPayload['permission'];
   title: string;
   reason: string;
   retry?: { tool: string; args: Record<string, unknown>; requiresUserConfirm?: boolean };
+  threadId?: string;
 }): string {
-  const id = `perm-${input.permission}-${Date.now()}`;
+  const normalized = normalizePermissionKey(input.permission);
+  const store = useMuseStore.getState();
+  const threadId = input.threadId ?? store.activeThreadId ?? 'main';
+
+  const now = Date.now();
+  const existing = [...store.messages]
+    .reverse()
+    .find(
+      (message) =>
+        message.threadId === threadId &&
+        message.kind === 'permission_card' &&
+        message.permission &&
+        message.permission.status === 'pending' &&
+        normalizePermissionKey(message.permission.permission) === normalized &&
+        now - new Date(message.createdAt).getTime() < DEDUPE_WINDOW_MS,
+    );
+  if (existing) return existing.id;
+
+  const id = `perm-${normalized}-${now}`;
   const createdAt = new Date().toISOString();
   const retry =
     input.retry && REPLAYABLE_TOOLS.has(input.retry.tool) ? input.retry : undefined;
-  useMuseStore.getState().addMessage({
+
+  store.addMessage({
     id,
-    threadId: 'main',
+    threadId,
     role: 'agent',
     kind: 'permission_card',
     content: input.title,
     createdAt,
     deliveryState: 'sent',
     permission: {
-      permission: input.permission,
+      permission: normalized,
       title: input.title,
       reason: input.reason,
       status: 'pending',

@@ -1,18 +1,23 @@
 import * as Battery from 'expo-battery';
 import * as Calendar from 'expo-calendar';
 import * as Clipboard from 'expo-clipboard';
-import * as Location from 'expo-location';
 import * as Network from 'expo-network';
 import { Platform } from 'react-native';
 
 import { mergeSnapshot } from '@/src/services/context/ContextEngine';
 import { pushContextSnapshot } from '@/src/services/context/ContextSync';
-import { getCallState } from '@/src/services/device/nativeAgent';
-import { getBestAvailablePosition, syncHealthSnapshot } from '@/src/services/device/liveSensors';
-import { syncMotionSnapshot } from '@/src/services/context/MotionTracker';
 import { resolveLocation } from '@/src/services/context/amapClient';
+import { distanceMeters } from '@/src/services/context/geo';
+import { evaluateLocationTransition, matchSavedGeofence } from '@/src/services/context/locationTransitions';
+import { syncMotionSnapshot } from '@/src/services/context/MotionTracker';
+import {
+  getBestAvailablePosition,
+  hasForegroundLocationGrant,
+  syncHealthSnapshot,
+} from '@/src/services/device/liveSensors';
+import { getCallState, reverseGeocodeNative } from '@/src/services/device/nativeAgent';
 import { useContextStore } from '@/src/store/useContextStore';
-import type { LiveContextSnapshot } from '@/src/types/context';
+import type { LiveContextSnapshot, PlaceSemanticTag } from '@/src/types/context';
 
 export type SensorSyncResult = {
   ok: boolean;
@@ -20,7 +25,17 @@ export type SensorSyncResult = {
   message: string;
 };
 
-export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
+/**
+ * Syncs live hardware sensors, GMS-free native location, address resolution,
+ * local geofence transitions, health, calendar, and device permission summary.
+ */
+export async function syncDeviceSnapshot(
+  options: {
+    forceFreshLocation?: boolean;
+    /** Pre-acquired coordinate (e.g. from native LocationManager watch callback). */
+    overrideFix?: { lat: number; lng: number; accuracyM?: number; provider?: string };
+  } = {},
+): Promise<SensorSyncResult> {
   if (Platform.OS === 'web') {
     return { ok: false, patch: {}, message: 'Web 预览无法读取原生传感器' };
   }
@@ -37,8 +52,6 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
     const level = batteryResult.value.batteryLevel;
     patch.device = {
       ...state.snapshot.device,
-      // `-1` means the platform could not read a level; keep whatever we had
-      // rather than storing a negative percentage.
       ...(typeof level === 'number' && level >= 0 ? { batteryLevel: level } : {}),
       isCharging: batteryResult.value.batteryState === Battery.BatteryState.CHARGING,
       lowPowerMode: batteryResult.value.lowPowerMode ?? false,
@@ -49,13 +62,15 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
     const type = networkResult.value.type;
     patch.device = {
       ...(patch.device ?? state.snapshot.device),
-      networkType: type === Network.NetworkStateType.WIFI ? 'wifi' : type === Network.NetworkStateType.CELLULAR ? 'cellular' : 'offline',
+      networkType:
+        type === Network.NetworkStateType.WIFI
+          ? 'wifi'
+          : type === Network.NetworkStateType.CELLULAR
+            ? 'cellular'
+            : 'offline',
     };
   }
 
-  // Call state comes from the native telephony bridge. It feeds the proactive
-  // silence gate: a ringing or active call is the one context where Muse must
-  // stay quiet.
   if (Platform.OS === 'android') {
     const call = await getCallState();
     patch.device = {
@@ -64,63 +79,140 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
     };
   }
 
-  if (state.settings.locationPrecision !== 'off') {
+  // --- Location acquisition + reverse geocode + proactive transitions -------
+  if (state.settings.locationPrecision !== 'off' && !state.settings.hiddenMode) {
     try {
-      // Read-only check: cold start must not raise a permission dialog. The
-      // onboarding/sensing switches are the only places that request a grant.
-      const permission = await Location.getForegroundPermissionsAsync();
-      if (permission.granted) {
-        // Bounded read with a last-known fallback: a cold GPS start indoors
-        // used to stall this path until the platform gave up, so the snapshot
-        // never got a city for the rest of the session.
-        const position = await getBestAvailablePosition();
-        if (position) {
-          // The coordinate is ALWAYS sent for resolution, even when the user
-          // chose "city only": reverse geocoding is how the city is obtained in
-          // the first place, so withholding it made nearby search impossible.
-          // What the user restricts is *persistence*, not the lookup — the
-          // shape stored below decides that.
-          const resolved = await resolveLocation({
-            lat: position.coords.latitude,
-            lng: position.coords.longitude,
+      const granted = await hasForegroundLocationGrant();
+      if (granted) {
+        let fix = options.overrideFix ?? null;
+        if (!fix) {
+          const position = await getBestAvailablePosition({
+            forceFresh: options.forceFreshLocation,
+          });
+          if (position) {
+            fix = {
+              lat: position.coords.latitude,
+              lng: position.coords.longitude,
+              accuracyM: position.coords.accuracy ?? undefined,
+              provider: position.provider,
+            };
+          }
+        }
+
+        if (fix) {
+          const prevLoc = state.snapshot.location;
+          const movedFromPrev =
+            prevLoc?.lat !== undefined && prevLoc?.lng !== undefined
+              ? distanceMeters({ lat: prevLoc.lat, lng: prevLoc.lng }, { lat: fix.lat, lng: fix.lng })
+              : Number.POSITIVE_INFINITY;
+
+          // Match user's own saved geofence locally first (instant, works offline!)
+          const localFence = matchSavedGeofence(fix.lat, fix.lng);
+
+          // Avoid burning Amap quota when stationary within 80m and city already known.
+          let resolved: {
+            city?: string;
+            district?: string;
+            address?: string;
+            poiName?: string;
+            placeTag?: PlaceSemanticTag;
+          } | null = null;
+
+          const needsGeocode =
+            options.forceFreshLocation ||
+            !prevLoc?.city ||
+            !prevLoc?.placeName ||
+            movedFromPrev >= 80;
+
+          if (needsGeocode) {
+            const amap = await resolveLocation({ lat: fix.lat, lng: fix.lng }).catch(() => null);
+            if (amap?.found) {
+              resolved = {
+                city: amap.city,
+                district: amap.district,
+                address: amap.address,
+                poiName: amap.poiName,
+                placeTag: amap.placeTag,
+              };
+            } else if (Platform.OS === 'android') {
+              const nativeGeo = await reverseGeocodeNative(fix.lat, fix.lng).catch(() => null);
+              if (nativeGeo?.found) {
+                resolved = {
+                  city: nativeGeo.city,
+                  district: nativeGeo.district,
+                  address: nativeGeo.address,
+                  poiName: nativeGeo.poiName,
+                };
+              }
+            }
+          }
+
+          // Preserve previous resolved address if we barely moved and geocoder had a hiccup.
+          const preservePrev = !resolved && movedFromPrev < 250;
+          const city = resolved?.city ?? (preservePrev ? prevLoc?.city : undefined);
+          const district = resolved?.district ?? (preservePrev ? prevLoc?.district : undefined);
+          const address = resolved?.address ?? (preservePrev ? prevLoc?.address : undefined);
+          const placeName =
+            localFence?.fence.label ??
+            resolved?.poiName ??
+            resolved?.address ??
+            (preservePrev ? prevLoc?.placeName : undefined);
+          const placeTag =
+            localFence?.fence.tag ??
+            resolved?.placeTag ??
+            (preservePrev ? prevLoc?.placeTag : undefined) ??
+            'unknown';
+
+          const transition = await evaluateLocationTransition({
+            lat: fix.lat,
+            lng: fix.lng,
+            accuracyM: fix.accuracyM,
+            city,
+            district,
+            placeTag,
+            placeName,
           });
 
           const precision = state.settings.locationPrecision;
           patch.location = {
             precision,
-            // Only `exact` keeps the raw coordinate in the snapshot. `city`
-            // keeps the resolved city/district and drops lat/lng entirely.
-            lat: precision === 'exact' ? position.coords.latitude : undefined,
-            lng: precision === 'exact' ? position.coords.longitude : undefined,
-            placeTag: resolved?.placeTag ?? 'unknown',
-            placeName: resolved?.poiName ?? resolved?.address,
-            city: resolved?.city,
-            district: resolved?.district,
-            isMoving: false,
+            lat: precision === 'exact' ? fix.lat : undefined,
+            lng: precision === 'exact' ? fix.lng : undefined,
+            accuracyM: fix.accuracyM ? Math.round(fix.accuracyM) : undefined,
+            provider: fix.provider,
+            address,
+            placeTag: transition.matchedFence?.tag ?? placeTag,
+            placeName: transition.matchedFence?.label ?? placeName,
+            city,
+            district,
+            isMoving: transition.isMoving,
+            fixedAt: new Date().toISOString(),
           };
         }
       }
-    } catch {
-      // Permission can be denied; keep the rest of the snapshot.
+    } catch (error) {
+      console.warn('[sensorHub] location sync failed', error);
     }
   } else {
-    // Turning location off must also drop what was already stored, otherwise the
-    // next snapshot push would keep uploading the last known coordinate.
     patch.location = {
       precision: 'off',
       placeTag: 'unknown',
       isMoving: false,
       lat: undefined,
       lng: undefined,
+      accuracyM: undefined,
+      provider: undefined,
+      address: undefined,
       city: undefined,
       district: undefined,
       placeName: undefined,
+      fixedAt: undefined,
     };
   }
 
-  if (state.settings.calendar) {
+  // --- Calendar -------------------------------------------------------------
+  if (state.settings.calendar && !state.settings.hiddenMode) {
     try {
-      // Same rule as location: never request from a background sync.
       const permission = await Calendar.getCalendarPermissionsAsync();
       if (permission.granted) {
         const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
@@ -145,33 +237,44 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
     }
   }
 
-  // Steps and activity are their own subsystem: they need a rolling ledger and
-  // a platform split (see MotionTracker), so they report a patch rather than
-  // being queried inline here.
-  try {
-    const motion = await syncMotionSnapshot();
-    if (motion.ok) Object.assign(patch, motion.patch);
-  } catch (error) {
-    console.warn('[sensorHub] motion sync failed', error);
+  // --- Motion ---------------------------------------------------------------
+  if (state.settings.motion && !state.settings.hiddenMode) {
+    try {
+      const motion = await syncMotionSnapshot();
+      if (motion.ok) Object.assign(patch, motion.patch);
+    } catch (error) {
+      console.warn('[sensorHub] motion sync failed', error);
+    }
   }
 
-  // Health comes from Health Connect and only when the user enabled it; the
-  // snapshot's health block used to be written exclusively by the Dev Simulator.
-  if (state.settings.health) {
+  // --- Health Connect -------------------------------------------------------
+  if (state.settings.health && !state.settings.hiddenMode) {
     try {
       const health = await syncHealthSnapshot();
       if (health.updated) {
         patch.health = {
           ...(patch.health ?? state.snapshot.health),
           ...(health.sleepHours !== undefined ? { lastNightSleepHours: health.sleepHours } : {}),
-          ...(health.restingHeartRate !== undefined
-            ? { restingHeartRate: health.restingHeartRate }
-            : {}),
+          ...(health.restingHeartRate !== undefined ? { restingHeartRate: health.restingHeartRate } : {}),
+          ...(health.hrvMs !== undefined ? { hrvMs: health.hrvMs } : {}),
+          ...(health.stepsToday !== undefined ? { stepsToday: health.stepsToday } : {}),
         };
       }
     } catch (error) {
       console.warn('[sensorHub] health sync failed', error);
     }
+  }
+
+  // --- Truthful permission capability summary for the cloud brain -----------
+  try {
+    // Lazy require avoids a circular import between orchestrator -> SensorHub -> orchestrator.
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { collectDevicePermissionSummary } = require('@/src/services/permissions/orchestrator') as {
+      collectDevicePermissionSummary: () => Promise<LiveContextSnapshot['permissions']>;
+    };
+    patch.permissions = await collectDevicePermissionSummary();
+  } catch {
+    // Non-fatal.
   }
 
   const snapshot = mergeSnapshot(state.snapshot, patch);
@@ -180,19 +283,20 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
     sync: { online: true, pending: state.events.length, lastSyncedAt: new Date().toISOString() },
   });
 
-  // The cloud copy is what the agent reads when it calls resolve_location. A
-  // sensor sync used to stop at the local store, so the backend kept the last
-  // snapshot it had (often a city-only fix from before the user chose exact).
   void pushContextSnapshot();
+
+  const locSummary = snapshot.location?.placeName
+    ? `${snapshot.location.city ?? ''}${snapshot.location.placeName ? `·${snapshot.location.placeName}` : ''}`
+    : snapshot.location?.city ?? (snapshot.location?.lat ? '已获取坐标' : '未定位');
 
   return {
     ok: true,
     patch,
-    message: `电量 ${
+    message: `位置 ${locSummary} · 电量 ${
       snapshot.device.batteryLevel === undefined
         ? '未知'
         : `${Math.round(snapshot.device.batteryLevel * 100)}%`
-    } · ${snapshot.device.networkType} · 运动 ${snapshot.motion?.currentActivity ?? 'unknown'} · ${snapshot.motion?.todaySteps ?? 0} 步`,
+    } · ${snapshot.device.networkType} · ${snapshot.motion?.todaySteps ?? 0} 步`,
   };
 }
 

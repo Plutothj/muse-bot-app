@@ -600,18 +600,32 @@ export function TextButton({
   label,
   onPress,
   tone = 'accent',
+  disabled,
   style,
 }: {
   label: string;
   onPress: () => void;
   tone?: 'accent' | 'muted' | 'danger';
+  disabled?: boolean;
   style?: StyleProp<TextStyle>;
 }) {
   const palette = useSpecPalette();
+  const [pressed, setPressed] = useState(false);
   const color =
     tone === 'danger' ? palette.statusDanger : tone === 'muted' ? palette.textSecondary : palette.accentPrimary;
   return (
-    <Pressable accessibilityRole="button" onPress={onPress} hitSlop={8}>
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
+      onPress={() => {
+        if (disabled) return;
+        Haptics.selectionAsync();
+        onPress();
+      }}
+      hitSlop={8}
+      style={{ opacity: disabled ? 0.45 : pressed ? 0.6 : 1 }}>
       <Text style={[{ fontSize: 13, fontWeight: '600', color }, style]}>{label}</Text>
     </Pressable>
   );

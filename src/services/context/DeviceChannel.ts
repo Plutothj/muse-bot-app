@@ -138,7 +138,11 @@ class DeviceChannel {
             call.tool === 'device.search_contact'
               ? redactContactNames(result.message)
               : result.message;
-          this.reportCallResult(call.callId, { ...result, message: redactPII(withNames) });
+          this.reportCallResult(call.callId, {
+            ok: result.ok,
+            message: redactPII(withNames),
+            data: result.data,
+          });
         } catch (error) {
           this.reportCallResult(call.callId, {
             ok: false,
@@ -170,10 +174,10 @@ class DeviceChannel {
     };
   }
 
-  /** Returns the tool's answer to the waiting cloud promise. */
+  /** Returns the tool's answer (including structured data or error) to the waiting cloud promise. */
   private reportCallResult(
     callId: string,
-    result: { ok: boolean; message?: string; error?: string },
+    result: { ok: boolean; message?: string; error?: string; data?: Record<string, unknown> },
   ) {
     try {
       this.socket?.send(
@@ -181,7 +185,11 @@ class DeviceChannel {
           type: 'tool_result',
           callId,
           ok: result.ok,
-          result: { message: result.message ?? '' },
+          ...(result.error ? { error: result.error } : {}),
+          result: {
+            message: result.message ?? result.error ?? '',
+            ...(result.data ? { data: result.data } : {}),
+          },
         }),
       );
     } catch {

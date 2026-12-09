@@ -44,12 +44,20 @@ export async function flushContextEvents(): Promise<{ ok: boolean; sent: number 
   // Source of truth is SQLite: MMKV held the queue in one array that was
   // rewritten on every append and hard-truncated at 200, so events were lost.
   const queued = await listContextEvents(MAX_BATCH);
-  const batch = queued.map((item) => ({
-    eventId: item.eventId,
-    type: item.type,
-    occurredAt: item.occurredAt,
-    payload: item.payload,
-  }));
+  const batch = queued.map((item) => {
+    // Preserve snapshotDelta packed under `__snapshotDelta` so cloud ingest
+    // receives both the semantic event and its location/state delta.
+    const { __snapshotDelta, ...cleanPayload } = (item.payload ?? {}) as Record<string, unknown>;
+    return {
+      eventId: item.eventId,
+      type: item.type,
+      occurredAt: item.occurredAt,
+      payload: cleanPayload,
+      ...(__snapshotDelta && typeof __snapshotDelta === 'object'
+        ? { snapshotDelta: __snapshotDelta }
+        : {}),
+    };
+  });
   if (batch.length === 0) {
     // Keep the badge honest even when the queue drained earlier.
     if (state.sync.pending !== 0) {
@@ -127,13 +135,19 @@ export function recordContextEvent(events: ContextEventEnvelope[]): void {
     sync: { ...prev.sync, pending: prev.events.length + events.length },
   }));
 
-  // Persist first, then flush: a crash between the two loses nothing.
+  // Persist first (preserving snapshotDelta), then flush immediately.
   void (async () => {
     for (const event of events) {
+      const payloadWithDelta: Record<string, unknown> = {
+        ...(event.payload ?? {}),
+        ...(event.snapshotDelta && Object.keys(event.snapshotDelta).length > 0
+          ? { __snapshotDelta: event.snapshotDelta }
+          : {}),
+      };
       await enqueueContextEvent({
         eventId: event.eventId,
         type: event.type,
-        payload: (event.payload ?? {}) as Record<string, unknown>,
+        payload: payloadWithDelta,
         occurredAt: event.occurredAt,
       });
     }

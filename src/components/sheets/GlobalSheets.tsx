@@ -3,22 +3,32 @@ import { useMemo, useRef } from 'react';
 
 import { ActivitySheet } from '@/src/components/ActivitySheet';
 import { SideChatSheet } from '@/src/components/SideChatSheet';
+import {
+  PermissionPrimerSheet,
+  type PermissionPrimerHandle,
+} from '@/src/components/permissions/PermissionPrimerSheet';
+import {
+  PermissionWizardSheet,
+  type PermissionWizardHandle,
+} from '@/src/components/permissions/PermissionWizardSheet';
 import { SheetBusContext, type SheetBus } from '@/src/components/sheets/sheetBus';
 
 /**
- * Mounts the activity console and the side chat once, above the router.
- *
- * Both sheets are opened from the page header on almost every screen; mounting
- * them per screen would duplicate their queries and their modal host.
+ * Mounts global sheets once above the router: Activity, SideChat,
+ * Pre-Permission Primer, and the Step-by-Step Permission Wizard.
  */
 export function GlobalSheetsProvider({ children }: { children: React.ReactNode }) {
   const activityRef = useRef<BottomSheetModal>(null);
   const sideChatRef = useRef<BottomSheetModal>(null);
+  const primerRef = useRef<PermissionPrimerHandle>(null);
+  const wizardRef = useRef<PermissionWizardHandle>(null);
 
   const bus = useMemo<SheetBus>(
     () => ({
       openActivity: () => activityRef.current?.present(),
       openSideChat: () => sideChatRef.current?.present(),
+      openPermissionPrimer: (key, options) => primerRef.current?.open(key, options),
+      openPermissionWizard: (options) => wizardRef.current?.open(options),
     }),
     [],
   );
@@ -28,6 +38,8 @@ export function GlobalSheetsProvider({ children }: { children: React.ReactNode }
       {children}
       <ActivitySheet ref={activityRef} />
       <SideChatSheet ref={sideChatRef} />
+      <PermissionPrimerSheet ref={primerRef} />
+      <PermissionWizardSheet ref={wizardRef} />
     </SheetBusContext.Provider>
   );
 }

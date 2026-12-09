@@ -43,6 +43,7 @@ import {
 import Animated, { LinearTransition } from 'react-native-reanimated';
 
 import { useColorScheme } from '@/components/useColorScheme';
+import { useSheetBus } from '@/src/components/sheets/sheetBus';
 import { LayoutMetrics, useComposerBlurTarget, useComposerUi } from './ComposerUi';
 import { FlatRadii, useFlatPalette } from '@/src/theme/flat';
 import { MotionPresets } from '@/src/theme/motion';
@@ -155,6 +156,7 @@ export function MultiFunctionalComposer({
   onToggleShareRoute,
 }: Props) {
   const palette = useFlatPalette();
+  const sheets = useSheetBus();
   const isDark = useColorScheme() === 'dark';
   const blurTarget = useComposerBlurTarget();
   const ui = useComposerUi();
@@ -331,8 +333,11 @@ export function MultiFunctionalComposer({
     const start = (async () => {
       const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
       if (!permission.granted) {
-        setDictationError('未授予麦克风权限');
+        setDictationError('未授予麦克风权限，点击此处查看授权引导');
         holdingRef.current = false;
+        sheets.openPermissionPrimer('microphone', {
+          reasonOverride: '按住说话需要使用麦克风权限，开启后即可实时语音转文字。',
+        });
         return;
       }
 
@@ -639,7 +644,12 @@ export function MultiFunctionalComposer({
           the composer to typing and the mic tap looked like it did nothing. */}
       {dictationError ? (
         <Pressable
-          onPress={() => setDictationError(null)}
+          onPress={() => {
+            if (dictationError.includes('麦克风权限')) {
+              sheets.openPermissionPrimer('microphone');
+            }
+            setDictationError(null);
+          }}
           style={[styles.dictationError, { backgroundColor: palette.warningSoft }]}>
           <Text style={{ color: palette.danger, fontSize: 12 }} numberOfLines={2}>
             {dictationError}（点击关闭）

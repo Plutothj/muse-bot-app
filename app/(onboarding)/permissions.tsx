@@ -1,10 +1,13 @@
+import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
+import { ShieldCheck } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, AppState, Text, View } from 'react-native';
+import { AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { OnboardingShell } from '@/src/components/onboarding/OnboardingShell';
+import { PermissionIcon } from '@/src/components/permissions/PermissionIcon';
+import { useSheetBus } from '@/src/components/sheets/sheetBus';
 import {
-  ListRow,
   PrimaryButton,
   SpecSwitch,
   TextButton,
@@ -12,56 +15,37 @@ import {
   useSpecPalette,
 } from '@/src/components/ui/spec';
 import {
-  applyGrantToSensing,
-  checkPermission,
-  requestPermission,
+  ONBOARDING_PERMISSION_KEYS,
+  PERMISSION_BY_KEY,
+  inspectPermission,
+  isPermissionUsable,
+  type PermissionCheckResult,
   type PermissionKey,
 } from '@/src/services/permissions/orchestrator';
+import { useContextStore } from '@/src/store/useContextStore';
 import { loadOnboarding, saveOnboarding } from '@/src/store/useOnboardingStore';
 
 /**
- * 引导 3 · 权限授权 — one continuous pass for the runtime grants, plus the two
- * system-page grants, and the switch reflects the real OS state (not the tap).
+ * 引导 3 · 渐进权限开启
+ *
+ * - Never ambushes on screen mount (zero cold-start dialogs);
+ * - Every card opens our Pre-Permission Primer so the user always knows why and
+ *   how before an OS dialog or settings screen appears;
+ * - Toggling an already-granted switch OFF opens the Primer with a clear path to
+ *   system settings instead of wrongly re-requesting the permission;
+ * - "分步一键引导" opens the Stepper Wizard so users can grant or skip cleanly.
  */
-
-type RowKey = 'location' | 'calendar' | 'health' | 'notifications' | 'accessibility';
-
-const ITEMS: Array<{
-  key: RowKey;
-  title: string;
-  description: string;
-}> = [
-  { key: 'location', title: '精确位置', description: '实时路况反推与周边检索' },
-  { key: 'calendar', title: '日历与闹钟', description: '自动核对冲突并落地提醒' },
-  { key: 'health', title: 'Health Connect', description: '睡眠、步数、心率与 HRV' },
-  { key: 'notifications', title: '通知提醒', description: '航班变化与待审批事项触达' },
-  { key: 'accessibility', title: '无障碍跨 App 自动化', description: '代操作无开放 API 的应用，发送前硬拦截' },
-];
-
 export default function PermissionsScreen() {
   const palette = useSpecPalette();
+  const sheets = useSheetBus();
   const initial = loadOnboarding();
-  const [enabled, setEnabled] = useState<Record<RowKey, boolean>>({
-    location: false,
-    calendar: false,
-    health: false,
-    notifications: false,
-    accessibility: false,
-  });
-  const [busy, setBusy] = useState(false);
+  const [checks, setChecks] = useState<Partial<Record<PermissionKey, PermissionCheckResult>>>({});
 
   const refresh = useCallback(async () => {
-    const notifications = await import('expo-notifications')
-      .then((module) => module.getPermissionsAsync())
-      .then((permission) => permission.granted)
-      .catch(() => false);
-    const [location, calendar, health, accessibility] = await Promise.all([
-      checkPermission('location'),
-      checkPermission('calendar'),
-      checkPermission('health'),
-      checkPermission('accessibility'),
-    ]);
-    setEnabled({ location, calendar, health, notifications, accessibility });
+    const entries = await Promise.all(
+      ONBOARDING_PERMISSION_KEYS.map(async (key) => [key, await inspectPermission(key)] as const),
+    );
+    setChecks(Object.fromEntries(entries));
   }, []);
 
   useEffect(() => {
@@ -72,99 +56,166 @@ export default function PermissionsScreen() {
     return () => subscription.remove();
   }, [refresh]);
 
-  async function grant(key: RowKey) {
-    if (busy) return;
-    setBusy(true);
-    try {
-      if (key === 'notifications') {
-        const { enableNotifications } = await import('@/src/notifications');
-        const result = await enableNotifications();
-        if (!result.granted) return;
-        if (result.pushError) {
-          console.warn('[onboarding] push registration skipped:', result.pushError);
-        }
-      } else {
-        const result = await requestPermission(key as PermissionKey);
-        if (result.ok) await applyGrantToSensing(key as PermissionKey);
-        if (result.openedSettings) {
-          Alert.alert('已打开系统页面', '完成授权后返回 Muse，开关会自动更新。');
-        }
-      }
-      await refresh();
-    } finally {
-      setBusy(false);
-    }
+  function openItem(key: PermissionKey, tryingToDisable = false) {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    sheets.openPermissionPrimer(key, {
+      reasonOverride: tryingToDisable
+        ? 'Android 系统权限需要到手机系统应用设置中关闭。点下方按钮即可直达管理页。'
+        : undefined,
+      onResolved: () => {
+        void refresh();
+      },
+    });
   }
 
-  /** Chains the three runtime prompts; system-page grants are left to the rows. */
-  async function enableBaseline() {
-    if (busy) return;
-    setBusy(true);
-    try {
-      for (const key of ['location', 'calendar', 'notifications'] as const) {
-        if (key === 'notifications') {
-          const granted = await import('expo-notifications')
-            .then((module) => module.getPermissionsAsync())
-            .then((permission) => permission.granted)
-            .catch(() => false);
-          if (!granted) {
-            const { enableNotifications } = await import('@/src/notifications');
-            await enableNotifications();
-          }
-          continue;
-        }
-        if (await checkPermission(key)) continue;
-        const result = await requestPermission(key);
-        if (result.ok) await applyGrantToSensing(key);
-      }
-      await refresh();
-    } finally {
-      setBusy(false);
-    }
+  function startGuidedWizard() {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    sheets.openPermissionWizard({
+      keys: ONBOARDING_PERMISSION_KEYS,
+      onChange: () => {
+        void refresh();
+      },
+    });
   }
 
   function finish() {
-    saveOnboarding({ permissions: { ...initial.permissions, ...enabled } });
+    const grantedMap: Record<string, boolean> = {};
+    for (const key of ONBOARDING_PERMISSION_KEYS) {
+      const check = checks[key];
+      grantedMap[key] = check ? isPermissionUsable(check.status) : false;
+    }
+
+    // Keep the sensing store strictly aligned with real OS grants so the user
+    // never sees "精确位置" or "日历已开" when permission was skipped.
+    useContextStore.getState().setSettings({
+      locationPrecision: grantedMap.location ? 'exact' : 'off',
+      calendar: Boolean(grantedMap.calendar),
+      motion: Boolean(grantedMap.motion),
+    });
+
+    saveOnboarding({
+      permissions: {
+        ...initial.permissions,
+        ...grantedMap,
+        notifications: Boolean(grantedMap.post_notifications),
+      },
+    });
     router.push('/(onboarding)/ready' as never);
   }
+
+  const grantedCount = ONBOARDING_PERMISSION_KEYS.filter((key) => {
+    const check = checks[key];
+    return check ? isPermissionUsable(check.status) : false;
+  }).length;
 
   return (
     <OnboardingShell
       step={3}
       onBack={() => router.back()}
-      footer={<PrimaryButton label="继续" onPress={finish} />}>
+      footer={
+        <View style={{ gap: 10 }}>
+          <PrimaryButton
+            label={grantedCount > 0 ? `继续（已开 ${grantedCount}/${ONBOARDING_PERMISSION_KEYS.length}）` : '先跳过，稍后再开启'}
+            onPress={finish}
+          />
+          {grantedCount > 0 ? (
+            <View style={{ alignItems: 'center' }}>
+              <TextButton label="更多高级权限可在「设置 → 系统权限中心」随时开启" tone="muted" onPress={finish} />
+            </View>
+          ) : null}
+        </View>
+      }>
       <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
         <View style={{ flex: 1, gap: 6 }}>
-          <Text style={[Typography.pageTitle, { color: palette.textPrimary }]}>开启需要的能力</Text>
+          <Text style={[Typography.pageTitle, { color: palette.textPrimary }]}>开启感知，让它真正懂你</Text>
           <Text style={[Typography.caption, { color: palette.textSecondary }]}>
-            所有权限按需开启，高风险操作执行前都会单独弹窗确认
+            每项开关都先说明用途与隐私边界；无需全开即可进入使用
           </Text>
         </View>
-        <TextButton
-          label={busy ? '处理中…' : '一键开启'}
-          onPress={() => void enableBaseline()}
-          style={{ paddingTop: 6 }}
-        />
+        {Platform.OS === 'android' ? (
+          <TextButton
+            label="分步引导"
+            onPress={startGuidedWizard}
+            style={{ paddingTop: 6 }}
+          />
+        ) : null}
       </View>
 
-      <View>
-        {ITEMS.map((item, index) => (
-          <ListRow
-            key={item.key}
-            last={index === ITEMS.length - 1}
-            title={item.title}
-            description={item.description}
-            onPress={() => void grant(item.key)}
-            right={
+      <View style={{ gap: 10 }}>
+        {ONBOARDING_PERMISSION_KEYS.map((key) => {
+          const meta = PERMISSION_BY_KEY[key];
+          const check = checks[key];
+          const isOn = check ? isPermissionUsable(check.status) : false;
+          const isPartial = check?.status === 'partial';
+
+          return (
+            <Pressable
+              key={key}
+              onPress={() => openItem(key, false)}
+              style={[
+                styles.card,
+                {
+                  backgroundColor: palette.bgSubtle,
+                  borderColor: isOn ? palette.accentPrimary : palette.borderSubtle,
+                },
+              ]}>
+              <PermissionIcon name={meta.icon} tier={meta.tier} size={19} boxSize={40} />
+              <View style={{ flex: 1, gap: 2 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={[Typography.rowTitle, { color: palette.textPrimary }]}>
+                    {meta.title}
+                  </Text>
+                  {isPartial ? (
+                    <View style={[styles.miniPill, { backgroundColor: palette.statusWarnSoft }]}>
+                      <Text style={{ fontSize: 10.5, fontWeight: '600', color: palette.statusWarning }}>
+                        {check?.badge}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text style={[Typography.caption, { color: palette.textSecondary }]} numberOfLines={2}>
+                  {meta.description}
+                </Text>
+              </View>
               <SpecSwitch
-                value={enabled[item.key]}
-                accessibilityLabel={item.title}
-                onChange={() => void grant(item.key)}
+                value={isOn}
+                accessibilityLabel={meta.title}
+                onChange={(nextValue) => openItem(key, !nextValue)}
               />
-            }
-          />
-        ))}
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <View style={[styles.privacyNote, { backgroundColor: palette.bgSubtle }]}>
+        <ShieldCheck size={15} color={palette.accentPrimary} style={{ marginTop: 1 }} />
+        <Text style={[Typography.caption, { flex: 1, color: palette.textSecondary }]}>
+          敏感操作（发短信、拨号、删改日程、跨 App 支付）执行前都会强制弹出结构化审批卡，未经你点头绝不执行。
+        </Text>
       </View>
     </OnboardingShell>
   );
 }
+
+const styles = StyleSheet.create({
+  card: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  miniPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 99,
+  },
+  privacyNote: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    padding: 12,
+    borderRadius: 14,
+  },
+});

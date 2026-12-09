@@ -201,22 +201,30 @@ export interface ArtifactRef {
 
 export type PermissionCardPayload = {
   permission:
+    | 'post_notifications'
     | 'location'
     | 'calendar'
-    | 'health'
-    | 'notifications'
-    | 'accessibility'
-    | 'usage'
     | 'battery'
+    | 'motion'
+    | 'health'
+    | 'notification_listener'
+    | 'notifications' // legacy alias for notification_listener
+    | 'usage'
+    | 'contacts'
+    | 'microphone'
+    | 'camera'
+    | 'accessibility'
     | 'comms'
     | 'call_log'
     | 'photos';
   title: string;
   reason: string;
   status: 'pending' | 'granted' | 'dismissed';
+  /** Persisted replay outcome so scrolling away never resets the card. */
+  resultText?: string;
   /**
    * The exact call that failed on a missing grant. Only read-only tools are
-   * replayed: a write would skip the approval the original turn never got.
+   * replayed automatically: a write would skip the approval the original turn never got.
    */
   retry?: { tool: string; args: Record<string, unknown>; requiresUserConfirm?: boolean };
   createdAt: string;

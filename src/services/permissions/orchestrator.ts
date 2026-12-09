@@ -1,314 +1,1158 @@
+import { requestRecordingPermissionsAsync, getRecordingPermissionsAsync } from 'expo-audio';
 import * as Calendar from 'expo-calendar';
+import * as Contacts from 'expo-contacts';
+import * as ImagePicker from 'expo-image-picker';
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as Location from 'expo-location';
-import { PermissionsAndroid, Platform } from 'react-native';
+import * as Notifications from 'expo-notifications';
+import { Linking, PermissionsAndroid, Platform } from 'react-native';
+import { createMMKV } from 'react-native-mmkv';
 
 import { APP_PACKAGE } from '@/src/constants/app';
+import { enableNotifications } from '@/src/notifications';
 import { syncDeviceSnapshot } from '@/src/services/context/SensorHub';
 import {
+  getHealthConnectStatus,
   getTelephonyPermissionState,
   hasAccessibilityEnabled,
-  hasHealthConnectPermissions,
   hasNotificationAccess,
+  hasPhotoAccess,
   hasUsageAccess,
-  isHealthConnectAvailable,
   isIgnoringBatteryOptimizations,
   requestHealthConnectPermissions,
+  restartCallStateObserver,
+  shouldShowPermissionRationale,
 } from '@/src/services/device/nativeAgent';
 import { useContextStore } from '@/src/store/useContextStore';
+import {
+  PERMISSION_BY_KEY,
+  PERMISSION_CATALOG,
+  WIZARD_ORDER,
+  normalizePermissionKey,
+  type LegacyPermissionKey,
+  type PermissionKey,
+  type PermissionKind,
+  type PermissionMeta,
+  type PermissionStatus,
+  type PermissionTier,
+} from './catalog';
 
-/**
- * One source of truth for the permissions Muse actually uses.
- *
- * Android splits these into three request models:
- *  - runtime grants (location, calendar, SMS/call) → an in-app system dialog;
- *  - Health Connect scopes → the system health consent screen;
- *  - special access (accessibility, notification listener, usage, battery) →
- *    a dedicated system settings page that cannot be granted in-app.
- *
- * Every surface (onboarding, permission center, in-chat guidance) calls this
- * module instead of re-implementing intents.
- */
+export {
+  ONBOARDING_PERMISSION_KEYS,
+  PERMISSION_BY_KEY,
+  PERMISSION_CATALOG,
+  TIER_META,
+  WIZARD_ORDER,
+  normalizePermissionKey,
+  permissionsByTier,
+  type LegacyPermissionKey,
+  type PermissionKey,
+  type PermissionKind,
+  type PermissionMeta,
+  type PermissionStatus,
+  type PermissionTier,
+} from './catalog';
 
-export type PermissionKey =
-  | 'location'
-  | 'calendar'
-  | 'health'
-  | 'notifications'
-  | 'accessibility'
-  | 'usage'
-  | 'battery'
-  | 'comms'
-  | 'call_log'
-  | 'photos';
+/** Legacy alias kept so existing imports keep compiling cleanly. */
+export const CORE_PERMISSIONS: PermissionMeta[] = PERMISSION_CATALOG;
 
-export type PermissionKind = 'runtime' | 'health' | 'settings';
-
-export type PermissionMeta = {
+export type PermissionCheckResult = {
   key: PermissionKey;
-  title: string;
-  description: string;
-  kind: PermissionKind;
+  status: PermissionStatus;
+  /** Short pill label, e.g. '已开启' / '仅使用时' / '需去设置' / '未开启' */
+  badge: string;
+  /** Optional contextual detail shown below the title or inside Primer. */
+  detail?: string;
+  /** True when the OS will still show an in-app runtime dialog. */
+  canAskAgain?: boolean;
+  /** Fine-grained flags for screens that need sub-state (e.g. fg vs bg location). */
+  meta?: Record<string, boolean | string | number>;
 };
 
-export const CORE_PERMISSIONS: PermissionMeta[] = [
-  {
-    key: 'location',
-    title: '精确位置',
-    description: '路况反推、到家提醒与周边检索',
-    kind: 'runtime',
-  },
-  {
-    key: 'calendar',
-    title: '日历读写',
-    description: '会议冲突、出发时间与日程写入',
-    kind: 'runtime',
-  },
-  {
-    key: 'health',
-    title: '健康数据',
-    description: '睡眠、步数、静息心率与 HRV',
-    kind: 'health',
-  },
-  {
-    key: 'notifications',
-    title: '通知使用权',
-    description: '取件码、账单与通知快捷回复',
-    kind: 'settings',
-  },
-  {
-    key: 'accessibility',
-    title: '无障碍服务',
-    description: '跨 App 代为点击与填写',
-    kind: 'settings',
-  },
-  {
-    key: 'usage',
-    title: '使用情况访问',
-    description: '前台 App 与屏幕时间感知',
-    kind: 'settings',
-  },
-  {
-    key: 'battery',
-    title: '忽略电池优化',
-    description: '后台围栏与提醒不被系统杀掉',
-    kind: 'settings',
-  },
-  {
-    key: 'comms',
-    title: '短信与拨号',
-    description: '审批通过后发送短信或拨号',
-    kind: 'runtime',
-  },
-  {
-    key: 'call_log',
-    title: '通话记录',
-    description: '未接来电与回电建议',
-    kind: 'runtime',
-  },
-  {
-    key: 'photos',
-    title: '最近截图',
-    description: '只读最新一张截图并在本机 OCR',
-    kind: 'runtime',
-  },
-];
+export type PermissionRequestOutcome = {
+  key: PermissionKey;
+  /** Convenience: true when `granted` or usable `partial` (e.g. fg location, selected photos). */
+  ok: boolean;
+  status: PermissionStatus;
+  result: PermissionCheckResult;
+  /** True only when a system settings screen was intentionally opened. */
+  openedSettings: boolean;
+  /** True when the user declined the OS dialog on this attempt. */
+  userDeclined: boolean;
+  /** True when the OS permanently suppressed the dialog and settings guidance is needed. */
+  needsSettingsRedirect: boolean;
+  message?: string;
+};
 
-/** Runtime grants first, then health, then the settings pages. */
-const REQUEST_ORDER: PermissionKey[] = [
-  'location',
-  'calendar',
-  'comms',
-  'call_log',
-  'photos',
-  'health',
-  'notifications',
-  'accessibility',
-  'usage',
-  'battery',
-];
+/** Compact map uploaded in LiveContextSnapshot so the cloud brain knows what the phone can do. */
+export type DevicePermissionSummary = {
+  postNotifications: boolean;
+  location: 'always' | 'foreground' | 'denied';
+  calendar: boolean;
+  batteryExempt: boolean;
+  motion: boolean;
+  health: 'granted' | 'partial' | 'denied' | 'unavailable';
+  notificationListener: boolean;
+  usage: boolean;
+  contacts: boolean;
+  microphone: boolean;
+  camera: boolean;
+  accessibility: boolean;
+  sms: boolean;
+  call: boolean;
+  callLog: boolean;
+  phoneState: boolean;
+  photos: 'granted' | 'limited' | 'denied';
+};
 
-function photoPermission(): string {
-  return Number(Platform.Version) >= 33
-    ? 'android.permission.READ_MEDIA_IMAGES'
-    : PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE;
+const permStorage = createMMKV({ id: 'muse-permissions' });
+
+function markAsked(key: PermissionKey): void {
+  try {
+    permStorage.set(`asked:${key}`, true);
+  } catch {
+    // Non-fatal.
+  }
 }
 
-export async function checkPermission(key: PermissionKey): Promise<boolean> {
-  if (Platform.OS !== 'android') return false;
+function wasAskedBefore(key: PermissionKey): boolean {
   try {
-    switch (key) {
-      case 'location': {
-        const permission = await Location.getForegroundPermissionsAsync();
-        return permission.granted;
-      }
-      case 'calendar': {
-        const permission = await Calendar.getCalendarPermissionsAsync();
-        return permission.granted;
-      }
-      case 'health': {
-        const available = await isHealthConnectAvailable();
-        return available && (await hasHealthConnectPermissions());
-      }
-      case 'notifications':
-        return hasNotificationAccess();
-      case 'accessibility':
-        return hasAccessibilityEnabled();
-      case 'usage':
-        return hasUsageAccess();
-      case 'battery':
-        return isIgnoringBatteryOptimizations();
-      case 'comms': {
-        const state = await getTelephonyPermissionState();
-        return state.sms && state.call;
-      }
-      case 'call_log':
-        return PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.READ_CALL_LOG);
-      case 'photos':
-        return PermissionsAndroid.check(photoPermission() as never);
-      default:
-        return false;
-    }
+    return permStorage.getBoolean(`asked:${key}`) === true;
   } catch {
     return false;
   }
 }
 
-export async function checkAll(): Promise<Record<PermissionKey, boolean>> {
-  const entries = await Promise.all(
-    CORE_PERMISSIONS.map(async (permission) => [permission.key, await checkPermission(permission.key)] as const),
-  );
-  return Object.fromEntries(entries) as Record<PermissionKey, boolean>;
+function photoPermissionName(): string {
+  return Number(Platform.Version) >= 33
+    ? 'android.permission.READ_MEDIA_IMAGES'
+    : PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE;
 }
 
-async function appDetails(): Promise<void> {
-  await IntentLauncher.startActivityAsync('android.settings.APPLICATION_DETAILS_SETTINGS', {
-    data: `package:${APP_PACKAGE}`,
-  });
+function isAndroid(): boolean {
+  return Platform.OS === 'android';
 }
 
-/**
- * Requests a grant. `openedSettings` means the user has to toggle something in
- * a system page and come back; callers should then re-check on AppState active.
- */
-export async function requestPermission(
+function isWeb(): boolean {
+  return Platform.OS === 'web';
+}
+
+async function detectBlockedRuntime(
   key: PermissionKey,
-): Promise<{ ok: boolean; openedSettings: boolean }> {
-  if (Platform.OS !== 'android') return { ok: false, openedSettings: false };
+  androidPermission: string,
+): Promise<boolean> {
+  if (!isAndroid() || !wasAskedBefore(key)) return false;
+  // On Android, once asked at least once: if not granted AND shouldShowRationale is false,
+  // the user chose "Don't ask again" (or denied twice on Android 11+).
+  const canShow = await shouldShowPermissionRationale(androidPermission);
+  return !canShow;
+}
+
+// ---------------------------------------------------------------------------
+// System settings navigation helpers (only invoked explicitly by user action)
+// ---------------------------------------------------------------------------
+
+/** Opens Muse's own Android App Details page (also where "允许受限设置" lives). */
+export async function openAppDetailsSettings(): Promise<boolean> {
+  if (isWeb()) return false;
+  if (isAndroid()) {
+    try {
+      await IntentLauncher.startActivityAsync('android.settings.APPLICATION_DETAILS_SETTINGS', {
+        data: `package:${APP_PACKAGE}`,
+      });
+      return true;
+    } catch {
+      // Fall through to Linking.openSettings().
+    }
+  }
+  try {
+    await Linking.openSettings();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Opens the system settings page directly relevant to a permission key. */
+export async function openPermissionSystemSettings(
+  rawKey: LegacyPermissionKey,
+): Promise<boolean> {
+  const key = normalizePermissionKey(rawKey);
+  if (isWeb()) return false;
+  if (!isAndroid()) {
+    return openAppDetailsSettings();
+  }
+
   try {
     switch (key) {
-      case 'location': {
-        const foreground = await Location.requestForegroundPermissionsAsync();
-        if (!foreground.granted) {
-          await appDetails();
-          return { ok: false, openedSettings: true };
+      case 'post_notifications':
+        try {
+          await IntentLauncher.startActivityAsync('android.settings.APP_NOTIFICATION_SETTINGS', {
+            extra: { 'android.provider.extra.APP_PACKAGE': APP_PACKAGE },
+          });
+          return true;
+        } catch {
+          return openAppDetailsSettings();
         }
-        // Background is a separate Android 11+ step; foreground alone is enough
-        // for the in-app sensing features, so a refusal does not fail the grant.
-        await Location.requestBackgroundPermissionsAsync().catch(() => undefined);
-        return { ok: true, openedSettings: false };
-      }
-      case 'calendar': {
-        const permission = await Calendar.requestCalendarPermissionsAsync();
-        if (!permission.granted) {
-          await appDetails();
-          return { ok: false, openedSettings: true };
-        }
-        return { ok: true, openedSettings: false };
-      }
       case 'health': {
         const opened = await requestHealthConnectPermissions();
-        return { ok: false, openedSettings: opened };
+        return opened || openAppDetailsSettings();
       }
-      case 'comms': {
-        const result = await PermissionsAndroid.requestMultiple([
-          PermissionsAndroid.PERMISSIONS.SEND_SMS,
-          PermissionsAndroid.PERMISSIONS.CALL_PHONE,
-        ]);
-        const sms = result[PermissionsAndroid.PERMISSIONS.SEND_SMS] === PermissionsAndroid.RESULTS.GRANTED;
-        const call = result[PermissionsAndroid.PERMISSIONS.CALL_PHONE] === PermissionsAndroid.RESULTS.GRANTED;
-        return { ok: sms && call, openedSettings: false };
-      }
-      case 'call_log': {
-        const result = await PermissionsAndroid.request(
-          PermissionsAndroid.PERMISSIONS.READ_CALL_LOG,
-        );
-        return { ok: result === PermissionsAndroid.RESULTS.GRANTED, openedSettings: false };
-      }
-      case 'photos': {
-        const result = await PermissionsAndroid.request(photoPermission() as never);
-        return { ok: result === PermissionsAndroid.RESULTS.GRANTED, openedSettings: false };
-      }
-      case 'notifications': {
+      case 'notification_listener':
         await IntentLauncher.startActivityAsync(
           'android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS',
         );
-        return { ok: false, openedSettings: true };
-      }
-      case 'accessibility': {
+        return true;
+      case 'accessibility':
         await IntentLauncher.startActivityAsync('android.settings.ACCESSIBILITY_SETTINGS');
-        return { ok: false, openedSettings: true };
-      }
-      case 'usage': {
+        return true;
+      case 'usage':
         await IntentLauncher.startActivityAsync('android.settings.USAGE_ACCESS_SETTINGS');
-        return { ok: false, openedSettings: true };
-      }
-      case 'battery': {
+        return true;
+      case 'battery':
         try {
           await IntentLauncher.startActivityAsync(
             'android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
             { data: `package:${APP_PACKAGE}` },
           );
+          return true;
         } catch {
-          await appDetails();
+          return openAppDetailsSettings();
         }
-        return { ok: false, openedSettings: true };
-      }
       default:
-        return { ok: false, openedSettings: false };
+        return openAppDetailsSettings();
     }
   } catch {
-    return { ok: false, openedSettings: false };
+    return openAppDetailsSettings();
+  }
+}
+
+/** Opens system location master toggle settings (when GPS/Location switch itself is off). */
+export async function openLocationSourceSettings(): Promise<boolean> {
+  if (!isAndroid()) return openAppDetailsSettings();
+  try {
+    await IntentLauncher.startActivityAsync('android.settings.LOCATION_SOURCE_SETTINGS');
+    return true;
+  } catch {
+    return openAppDetailsSettings();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Detailed 5-state inspection
+// ---------------------------------------------------------------------------
+
+export async function inspectPermission(
+  rawKey: LegacyPermissionKey,
+): Promise<PermissionCheckResult> {
+  const key = normalizePermissionKey(rawKey);
+  if (isWeb()) {
+    return {
+      key,
+      status: 'unavailable',
+      badge: 'Web 不支持',
+      detail: '请在 Android 真机或开发版客户端中配置系统权限',
+    };
+  }
+
+  const androidOnly: PermissionKey[] = [
+    'battery',
+    'health',
+    'notification_listener',
+    'usage',
+    'accessibility',
+    'comms',
+    'call_log',
+  ];
+  if (!isAndroid() && androidOnly.includes(key)) {
+    return {
+      key,
+      status: 'unavailable',
+      badge: '仅 Android',
+      detail: '此能力依赖 Android 系统接口',
+    };
+  }
+
+  try {
+    switch (key) {
+      case 'post_notifications': {
+        const perm = await Notifications.getPermissionsAsync();
+        if (perm.granted) {
+          return { key, status: 'granted', badge: '已开启', canAskAgain: true };
+        }
+        const blocked =
+          perm.canAskAgain === false ||
+          (isAndroid() &&
+            Number(Platform.Version) >= 33 &&
+            (await detectBlockedRuntime(key, 'android.permission.POST_NOTIFICATIONS')));
+        return {
+          key,
+          status: blocked ? 'blocked' : 'denied',
+          badge: blocked ? '需去设置' : '未开启',
+          detail: blocked ? '系统已禁止再次弹窗，请在系统通知页手动打开' : undefined,
+          canAskAgain: !blocked,
+        };
+      }
+
+      case 'location': {
+        const [fg, bg, services] = await Promise.all([
+          Location.getForegroundPermissionsAsync().catch(() => null),
+          Location.getBackgroundPermissionsAsync().catch(() => null),
+          Location.hasServicesEnabledAsync().catch(() => true),
+        ]);
+        const fgGranted = fg?.granted === true;
+        const bgGranted = bg?.granted === true;
+
+        if (fgGranted && bgGranted) {
+          return {
+            key,
+            status: 'granted',
+            badge: services ? '始终允许' : '定位开关已关',
+            detail: services
+              ? '前台定位与后台地理围栏均已就绪'
+              : '已获权限，但手机「位置信息」系统总开关未打开',
+            canAskAgain: true,
+            meta: { foreground: true, background: true, servicesEnabled: services },
+          };
+        }
+        if (fgGranted) {
+          return {
+            key,
+            status: 'partial',
+            badge: '仅使用时',
+            detail: '前台定位可用；如需离家/到家后台自动感知，可升级为「始终允许」',
+            canAskAgain: bg?.canAskAgain ?? true,
+            meta: { foreground: true, background: false, servicesEnabled: services },
+          };
+        }
+        const blocked =
+          fg?.canAskAgain === false ||
+          (await detectBlockedRuntime(key, PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION));
+        return {
+          key,
+          status: blocked ? 'blocked' : 'denied',
+          badge: blocked ? '需去设置' : '未开启',
+          detail: blocked ? '请在系统权限页开启「位置信息」' : undefined,
+          canAskAgain: !blocked,
+          meta: { foreground: false, background: false, servicesEnabled: services },
+        };
+      }
+
+      case 'calendar': {
+        const perm = await Calendar.getCalendarPermissionsAsync();
+        if (perm.granted) {
+          return { key, status: 'granted', badge: '已开启', canAskAgain: true };
+        }
+        const blocked =
+          perm.canAskAgain === false ||
+          (await detectBlockedRuntime(key, PermissionsAndroid.PERMISSIONS.READ_CALENDAR));
+        return {
+          key,
+          status: blocked ? 'blocked' : 'denied',
+          badge: blocked ? '需去设置' : '未开启',
+          detail: blocked ? '请在系统权限页允许读取和写入日历' : undefined,
+          canAskAgain: !blocked,
+        };
+      }
+
+      case 'battery': {
+        const exempt = await isIgnoringBatteryOptimizations();
+        return {
+          key,
+          status: exempt ? 'granted' : 'denied',
+          badge: exempt ? '不受限制' : '待开启',
+          detail: exempt ? '已加入电池优化白名单' : '建议开启，防止后台连接与围栏被系统回收',
+        };
+      }
+
+      case 'motion': {
+        if (isAndroid() && Number(Platform.Version) < 29) {
+          return { key, status: 'granted', badge: '已开启', canAskAgain: true };
+        }
+        if (!isAndroid()) {
+          return { key, status: 'granted', badge: '系统托管', canAskAgain: true };
+        }
+        const granted = await PermissionsAndroid.check(
+          PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION,
+        );
+        if (granted) {
+          return { key, status: 'granted', badge: '已开启', canAskAgain: true };
+        }
+        const blocked = await detectBlockedRuntime(
+          key,
+          PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION,
+        );
+        return {
+          key,
+          status: blocked ? 'blocked' : 'denied',
+          badge: blocked ? '需去设置' : '未开启',
+          detail: blocked ? '请在系统权限页允许「健身运动」权限' : undefined,
+          canAskAgain: !blocked,
+        };
+      }
+
+      case 'health': {
+        const hc = await getHealthConnectStatus();
+        if (!hc.available) {
+          return {
+            key,
+            status: 'unavailable',
+            badge: hc.status === 'update_required' ? '需更新组件' : '设备不支持',
+            detail:
+              hc.status === 'update_required'
+                ? '请更新系统 Health Connect 组件后再授权'
+                : '当前设备未启用 Health Connect，运动步数会自动降级使用本机硬件计步器',
+            meta: { available: false },
+          };
+        }
+        if (hc.status === 'granted') {
+          return {
+            key,
+            status: 'granted',
+            badge: '已开启',
+            detail: `已授权 ${hc.granted.length}/${hc.required.length || 4} 项健康读取权限`,
+            meta: { available: true, grantedCount: hc.granted.length, totalCount: hc.required.length },
+          };
+        }
+        if (hc.status === 'partial') {
+          return {
+            key,
+            status: 'partial',
+            badge: `部分 (${hc.granted.length}/${hc.required.length})`,
+            detail: `还有 ${hc.missing.length} 项健康指标未勾选，可前往 Health Connect 补全`,
+            meta: { available: true, grantedCount: hc.granted.length, totalCount: hc.required.length },
+          };
+        }
+        return {
+          key,
+          status: 'denied',
+          badge: '去设置开启',
+          detail: '需在 Health Connect 页面勾选允许 Muse 读取睡眠与心率',
+          meta: { available: true, grantedCount: 0, totalCount: hc.required.length },
+        };
+      }
+
+      case 'notification_listener': {
+        const enabled = await hasNotificationAccess();
+        return {
+          key,
+          status: enabled ? 'granted' : 'denied',
+          badge: enabled ? '已开启' : '需系统开启',
+          detail: enabled ? '正在本地过滤快递与账单通知' : '需在系统「通知使用权」列表中开启 Muse',
+        };
+      }
+
+      case 'usage': {
+        const enabled = await hasUsageAccess();
+        return {
+          key,
+          status: enabled ? 'granted' : 'denied',
+          badge: enabled ? '已开启' : '需系统开启',
+          detail: enabled ? '可按需汇总今日应用使用时长' : '需在系统「使用情况访问」中开启 Muse',
+        };
+      }
+
+      case 'contacts': {
+        const perm = await Contacts.getPermissionsAsync();
+        if (perm.granted) {
+          return { key, status: 'granted', badge: '已开启', canAskAgain: true };
+        }
+        const blocked =
+          perm.canAskAgain === false ||
+          (await detectBlockedRuntime(key, PermissionsAndroid.PERMISSIONS.READ_CONTACTS));
+        return {
+          key,
+          status: blocked ? 'blocked' : 'denied',
+          badge: blocked ? '需去设置' : '未开启',
+          detail: blocked ? '请在系统权限页允许读取通讯录' : undefined,
+          canAskAgain: !blocked,
+        };
+      }
+
+      case 'microphone': {
+        const perm = await getRecordingPermissionsAsync();
+        if (perm.granted) {
+          return { key, status: 'granted', badge: '已开启', canAskAgain: true };
+        }
+        const blocked =
+          perm.canAskAgain === false ||
+          (await detectBlockedRuntime(key, PermissionsAndroid.PERMISSIONS.RECORD_AUDIO));
+        return {
+          key,
+          status: blocked ? 'blocked' : 'denied',
+          badge: blocked ? '需去设置' : '未开启',
+          detail: blocked ? '请在系统权限页允许使用麦克风' : undefined,
+          canAskAgain: !blocked,
+        };
+      }
+
+      case 'camera': {
+        const perm = await ImagePicker.getCameraPermissionsAsync();
+        if (perm.granted) {
+          return { key, status: 'granted', badge: '已开启', canAskAgain: true };
+        }
+        const blocked =
+          perm.canAskAgain === false ||
+          (await detectBlockedRuntime(key, PermissionsAndroid.PERMISSIONS.CAMERA));
+        return {
+          key,
+          status: blocked ? 'blocked' : 'denied',
+          badge: blocked ? '需去设置' : '未开启',
+          detail: blocked ? '请在系统权限页允许使用相机' : undefined,
+          canAskAgain: !blocked,
+        };
+      }
+
+      case 'accessibility': {
+        const enabled = await hasAccessibilityEnabled();
+        return {
+          key,
+          status: enabled ? 'granted' : 'denied',
+          badge: enabled ? '已开启' : '需系统开启',
+          detail: enabled ? '跨 App 自动化引擎已就绪（含原生防误触护栏）' : '需在系统「无障碍」列表中开启 Muse 自动化',
+        };
+      }
+
+      case 'comms': {
+        const state = await getTelephonyPermissionState();
+        if (state.sms && state.call) {
+          return {
+            key,
+            status: 'granted',
+            badge: '已开启',
+            meta: { sms: true, call: true },
+          };
+        }
+        if (state.sms || state.call) {
+          return {
+            key,
+            status: 'partial',
+            badge: state.sms ? '仅短信' : '仅拨号',
+            detail: state.sms ? '短信直发已开，拨号将降级打开拨号盘预填' : '直接拨号已开，短信将降级打开短信页预填',
+            meta: { sms: state.sms, call: state.call },
+          };
+        }
+        const smsBlocked = await detectBlockedRuntime(key, PermissionsAndroid.PERMISSIONS.SEND_SMS);
+        const callBlocked = await detectBlockedRuntime(key, PermissionsAndroid.PERMISSIONS.CALL_PHONE);
+        const blocked = smsBlocked && callBlocked;
+        return {
+          key,
+          status: blocked ? 'blocked' : 'denied',
+          badge: blocked ? '需去设置' : '未开启',
+          detail: blocked
+            ? '请在系统权限页开启「短信」与「电话」；不开也可自动降级预填'
+            : '未开启时会自动降级打开系统短信或拨号盘预填',
+          canAskAgain: !blocked,
+          meta: { sms: false, call: false },
+        };
+      }
+
+      case 'call_log': {
+        const [logGranted, stateGranted] = await Promise.all([
+          PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.READ_CALL_LOG),
+          PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE),
+        ]);
+        if (logGranted && stateGranted) {
+          return {
+            key,
+            status: 'granted',
+            badge: '已开启',
+            meta: { callLog: true, phoneState: true },
+          };
+        }
+        if (logGranted || stateGranted) {
+          return {
+            key,
+            status: 'partial',
+            badge: stateGranted ? '仅静音门控' : '仅通话记录',
+            detail: stateGranted
+              ? '通话中勿扰已生效，尚未允许读取未接来电记录'
+              : '可读取未接来电，建议补开电话状态以支持通话中自动勿扰',
+            meta: { callLog: logGranted, phoneState: stateGranted },
+          };
+        }
+        const logBlocked = await detectBlockedRuntime(key, PermissionsAndroid.PERMISSIONS.READ_CALL_LOG);
+        const stateBlocked = await detectBlockedRuntime(key, PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE);
+        const blocked = logBlocked && stateBlocked;
+        return {
+          key,
+          status: blocked ? 'blocked' : 'denied',
+          badge: blocked ? '需去设置' : '未开启',
+          detail: blocked ? '请在系统权限页开启「通话记录」与「电话」' : undefined,
+          canAskAgain: !blocked,
+          meta: { callLog: false, phoneState: false },
+        };
+      }
+
+      case 'photos': {
+        const nativePhotos = await hasPhotoAccess();
+        if (nativePhotos) {
+          if (nativePhotos.granted) {
+            return {
+              key,
+              status: 'granted',
+              badge: '已开启',
+              meta: { full: true, limited: false },
+            };
+          }
+          if (nativePhotos.limited) {
+            return {
+              key,
+              status: 'partial',
+              badge: '仅所选照片',
+              detail: '已授予部分照片读取权限，若要自动读取最新截图可在系统页改为「全部允许」',
+              meta: { full: false, limited: true },
+            };
+          }
+        } else if (isAndroid()) {
+          const granted = await PermissionsAndroid.check(photoPermissionName() as never);
+          if (granted) {
+            return { key, status: 'granted', badge: '已开启', meta: { full: true, limited: false } };
+          }
+        } else {
+          const perm = await ImagePicker.getMediaLibraryPermissionsAsync();
+          if (perm.granted) {
+            return { key, status: 'granted', badge: '已开启', meta: { full: true, limited: false } };
+          }
+        }
+        const blocked = await detectBlockedRuntime(key, photoPermissionName());
+        return {
+          key,
+          status: blocked ? 'blocked' : 'denied',
+          badge: blocked ? '需去设置' : '未开启',
+          detail: blocked ? '请在系统权限页开启「照片和视频」读取权限' : undefined,
+          canAskAgain: !blocked,
+          meta: { full: false, limited: false },
+        };
+      }
+
+      default:
+        return { key, status: 'unavailable', badge: '未知' };
+    }
+  } catch {
+    return { key, status: 'denied', badge: '未开启' };
+  }
+}
+
+/** True when a permission is usable (`granted` or functional `partial`). */
+export function isPermissionUsable(status: PermissionStatus): boolean {
+  return status === 'granted' || status === 'partial';
+}
+
+/** Legacy boolean helper retained for callers that only need a yes/no check. */
+export async function checkPermission(rawKey: LegacyPermissionKey): Promise<boolean> {
+  const inspected = await inspectPermission(rawKey);
+  return isPermissionUsable(inspected.status);
+}
+
+/** Inspects every permission in the catalog in parallel. */
+export async function inspectAllPermissions(): Promise<Record<PermissionKey, PermissionCheckResult>> {
+  const entries = await Promise.all(
+    PERMISSION_CATALOG.map(async (meta) => [meta.key, await inspectPermission(meta.key)] as const),
+  );
+  return Object.fromEntries(entries) as Record<PermissionKey, PermissionCheckResult>;
+}
+
+/** Legacy boolean map helper. */
+export async function checkAll(): Promise<Record<PermissionKey, boolean>> {
+  const detailed = await inspectAllPermissions();
+  return Object.fromEntries(
+    Object.entries(detailed).map(([k, v]) => [k, isPermissionUsable(v.status)]),
+  ) as Record<PermissionKey, boolean>;
+}
+
+/**
+ * Compact capability summary pushed inside `LiveContextSnapshot` so `muse-bot`
+ * knows upfront which phone tools can run instead of firing blind calls.
+ */
+export async function collectDevicePermissionSummary(): Promise<DevicePermissionSummary> {
+  const all = await inspectAllPermissions();
+  const locMeta = all.location.meta ?? {};
+  const commsMeta = all.comms.meta ?? {};
+  const callMeta = all.call_log.meta ?? {};
+  const photoMeta = all.photos.meta ?? {};
+
+  return {
+    postNotifications: all.post_notifications.status === 'granted',
+    location: locMeta.background
+      ? 'always'
+      : locMeta.foreground
+        ? 'foreground'
+        : 'denied',
+    calendar: all.calendar.status === 'granted',
+    batteryExempt: all.battery.status === 'granted',
+    motion: all.motion.status === 'granted',
+    health:
+      all.health.status === 'granted'
+        ? 'granted'
+        : all.health.status === 'partial'
+          ? 'partial'
+          : all.health.status === 'unavailable'
+            ? 'unavailable'
+            : 'denied',
+    notificationListener: all.notification_listener.status === 'granted',
+    usage: all.usage.status === 'granted',
+    contacts: all.contacts.status === 'granted',
+    microphone: all.microphone.status === 'granted',
+    camera: all.camera.status === 'granted',
+    accessibility: all.accessibility.status === 'granted',
+    sms: Boolean(commsMeta.sms),
+    call: Boolean(commsMeta.call),
+    callLog: Boolean(callMeta.callLog),
+    phoneState: Boolean(callMeta.phoneState),
+    photos: photoMeta.full ? 'granted' : photoMeta.limited ? 'limited' : 'denied',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Clean, non-violent permission request engine
+// ---------------------------------------------------------------------------
+
+/**
+ * Explicitly requests "Always Allow" background location AFTER foreground is granted.
+ * Always called from a user-confirmed Primer / upgrade button — never ambushed.
+ */
+export async function requestBackgroundLocationUpgrade(): Promise<PermissionRequestOutcome> {
+  const before = await inspectPermission('location');
+  if (!before.meta?.foreground) {
+    return requestPermission('location');
+  }
+  if (before.meta?.background) {
+    return {
+      key: 'location',
+      ok: true,
+      status: before.status,
+      result: before,
+      openedSettings: false,
+      userDeclined: false,
+      needsSettingsRedirect: false,
+      message: '已拥有「始终允许」定位权限',
+    };
+  }
+
+  try {
+    const bg = await Location.requestBackgroundPermissionsAsync();
+    const after = await inspectPermission('location');
+    if (bg.granted || after.meta?.background) {
+      await applyGrantToSensing('location');
+      return {
+        key: 'location',
+        ok: true,
+        status: after.status,
+        result: after,
+        openedSettings: false,
+        userDeclined: false,
+        needsSettingsRedirect: false,
+        message: '已升级为「始终允许」，地理围栏与移动感知已就绪',
+      };
+    }
+    return {
+      key: 'location',
+      ok: false,
+      status: after.status,
+      result: after,
+      openedSettings: false,
+      userDeclined: true,
+      needsSettingsRedirect: bg.canAskAgain === false,
+      message: '未开启「始终允许」，前台定位仍可正常使用',
+    };
+  } catch {
+    const opened = await openPermissionSystemSettings('location');
+    const after = await inspectPermission('location');
+    return {
+      key: 'location',
+      ok: false,
+      status: after.status,
+      result: after,
+      openedSettings: opened,
+      userDeclined: false,
+      needsSettingsRedirect: false,
+    };
   }
 }
 
 /**
- * Mirrors a system grant into the sensing store, then refreshes the snapshot.
+ * Requests a single permission cleanly without brute-force redirects on first refusal.
  *
- * Without this the user could grant precise location and still have
- * `locationPrecision: 'off'` inside the app, which is exactly the split state
- * that made the agent answer "no location".
+ * - Runtime grants show the OS dialog. If the user taps Deny, we return
+ *   `userDeclined: true` and let the caller show gentle feedback instead of
+ *   kicking them out to Android App Info.
+ * - If the OS has permanently suppressed the dialog (`blocked`), we set
+ *   `needsSettingsRedirect: true` (or open settings only if `allowSettingsFallback: true`).
+ * - Special Android accesses (accessibility, notification listener, usage,
+ *   battery, health) open their dedicated system screen.
  */
-export async function applyGrantToSensing(key: PermissionKey): Promise<void> {
+export async function requestPermission(
+  rawKey: LegacyPermissionKey,
+  options: { allowSettingsFallback?: boolean } = {},
+): Promise<PermissionRequestOutcome> {
+  const key = normalizePermissionKey(rawKey);
+  const current = await inspectPermission(key);
+
+  if (current.status === 'unavailable') {
+    return {
+      key,
+      ok: false,
+      status: 'unavailable',
+      result: current,
+      openedSettings: false,
+      userDeclined: false,
+      needsSettingsRedirect: false,
+      message: current.detail ?? '当前设备不支持此权限',
+    };
+  }
+
+  if (current.status === 'granted') {
+    await applyGrantToSensing(key);
+    return {
+      key,
+      ok: true,
+      status: 'granted',
+      result: current,
+      openedSettings: false,
+      userDeclined: false,
+      needsSettingsRedirect: false,
+    };
+  }
+
+  const meta = PERMISSION_BY_KEY[key];
+
+  // Special accesses & Health Connect always require their system screen.
+  if (meta.kind === 'settings' || meta.kind === 'health') {
+    const opened = await openPermissionSystemSettings(key);
+    const after = await inspectPermission(key);
+    if (isPermissionUsable(after.status)) {
+      await applyGrantToSensing(key);
+    }
+    return {
+      key,
+      ok: isPermissionUsable(after.status),
+      status: after.status,
+      result: after,
+      openedSettings: opened && !isPermissionUsable(after.status),
+      userDeclined: false,
+      needsSettingsRedirect: false,
+    };
+  }
+
+  // Already permanently denied on Android: don't silently no-op!
+  if (current.status === 'blocked') {
+    if (options.allowSettingsFallback) {
+      const opened = await openPermissionSystemSettings(key);
+      const after = await inspectPermission(key);
+      if (isPermissionUsable(after.status)) await applyGrantToSensing(key);
+      return {
+        key,
+        ok: isPermissionUsable(after.status),
+        status: after.status,
+        result: after,
+        openedSettings: opened && !isPermissionUsable(after.status),
+        userDeclined: false,
+        needsSettingsRedirect: !opened,
+      };
+    }
+    return {
+      key,
+      ok: false,
+      status: 'blocked',
+      result: current,
+      openedSettings: false,
+      userDeclined: false,
+      needsSettingsRedirect: true,
+      message: current.detail ?? '该权限已被系统拦截弹窗，请前往系统设置手动开启',
+    };
+  }
+
+  // Runtime permission request.
+  markAsked(key);
+  try {
+    switch (key) {
+      case 'post_notifications': {
+        const res = await enableNotifications();
+        const after = await inspectPermission(key);
+        return {
+          key,
+          ok: res.granted || after.status === 'granted',
+          status: after.status,
+          result: after,
+          openedSettings: false,
+          userDeclined: !res.granted && after.status !== 'granted',
+          needsSettingsRedirect: after.status === 'blocked',
+          message: res.pushError,
+        };
+      }
+
+      case 'location': {
+        // Foreground only here — background "Always Allow" is a deliberate step 2
+        // triggered from the Primer / Upgrade action, never ambushed right after.
+        const fg = await Location.requestForegroundPermissionsAsync();
+        const after = await inspectPermission(key);
+        const ok = fg.granted || isPermissionUsable(after.status);
+        if (ok) await applyGrantToSensing(key);
+        return {
+          key,
+          ok,
+          status: after.status,
+          result: after,
+          openedSettings: false,
+          userDeclined: !ok,
+          needsSettingsRedirect: !ok && (fg.canAskAgain === false || after.status === 'blocked'),
+        };
+      }
+
+      case 'calendar': {
+        const res = await Calendar.requestCalendarPermissionsAsync();
+        const after = await inspectPermission(key);
+        const ok = res.granted || after.status === 'granted';
+        if (ok) await applyGrantToSensing(key);
+        return {
+          key,
+          ok,
+          status: after.status,
+          result: after,
+          openedSettings: false,
+          userDeclined: !ok,
+          needsSettingsRedirect: !ok && (res.canAskAgain === false || after.status === 'blocked'),
+        };
+      }
+
+      case 'motion': {
+        if (isAndroid() && Number(Platform.Version) >= 29) {
+          const res = await PermissionsAndroid.request(
+            PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION,
+          );
+          const after = await inspectPermission(key);
+          const ok = res === PermissionsAndroid.RESULTS.GRANTED || after.status === 'granted';
+          if (ok) await applyGrantToSensing(key);
+          return {
+            key,
+            ok,
+            status: after.status,
+            result: after,
+            openedSettings: false,
+            userDeclined: !ok,
+            needsSettingsRedirect:
+              !ok && (res === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN || after.status === 'blocked'),
+          };
+        }
+        const after = await inspectPermission(key);
+        await applyGrantToSensing(key);
+        return {
+          key,
+          ok: true,
+          status: after.status,
+          result: after,
+          openedSettings: false,
+          userDeclined: false,
+          needsSettingsRedirect: false,
+        };
+      }
+
+      case 'contacts': {
+        const res = await Contacts.requestPermissionsAsync();
+        const after = await inspectPermission(key);
+        const ok = res.granted || after.status === 'granted';
+        return {
+          key,
+          ok,
+          status: after.status,
+          result: after,
+          openedSettings: false,
+          userDeclined: !ok,
+          needsSettingsRedirect: !ok && (res.canAskAgain === false || after.status === 'blocked'),
+        };
+      }
+
+      case 'microphone': {
+        const res = await requestRecordingPermissionsAsync();
+        const after = await inspectPermission(key);
+        const ok = res.granted || after.status === 'granted';
+        return {
+          key,
+          ok,
+          status: after.status,
+          result: after,
+          openedSettings: false,
+          userDeclined: !ok,
+          needsSettingsRedirect: !ok && (res.canAskAgain === false || after.status === 'blocked'),
+        };
+      }
+
+      case 'camera': {
+        const res = await ImagePicker.requestCameraPermissionsAsync();
+        const after = await inspectPermission(key);
+        const ok = res.granted || after.status === 'granted';
+        return {
+          key,
+          ok,
+          status: after.status,
+          result: after,
+          openedSettings: false,
+          userDeclined: !ok,
+          needsSettingsRedirect: !ok && (res.canAskAgain === false || after.status === 'blocked'),
+        };
+      }
+
+      case 'comms': {
+        const res = await PermissionsAndroid.requestMultiple([
+          PermissionsAndroid.PERMISSIONS.SEND_SMS,
+          PermissionsAndroid.PERMISSIONS.CALL_PHONE,
+        ]);
+        const after = await inspectPermission(key);
+        const ok = isPermissionUsable(after.status);
+        const neverAsk =
+          res[PermissionsAndroid.PERMISSIONS.SEND_SMS] === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN &&
+          res[PermissionsAndroid.PERMISSIONS.CALL_PHONE] === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN;
+        return {
+          key,
+          ok,
+          status: after.status,
+          result: after,
+          openedSettings: false,
+          userDeclined: !ok,
+          needsSettingsRedirect: !ok && (neverAsk || after.status === 'blocked'),
+        };
+      }
+
+      case 'call_log': {
+        const res = await PermissionsAndroid.requestMultiple([
+          PermissionsAndroid.PERMISSIONS.READ_CALL_LOG,
+          PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE,
+        ]);
+        const after = await inspectPermission(key);
+        const ok = isPermissionUsable(after.status);
+        if (ok) await restartCallStateObserver();
+        const neverAsk =
+          res[PermissionsAndroid.PERMISSIONS.READ_CALL_LOG] === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN &&
+          res[PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE] === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN;
+        return {
+          key,
+          ok,
+          status: after.status,
+          result: after,
+          openedSettings: false,
+          userDeclined: !ok,
+          needsSettingsRedirect: !ok && (neverAsk || after.status === 'blocked'),
+        };
+      }
+
+      case 'photos': {
+        if (isAndroid()) {
+          const targets =
+            Number(Platform.Version) >= 34
+              ? [
+                  'android.permission.READ_MEDIA_IMAGES',
+                  'android.permission.READ_MEDIA_VISUAL_USER_SELECTED',
+                ]
+              : [photoPermissionName()];
+          const res = await PermissionsAndroid.requestMultiple(targets as never);
+          const after = await inspectPermission(key);
+          const ok = isPermissionUsable(after.status);
+          const neverAsk =
+            res[photoPermissionName() as keyof typeof res] ===
+            PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN;
+          return {
+            key,
+            ok,
+            status: after.status,
+            result: after,
+            openedSettings: false,
+            userDeclined: !ok,
+            needsSettingsRedirect: !ok && (neverAsk || after.status === 'blocked'),
+          };
+        }
+        const res = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        const after = await inspectPermission(key);
+        const ok = res.granted || isPermissionUsable(after.status);
+        return {
+          key,
+          ok,
+          status: after.status,
+          result: after,
+          openedSettings: false,
+          userDeclined: !ok,
+          needsSettingsRedirect: !ok && (res.canAskAgain === false || after.status === 'blocked'),
+        };
+      }
+
+      default: {
+        const after = await inspectPermission(key);
+        return {
+          key,
+          ok: isPermissionUsable(after.status),
+          status: after.status,
+          result: after,
+          openedSettings: false,
+          userDeclined: false,
+          needsSettingsRedirect: false,
+        };
+      }
+    }
+  } catch (error) {
+    const after = await inspectPermission(key);
+    return {
+      key,
+      ok: isPermissionUsable(after.status),
+      status: after.status,
+      result: after,
+      openedSettings: false,
+      userDeclined: false,
+      needsSettingsRedirect: after.status === 'blocked',
+      message: error instanceof Error ? error.message : '请求权限失败',
+    };
+  }
+}
+
+/**
+ * Mirrors a newly granted OS permission into the in-app sensing store and
+ * refreshes the live snapshot immediately so cloud + UI stay in lockstep.
+ */
+export async function applyGrantToSensing(rawKey: LegacyPermissionKey): Promise<void> {
+  const key = normalizePermissionKey(rawKey);
   const store = useContextStore.getState();
+
   if (key === 'location') {
-    const precision = store.settings.locationPrecision;
-    store.setSettings({ locationPrecision: precision === 'off' ? 'exact' : precision });
-    await syncDeviceSnapshot();
+    if (store.settings.locationPrecision === 'off') {
+      store.setSettings({ locationPrecision: 'exact' });
+    }
+    // Kick off a fresh snapshot + native watcher immediately so the user sees
+    // their real position within seconds of granting permission.
+    void syncDeviceSnapshot().catch(() => undefined);
     return;
   }
   if (key === 'calendar') {
     store.setSettings({ calendar: true });
-    await syncDeviceSnapshot();
+    void syncDeviceSnapshot().catch(() => undefined);
+    return;
+  }
+  if (key === 'motion') {
+    store.setSettings({ motion: true });
+    void syncDeviceSnapshot().catch(() => undefined);
     return;
   }
   if (key === 'health') {
     store.setSettings({ health: true });
-    await syncDeviceSnapshot();
+    void syncDeviceSnapshot().catch(() => undefined);
+    return;
+  }
+  if (key === 'call_log') {
+    await restartCallStateObserver();
+    void syncDeviceSnapshot().catch(() => undefined);
   }
 }
 
-/** Runs the first ungranted permission; settings pages stop the loop. */
-export async function requestNextMissing(): Promise<{
-  key: PermissionKey | null;
-  ok: boolean;
-  openedSettings: boolean;
-}> {
-  for (const key of REQUEST_ORDER) {
-    if (await checkPermission(key)) continue;
-    const result = await requestPermission(key);
-    if (result.ok) await applyGrantToSensing(key);
-    return { key, ...result };
-  }
-  return { key: null, ok: true, openedSettings: false };
+/**
+ * Returns the list of ungranted permissions in guided wizard order, excluding
+ * anything the user explicitly skipped during this session or unsupported items.
+ */
+export async function listPendingWizardKeys(
+  skipSet: ReadonlySet<PermissionKey> = new Set(),
+  subset: PermissionKey[] = WIZARD_ORDER,
+): Promise<PermissionKey[]> {
+  const all = await inspectAllPermissions();
+  return subset.filter((key) => {
+    if (skipSet.has(key)) return false;
+    const status = all[key]?.status;
+    return status === 'denied' || status === 'blocked' || (key === 'location' && status === 'partial');
+  });
 }

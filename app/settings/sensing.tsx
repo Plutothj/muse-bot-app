@@ -1,8 +1,9 @@
 import * as Haptics from 'expo-haptics';
-import * as Calendar from 'expo-calendar';
-import { useEffect, useState } from 'react';
-import { Alert, Text, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, AppState, Platform, Text, View } from 'react-native';
 
+import { useSheetBus } from '@/src/components/sheets/sheetBus';
 import {
   ListRow,
   Segmented,
@@ -14,10 +15,25 @@ import {
   TextButton,
   useSpecPalette,
 } from '@/src/components/ui/spec';
+import { apiFetch } from '@/src/api/http';
 import { Typography } from '@/src/theme/tokens';
 import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher';
+import { wgs84ToGcj02 } from '@/src/services/context/geo';
 import { refreshLocationIfMoved } from '@/src/services/context/locationRefresher';
-import { getTelephonyPermissionState, hasHealthConnectPermissions, readUiTree, requestHealthConnectPermissions } from '@/src/services/device/nativeAgent';
+import { diagnoseLocation } from '@/src/services/device/liveSensors';
+import {
+  getLocationProvidersState,
+  getTelephonyPermissionState,
+  readUiTree,
+  type NativeLocationProvidersState,
+} from '@/src/services/device/nativeAgent';
+import {
+  inspectPermission,
+  isPermissionUsable,
+  openLocationSourceSettings,
+  type PermissionCheckResult,
+} from '@/src/services/permissions/orchestrator';
+import { showToast } from '@/src/services/toast';
 import { simulateDeviceToolCall } from '@/src/services/context/DeviceChannel';
 import { deliverProactiveMessage } from '@/src/services/context/deliverProactive';
 import { isNfcEnabled, isNfcSupported, promptEnableNfc, readNextTag } from '@/src/services/context/nfcReader';
@@ -60,6 +76,7 @@ const PRECISION_ITEMS = [
 
 export default function SensingScreen() {
   const palette = useSpecPalette();
+  const sheets = useSheetBus();
   const settings = useContextStore((s) => s.settings);
   const setSettings = useContextStore((s) => s.setSettings);
   const snapshot = useContextStore((s) => s.snapshot);
@@ -72,6 +89,32 @@ export default function SensingScreen() {
   const [fenceBusy, setFenceBusy] = useState<string | null>(null);
   const [nearby, setNearby] = useState<NearbyPlace[]>([]);
   const [amapBusy, setAmapBusy] = useState<string | null>(null);
+  const [locCheck, setLocCheck] = useState<PermissionCheckResult | null>(null);
+  const [nativeLocState, setNativeLocState] = useState<NativeLocationProvidersState | null>(null);
+  const [locTesting, setLocTesting] = useState(false);
+  const [locDiag, setLocDiag] = useState<string | null>(null);
+
+  const refreshLocStatus = useCallback(async () => {
+    const [perm, providers] = await Promise.all([
+      inspectPermission('location'),
+      Platform.OS === 'android' ? getLocationProvidersState() : Promise.resolve(null),
+    ]);
+    setLocCheck(perm);
+    setNativeLocState(providers);
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshLocStatus();
+    }, [refreshLocStatus]),
+  );
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refreshLocStatus();
+    });
+    return () => sub.remove();
+  }, [refreshLocStatus]);
 
   useEffect(() => {
     let cancelled = false;
@@ -93,38 +136,105 @@ export default function SensingScreen() {
   const groups = [...new Set(scenarios.map((scenario) => scenario.group))];
 
   async function toggle(key: keyof SensingSettings, value: boolean) {
-    if (key === 'health' && value) {
-      // Health needs a grant in Health Connect itself; flipping the switch
-      // without it made the UI claim data that every read returned null for.
-      const granted = await hasHealthConnectPermissions();
-      if (!granted) {
-        Alert.alert(
-          '需要 Health Connect 授权',
-          '请在 Health Connect 中允许 Muse 读取睡眠与心率数据，然后返回开启此开关。',
-          [
-            { text: '取消', style: 'cancel' },
-            { text: '去授权', onPress: () => void requestHealthConnectPermissions() },
-          ],
-        );
-        return;
-      }
-    }
-    if (key === 'calendar' && value) {
-      // This switch is the explicit moment to ask; the background snapshot read
-      // only checks the grant.
-      const granted = await Calendar.requestCalendarPermissionsAsync();
-      if (!granted.granted) {
-        Alert.alert('需要日历权限', '请在系统设置中允许 Muse 读取日历，然后返回开启此开关。');
+    if (value && (key === 'health' || key === 'calendar' || key === 'motion')) {
+      const check = await inspectPermission(key);
+      if (!isPermissionUsable(check.status)) {
+        sheets.openPermissionPrimer(key, {
+          onResolved: (resolved) => {
+            if (isPermissionUsable(resolved.status)) {
+              setSettings({ [key]: true } as Partial<SensingSettings>);
+              void syncDeviceSnapshot();
+            }
+          },
+        });
         return;
       }
     }
     setSettings({ [key]: value } as Partial<SensingSettings>);
+    if (value) void syncDeviceSnapshot();
+  }
+
+  async function handlePrecisionChange(precision: 'off' | 'city' | 'exact') {
+    if (precision === 'off') {
+      setSettings({ locationPrecision: 'off' });
+      void syncDeviceSnapshot();
+      return;
+    }
+    const check = await inspectPermission('location');
+    if (!isPermissionUsable(check.status)) {
+      sheets.openPermissionPrimer('location', {
+        onResolved: (resolved) => {
+          void refreshLocStatus();
+          if (isPermissionUsable(resolved.status)) {
+            setSettings({ locationPrecision: precision });
+            void refreshLocationIfMoved(true);
+          }
+        },
+      });
+      return;
+    }
+    setSettings({ locationPrecision: precision });
+    void refreshLocationIfMoved(true).then(() => void refreshLocStatus());
+  }
+
+  async function testLiveLocation() {
+    if (locTesting) return;
+    const check = await inspectPermission('location');
+    if (!isPermissionUsable(check.status)) {
+      sheets.openPermissionPrimer('location', {
+        onResolved: () => void refreshLocStatus(),
+      });
+      return;
+    }
+    if (check.meta?.servicesEnabled === false) {
+      Alert.alert('系统定位总开关未开启', '请先打开手机系统的「位置信息」总开关。', [
+        { text: '取消', style: 'cancel' },
+        { text: '去打开', onPress: () => void openLocationSourceSettings() },
+      ]);
+      return;
+    }
+    setLocTesting(true);
+    try {
+      const [syncResult, diag] = await Promise.all([
+        syncDeviceSnapshot({ forceFreshLocation: true }),
+        diagnoseLocation(),
+      ]);
+      setLocDiag(diag);
+      await refreshLocStatus();
+      showToast(syncResult.ok ? '定位已刷新' : '定位刷新失败');
+    } finally {
+      setLocTesting(false);
+    }
   }
 
   async function addFence(tag: 'home' | 'office' | 'gym' | 'supermarket', label: string) {
     setFenceBusy(tag);
     try {
       const result = await geofenceAtCurrentLocation({ label, tag });
+      if (!result.ok && result.code === 'permission_required') {
+        sheets.openPermissionPrimer('location', {
+          focusBackgroundLocation: true,
+          onResolved: () => void refreshLocStatus(),
+        });
+        return;
+      }
+      if (result.ok && result.fence) {
+        // Mirror to cloud saved places in GCJ-02 so cloud trip/place tools agree!
+        const gcj =
+          Platform.OS === 'android'
+            ? wgs84ToGcj02(result.fence.latitude, result.fence.longitude)
+            : { lat: result.fence.latitude, lng: result.fence.longitude };
+        void apiFetch('/v1/places', {
+          method: 'POST',
+          body: {
+            key: tag,
+            label,
+            lat: gcj.lat,
+            lng: gcj.lng,
+            address: snapshot.location?.address ?? snapshot.location?.placeName,
+          },
+        }).catch(() => undefined);
+      }
       Alert.alert(result.ok ? '已保存' : '未能保存', result.message);
       setFences(listGeofences());
     } finally {
@@ -199,22 +309,73 @@ export default function SensingScreen() {
         <Segmented
           items={PRECISION_ITEMS}
           value={settings.locationPrecision}
-          onChange={(precision) => {
-            setSettings({ locationPrecision: precision });
-            // A setting change must reach the cloud immediately: the agent reads
-            // the pushed snapshot, and the next movement-gated tick can be
-            // minutes away (or never, if the user is sitting still).
-            if (precision === 'off') {
-              void syncDeviceSnapshot();
-            } else {
-              void refreshLocationIfMoved(true);
-            }
-          }}
+          onChange={(precision) => void handlePrecisionChange(precision)}
         />
         <Text style={[Typography.caption, { color: palette.textSecondary, marginTop: 2 }]}>
-          选择「精确位置」时，地址解析与实时路况可直接读取坐标，无需重复询问。
+          选择「精确位置」时，地址解析、围栏与位置变化主动提醒会使用原生定位实时更新。
         </Text>
       </View>
+
+      {/* Live Location Readiness & Test Card */}
+      <SurfaceBlock style={{ gap: 6 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <StatusDot
+              tone={
+                locCheck?.status === 'granted' && locCheck.meta?.servicesEnabled !== false
+                  ? 'ok'
+                  : locCheck?.status === 'partial'
+                    ? 'warn'
+                    : 'danger'
+              }
+            />
+            <Text style={{ fontSize: 13.5, fontWeight: '600', color: palette.textPrimary }}>
+              位置状态：{locCheck?.badge ?? '检测中…'}
+              {nativeLocState?.watching ? ' · 移动监听中' : ''}
+            </Text>
+          </View>
+          <TextButton
+            label={locTesting ? '定位中…' : '立即定位'}
+            disabled={locTesting}
+            onPress={() => void testLiveLocation()}
+          />
+        </View>
+        <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+          {snapshot.location?.placeName || snapshot.location?.city
+            ? `${[snapshot.location.city, snapshot.location.district, snapshot.location.placeName].filter(Boolean).join(' · ')}（${snapshot.location.placeTag}）`
+            : '尚未获取到位置坐标，可点右侧「立即定位」测试'}
+        </Text>
+        {snapshot.location?.lat !== undefined && snapshot.location?.lng !== undefined ? (
+          <Text style={[Typography.caption, { color: palette.textTertiary }]}>
+            {snapshot.location.lat.toFixed(5)}, {snapshot.location.lng.toFixed(5)}
+            {snapshot.location.accuracyM ? ` · ±${snapshot.location.accuracyM}m` : ''}
+            {snapshot.location.provider ? ` · ${snapshot.location.provider}` : ''}
+          </Text>
+        ) : null}
+        {locDiag ? (
+          <Text style={[Typography.caption, { color: palette.textTertiary }]} selectable>
+            {locDiag}
+          </Text>
+        ) : null}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, marginTop: 2 }}>
+          <TextButton
+            label={locCheck?.status === 'partial' ? '升级为「始终允许」' : '配置位置权限'}
+            onPress={() =>
+              sheets.openPermissionPrimer('location', {
+                focusBackgroundLocation: locCheck?.status === 'partial',
+                onResolved: () => void refreshLocStatus(),
+              })
+            }
+          />
+          {locCheck?.meta?.servicesEnabled === false ? (
+            <TextButton
+              label="打开系统位置总开关"
+              tone="danger"
+              onPress={() => void openLocationSourceSettings()}
+            />
+          ) : null}
+        </View>
+      </SurfaceBlock>
 
       <View>
         {PRIMARY_TOGGLES.map((item) => (

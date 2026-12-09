@@ -106,6 +106,8 @@ export default function PlacesScreen() {
         tag: variables.key as never,
         latitude: variables.lat,
         longitude: variables.lng,
+        // Amap suggest/geocode returns GCJ-02; Android geofences run in WGS-84.
+        crs: 'gcj02',
         radius: fence?.radius ?? FENCE_RADIUS[variables.key] ?? 150,
         notifyOnEnter: true,
         notifyOnExit: fence?.notifyOnExit ?? variables.key === 'home',
@@ -164,6 +166,7 @@ export default function PlacesScreen() {
       tag: slot.key as never,
       latitude: place.lat,
       longitude: place.lng,
+      crs: 'gcj02',
       radius: next,
       notifyOnEnter: true,
       notifyOnExit: fence?.notifyOnExit ?? slot.key === 'home',
