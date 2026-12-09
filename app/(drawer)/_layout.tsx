@@ -17,6 +17,7 @@ export default function DrawerLayout() {
         drawerContent={(props) => <CustomDrawerContent {...props} />}
         screenOptions={{
           headerShown: false,
+          sceneStyle: { backgroundColor: palette.canvas },
           drawerType: usePermanentDrawer ? 'permanent' : 'slide',
           swipeEdgeWidth: usePermanentDrawer ? 0 : 64,
           overlayColor: 'rgba(11,12,15,0.44)',

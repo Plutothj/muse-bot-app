@@ -55,11 +55,11 @@ function buildStyles(palette: FlatColorScheme): MarkedStyles {
     codespan: {
       ...text,
       fontSize: 14,
-      backgroundColor: palette.surfaceAlt,
+      backgroundColor: palette.bubbleAgentCodeBg,
       fontFamily: mono,
     },
     code: {
-      backgroundColor: palette.surfaceAlt,
+      backgroundColor: palette.bubbleAgentCodeBg,
       padding: 12,
       borderRadius: 12,
       minWidth: '100%',
@@ -107,7 +107,15 @@ function CodeBlock({
   const [copied, setCopied] = useState(false);
 
   return (
-    <View style={[styles.codeWrap, { backgroundColor: palette.surfaceAlt }]}>
+    <View
+      style={[
+        styles.codeWrap,
+        {
+          backgroundColor: palette.bubbleAgentCodeBg,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: palette.bubbleAgentBorder,
+        },
+      ]}>
       <View style={styles.codeHeader}>
         <Text style={[styles.codeLang, { color: palette.textTertiary }]}>
           {language?.trim() || 'text'}

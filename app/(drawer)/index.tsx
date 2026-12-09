@@ -2,6 +2,7 @@ import { LegendList } from '@legendapp/list/react-native';
 import { BlurTargetView } from 'expo-blur';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Redirect, router, useNavigation } from 'expo-router';
 import { AnimatePresence, MotiView } from 'moti';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -628,7 +629,17 @@ export default function ChatScreen() {
 
   return (
     <MessageActionProvider onDelete={removeMessage} onQuote={messageActions.onQuote}>
-    <View style={styles.container}>
+    <View style={[styles.container, { backgroundColor: palette.canvas }]}>
+      {/* Whisper-light ice-blue breathing halo behind the Muse orb; melts
+          completely into pure canvas so the transcript stays crisp white. */}
+      <LinearGradient
+        pointerEvents="none"
+        colors={[palette.chatAuraStart, palette.chatAuraMid, palette.chatAuraEnd]}
+        locations={[0, 0.45, 1]}
+        start={{ x: 0.5, y: 0 }}
+        end={{ x: 0.5, y: 1 }}
+        style={styles.topAura}
+      />
       <MuseHeader
         onActivityPress={() => {
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -792,7 +803,14 @@ export default function ChatScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#FFFFFF' },
+  container: { flex: 1 },
+  topAura: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 220,
+  },
   list: { flex: 1 },
   // Extra bottom padding so the last bubble can scroll clear of the floating
   // composer; the composer is absolutely positioned over the list.

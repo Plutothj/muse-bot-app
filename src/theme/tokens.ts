@@ -22,7 +22,7 @@ export const Colors = {
     // as a generic "black button" instead of the brand.
     bubbleUserBg: '#0064E0',
     bubbleUserText: '#FFFFFF',
-    bubbleAgentBg: '#F3F5F8',
+    bubbleAgentBg: 'rgba(235, 244, 255, 0.86)',
     bubbleAgentText: '#111318',
     accentPrimary: '#0064E0',
     accentOrb: '#0A6BFF',
@@ -47,7 +47,7 @@ export const Colors = {
     textTertiary: '#7A8394',
     bubbleUserBg: '#3B82F6',
     bubbleUserText: '#FFFFFF',
-    bubbleAgentBg: '#1D212C',
+    bubbleAgentBg: 'rgba(24, 41, 74, 0.62)',
     bubbleAgentText: '#F3F5F8',
     accentPrimary: '#3B82F6',
     accentOrb: '#2563EB',

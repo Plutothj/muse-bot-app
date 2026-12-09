@@ -210,7 +210,7 @@ export function MuseHeader({
           // let scrolling bubbles show through the status-bar strip. This keeps
           // a hint of warmth while fully masking passing content.
           backgroundColor:
-            scheme === 'dark' ? 'rgba(11,12,15,0.94)' : 'rgba(255,255,255,0.95)',
+            scheme === 'dark' ? 'rgba(11,12,15,0.84)' : 'rgba(255,255,255,0.84)',
         },
       ]}>
       <View style={[styles.content, { borderBottomColor: Hairline[scheme] }]}>
