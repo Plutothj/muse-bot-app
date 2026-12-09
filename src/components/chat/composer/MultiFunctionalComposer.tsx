@@ -75,6 +75,8 @@ type Props = {
   onRemoveMention: (id: string) => void;
   onAddAttachments: (items: ComposerAttachment[]) => void;
   onRemoveAttachment: (id: string) => void;
+  /** Lets the composer reflect upload progress as bytes leave the device. */
+  onUpdateAttachment?: (id: string, patch: Partial<ComposerAttachment>) => void;
   onSend: (payload: {
     text: string;
     attachments: ComposerAttachment[];
@@ -122,6 +124,7 @@ export function MultiFunctionalComposer({
   onRemoveMention,
   onAddAttachments,
   onRemoveAttachment,
+  onUpdateAttachment,
   onSend,
   onStopStreaming,
   onOpenRealtimeVoice,
@@ -138,6 +141,13 @@ export function MultiFunctionalComposer({
   const ui = useComposerUi();
   const [focused, setFocused] = useState(false);
   const [transcript, setTranscript] = useState('');
+  /**
+   * Input level from the recognizer, normalised to 0..1.
+   *
+   * The event reports -2..10 dB-ish units where anything below 0 is inaudible,
+   * so it is clamped and scaled rather than used raw.
+   */
+  const [micLevel, setMicLevel] = useState(0);
   const [userSkills, setUserSkills] = useState<
     Array<{ id: string; label: string; prompt: string }>
   >([]);
@@ -146,8 +156,13 @@ export function MultiFunctionalComposer({
   useSpeechRecognitionEvent('result', (event) => {
     setTranscript(event.results?.[0]?.transcript ?? '');
   });
+  useSpeechRecognitionEvent('volumechange', (event) => {
+    const raw = event.value ?? -2;
+    setMicLevel(Math.max(0, Math.min(1, (raw + 2) / 12)));
+  });
   useSpeechRecognitionEvent('end', () => {
     ui.setDictating(false);
+    setMicLevel(0);
   });
 
   useEffect(() => {
@@ -223,7 +238,13 @@ export function MultiFunctionalComposer({
       if (!permission.granted) return;
       setTranscript('');
       ui.setDictating(true);
-      ExpoSpeechRecognitionModule.start({ lang: 'zh-CN', interimResults: true });
+      ExpoSpeechRecognitionModule.start({
+        lang: 'zh-CN',
+        interimResults: true,
+        // The waveform is driven by real input level; without this the bars
+        // just looped on a fixed animation regardless of whether anyone spoke.
+        volumeChangeEventOptions: { enabled: true, intervalMillis: 100 },
+      });
     } catch {
       ui.setDictating(false);
     }
@@ -368,6 +389,22 @@ export function MultiFunctionalComposer({
                 <Text numberOfLines={1} style={{ color: palette.textSecondary, fontSize: 10, maxWidth: 52 }}>
                   {item.name}
                 </Text>
+                {/* Upload progress: a thin bar under the name. 100 is the
+                    resting state, so anything below it means bytes are still
+                    moving and the chip is not yet safe to send. */}
+                {item.uploadProgress < 100 ? (
+                  <View style={[styles.attachProgressTrack, { backgroundColor: palette.border }]}>
+                    <View
+                      style={[
+                        styles.attachProgressFill,
+                        {
+                          backgroundColor: palette.primary,
+                          width: `${Math.max(4, item.uploadProgress)}%`,
+                        },
+                      ]}
+                    />
+                  </View>
+                ) : null}
                 <Pressable onPress={() => onRemoveAttachment(item.id)} style={styles.attachRemove}>
                   <X size={11} color="#FFFFFF" />
                 </Pressable>
@@ -465,15 +502,21 @@ export function MultiFunctionalComposer({
 
         {mode === 'dictating' ? (
           <View style={styles.dictation}>
-            {Array.from({ length: 7 }).map((_, index) => (
-              <MotiView
-                key={index}
-                from={{ scaleY: 0.3 }}
-                animate={{ scaleY: 1 }}
-                transition={{ loop: true, type: 'timing', duration: 420 + index * 60 } as never}
-                style={[styles.wave, { backgroundColor: palette.primary }]}
-              />
-            ))}
+            {/* Bars follow the live input level. Each bar gets a slightly
+                different gain so a steady voice still reads as a wave rather
+                than a solid block. */}
+            {Array.from({ length: 7 }).map((_, index) => {
+              const gain = [0.45, 0.75, 1, 0.85, 1, 0.7, 0.4][index] ?? 0.6;
+              const scale = Math.max(0.16, micLevel * gain);
+              return (
+                <MotiView
+                  key={index}
+                  animate={{ scaleY: scale }}
+                  transition={{ type: 'timing', duration: 110 } as never}
+                  style={[styles.wave, { backgroundColor: palette.primary }]}
+                />
+              );
+            })}
             <Text numberOfLines={1} style={{ color: palette.textSecondary, fontSize: 12, flex: 1, marginLeft: 8 }}>
               {transcript || '正在聆听…'}
             </Text>
@@ -576,6 +619,14 @@ const styles = StyleSheet.create({
   chip: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: FlatRadii.pill, paddingHorizontal: 10, paddingVertical: 5 },
   attachRow: { gap: 8 },
   attachCard: { width: 64, height: 64, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  attachProgressTrack: {
+    width: 52,
+    height: 2.5,
+    borderRadius: 2,
+    overflow: 'hidden',
+    marginTop: 2,
+  },
+  attachProgressFill: { height: '100%', borderRadius: 2 },
   attachRemove: { position: 'absolute', top: 3, right: 3, width: 18, height: 18, borderRadius: 9, backgroundColor: 'rgba(17,19,24,0.72)', alignItems: 'center', justifyContent: 'center' },
   attachPanel: { flexDirection: 'row', justifyContent: 'space-around', borderWidth: 1, borderRadius: 20, paddingVertical: 14 },
   attachItem: { alignItems: 'center', gap: 6 },

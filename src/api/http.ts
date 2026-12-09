@@ -42,6 +42,11 @@ export function setAuthTokenProvider(provider: () => string | null): void {
   authTokenProvider = provider;
 }
 
+/** Current bearer token, for callers that build their own request (XHR uploads). */
+export function getAuthToken(): string | null {
+  return authTokenProvider();
+}
+
 function buildHeaders(options: ApiRequestOptions): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -132,7 +137,8 @@ export function apiStream(path: string, options: ApiRequestOptions = {}): Promis
     body: buildBody(options),
     signal,
   });
-}
+}
+
 
 /**
  * Raw authenticated fetch, for binary and multipart endpoints.

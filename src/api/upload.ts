@@ -1,7 +1,7 @@
-import { File } from 'expo-file-system';
+import { File, UploadType } from 'expo-file-system';
 import { Platform } from 'react-native';
 
-import { apiFetch } from '@/src/api/http';
+import { API_BASE_URL, apiFetch, getAuthToken } from '@/src/api/http';
 
 /**
  * Attachment upload.
@@ -48,38 +48,33 @@ function guessMimeType(name: string, kind: string): string {
 }
 
 /**
- * Uploads one attachment. Resolves `null` on failure so the caller can keep the
- * message sendable and surface a retry instead of blocking the whole turn.
+ * Uploads one attachment, reporting byte-level progress.
+ *
+ * Progress comes from `File.upload()` on native: the bytes stream from disk
+ * inside the OS networking stack and `onProgress` reports the sent count, so a
+ * large video neither buffers in JS memory nor leaves the chip at a fake 100%.
+ *
+ * Resolves `null` on failure so the caller can keep the message sendable and
+ * surface a retry instead of blocking the whole turn.
  */
 export async function uploadAttachment(input: {
   uri: string;
   name: string;
   kind: 'image' | 'pdf' | 'file' | 'location';
+  /** 0-100, called as bytes leave the device. */
+  onProgress?: (percent: number) => void;
 }): Promise<UploadedAttachment | null> {
   // Location shares are metadata only, nothing to upload.
   if (input.kind === 'location') return null;
 
   try {
-    const form = new FormData();
-
-    if (Platform.OS === 'web') {
-      // On web the picker hands us a blob: URL; fetch it back into a Blob.
-      const blob = await (await fetch(input.uri)).blob();
-      form.append('file', blob, input.name);
-    } else {
-      // expo-file-system exposes a File class that FormData accepts directly,
-      // which avoids reading the whole file into JS memory.
-      const file = new File(input.uri);
-      form.append('file', file as unknown as Blob, input.name);
-    }
-
-    form.append('kind', input.kind);
-    form.append('name', input.name);
-
-    const result = await apiFetch<UploadResponse>('/v1/files', {
-      method: 'POST',
-      body: form,
-      timeoutMs: 120_000,
+    const mimeType = guessMimeType(input.name, input.kind);
+    const result = await uploadBytes({
+      uri: input.uri,
+      name: input.name,
+      kind: input.kind,
+      mimeType,
+      onProgress: input.onProgress,
     });
 
     const fileId = result.fileId ?? result.id;
@@ -92,7 +87,7 @@ export async function uploadAttachment(input: {
       name: input.name,
       uri: input.uri,
       url: result.url,
-      mimeType: guessMimeType(input.name, input.kind),
+      mimeType,
     };
   } catch {
     return null;
@@ -105,4 +100,62 @@ export async function uploadAttachments(
 ): Promise<UploadedAttachment[]> {
   const results = await Promise.all(inputs.map((input) => uploadAttachment(input)));
   return results.filter((item): item is UploadedAttachment => item !== null);
+}
+
+/**
+ * Sends the file and returns the parsed server response.
+ *
+ * On native this is `File.upload()`: the bytes stream from disk inside the OS
+ * networking stack, progress is reported as they are actually sent, and a 4 GB
+ * video costs no JS heap. The FormData/fetch path is kept for web only, where
+ * `file.upload` does not exist.
+ */
+async function uploadBytes(input: {
+  uri: string;
+  name: string;
+  kind: string;
+  mimeType: string;
+  onProgress?: (percent: number) => void;
+}): Promise<UploadResponse> {
+  if (Platform.OS === 'web') {
+    const form = new FormData();
+    const blob = await (await fetch(input.uri)).blob();
+    form.append('file', blob, input.name);
+    form.append('kind', input.kind);
+    form.append('name', input.name);
+    // The browser reports no upload progress on fetch; the chip simply shows
+    // the completed state once the response arrives.
+    const response = await apiFetch<UploadResponse>('/v1/files', {
+      method: 'POST',
+      body: form,
+      timeoutMs: 120_000,
+    });
+    input.onProgress?.(100);
+    return response;
+  }
+
+  const file = new File(input.uri);
+  const token = getAuthToken();
+  const result = await file.upload(`${API_BASE_URL}/v1/files`, {
+    httpMethod: 'POST',
+    uploadType: UploadType.MULTIPART,
+    fieldName: 'file',
+    mimeType: input.mimeType,
+    // Multi-part framing bytes are counted by the native side, so the reported
+    // total is slightly larger than the file; the percentage still tracks.
+    parameters: { kind: input.kind, name: input.name },
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    onProgress: ({ bytesSent, totalBytes }) => {
+      if (totalBytes <= 0) return;
+      input.onProgress?.(Math.min(99, Math.round((bytesSent / totalBytes) * 100)));
+    },
+  });
+
+  if (result.status < 200 || result.status >= 300) {
+    throw new Error(`上传失败 (${result.status})`);
+  }
+  input.onProgress?.(100);
+
+  const parsed = result.body ? (JSON.parse(result.body) as UploadResponse) : ({} as UploadResponse);
+  return parsed;
 }

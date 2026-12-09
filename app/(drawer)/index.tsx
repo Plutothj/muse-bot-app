@@ -26,7 +26,7 @@ import { MuseHeader } from '@/src/components/MuseHeader';
 import { readClipboardSignal } from '@/src/services/context/SensorHub';
 import { clearDraft, loadDraft, saveDraft } from '@/src/services/composerDraft';
 import { useMessagesQuery } from '@/src/api/queries';
-import { uploadAttachments } from '@/src/api/upload';
+import { uploadAttachment } from '@/src/api/upload';
 import { useMuseChat } from '@/src/services/useMuseChat';
 import { abortCurrentRun } from '@/src/api/runControl';
 import { enqueueOutbox, removeOutbox } from '@/src/db/outbox';
@@ -371,9 +371,23 @@ export default function ChatScreen() {
     // Kick the upload off first but keep the composer non-blocking: the bubble
     // lands immediately with the local URIs, and the request waits on the
     // upload so the agent receives real file ids.
-    const uploads = uploadAttachments(
-      files.map((file) => ({ uri: file.uri, name: file.name, kind: file.kind })),
-    );
+    // Each upload reports its own byte progress; the composer repaints that
+    // chip only, so a large photo does not re-render the whole sheet.
+    const uploads = Promise.all(
+      files.map((file) =>
+        uploadAttachment({
+          uri: file.uri,
+          name: file.name,
+          kind: file.kind,
+          onProgress: (percent) =>
+            setAttachments((current) =>
+              current.map((item) =>
+                item.id === file.id ? { ...item, uploadProgress: percent } : item,
+              ),
+            ),
+        }),
+      ),
+    ).then((results) => results.filter((item): item is NonNullable<typeof item> => item !== null));
 
     // Persist the user's line immediately: the queue must never block on the
     // agent, and the message has to survive a failed/offline request.
