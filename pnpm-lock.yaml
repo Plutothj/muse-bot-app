@@ -200,6 +200,9 @@ importers:
       expo-router:
         specifier: ~58.0.34
         version: 58.0.34(9a2f1e11dbaa63f07c7e0bdc3d5e90d0)
+      expo-secure-store:
+        specifier: ^58.0.3
+        version: 58.0.3(expo@58.1.1)
       expo-sensors:
         specifier: ~58.0.5
         version: 58.0.5(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))
@@ -2993,6 +2996,11 @@ packages:
         optional: true
       react-server-dom-webpack:
         optional: true
+
+  expo-secure-store@58.0.3:
+    resolution: {integrity: sha512-RpubZfqJREEcwKbx3HFoWbtDd31t+yESMj7Ei5/mGQp5vViwUBzL4nUCZRLFyt+O690mT8We7dDtIUZeIk6LbQ==}
+    peerDependencies:
+      expo: '*'
 
   expo-sensors@58.0.5:
     resolution: {integrity: sha512-oN+ooGlT6pRc0O6oS84p1GV2sBuYmaWSGhwSbIHZFg+VTZhPZAP4BRFnqPyiFGArNDb5baQKetLY/2Rq4K3bOw==}
@@ -7799,6 +7807,10 @@ snapshots:
     transitivePeerDependencies:
       - '@types/react'
       - '@types/react-dom'
+
+  expo-secure-store@58.0.3(expo@58.1.1):
+    dependencies:
+      expo: 58.1.1(a4e90edf211dcbfd41ea91a94b1da34a)
 
   expo-sensors@58.0.5(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0)):
     dependencies:

@@ -15,7 +15,9 @@ import { NAV_THEME } from '@/lib/theme';
 import { AuroraBackground } from '@/src/components/AuroraBackground';
 import { ComposerUiProvider } from '@/src/components/chat/composer/ComposerUi';
 import { FlatThemeProvider } from '@/src/theme/flat';
+import { setAuthTokenProvider } from '@/src/api/http';
 import { useAgentStatusPolling } from '@/src/services/agentStatus';
+import { getCachedToken, loadAuthToken } from '@/src/services/authToken';
 import { diagnostics } from '@/src/services/diagnostics';
 import { useServerSpacesSync } from '@/src/services/useServerSpacesSync';
 import { startLocalFirst } from '@/src/services/localFirst';
@@ -65,6 +67,11 @@ export default function RootLayout() {
   const colorScheme = useColorScheme();
 
   useEffect(() => {
+    // Every /v1 request is authorised from this provider. It reads a cached
+    // value (warmed below) because the header builder is synchronous.
+    setAuthTokenProvider(() => getCachedToken());
+    void loadAuthToken();
+
     registerApprovalCategory();
     connectDeviceChannel();
 

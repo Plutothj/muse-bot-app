@@ -35,6 +35,8 @@ export type SideChat = {
   preview?: string;
   state: 'idle' | 'running' | 'waiting';
   createdAt: string;
+  /** Pinned threads sort above the rest in the drawer. */
+  pinned?: boolean;
 };
 
 type MuseState = {
@@ -71,6 +73,8 @@ type MuseState = {
   /** Replaces the side-chat list with the server's threads. */
   setSideChats: (chats: SideChat[]) => void;
   renameSideChat: (id: string, title: string) => void;
+  /** Pins a thread to the top of the drawer. */
+  pinSideChat: (id: string, pinned: boolean) => void;
   removeSideChat: (id: string) => void;
   dismissIdea: (id: string) => void;
   addIdea: (idea: IdeaCard) => void;
@@ -192,6 +196,15 @@ export const useMuseStore = create<MuseState>()(
         set((state) => ({
           sideChats: state.sideChats.map((chat) => (chat.id === id ? { ...chat, title } : chat)),
         })),
+      pinSideChat: (id, pinned) =>
+        set((state) => {
+          const next = state.sideChats.map((chat) =>
+            chat.id === id ? { ...chat, pinned } : chat,
+          );
+          // Pinned first, otherwise keep the server's order.
+          next.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+          return { sideChats: next };
+        }),
       removeSideChat: (id) =>
         set((state) => ({
           sideChats: state.sideChats.filter((chat) => chat.id !== id),

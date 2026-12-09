@@ -5,6 +5,7 @@ import {
   Layers,
   MessageCircle,
   Newspaper,
+  Pin,
   Search,
   Settings,
   Sparkles,
@@ -102,10 +103,13 @@ export function CustomDrawerContent(props: any) {
   const setActiveThread = useMuseStore((s) => s.setActiveThread);
   const addSideChat = useMuseStore((s) => s.addSideChat);
   const renameSideChat = useMuseStore((s) => s.renameSideChat);
+  const pinSideChat = useMuseStore((s) => s.pinSideChat);
   const removeSideChat = useMuseStore((s) => s.removeSideChat);
   const hiddenMode = useContextStore((s) => s.settings.hiddenMode);
 
   const [query, setQuery] = useState('');
+  /** Inline rename state; null when no row is being edited. */
+  const [renaming, setRenaming] = useState<{ id: string; draft: string } | null>(null);
 
   const unreadFeed = feed.filter((edition) => !edition.isRead).length;
   const runningGoal = goals.find((goal) => goal.status === 'active');
@@ -176,17 +180,31 @@ export function CustomDrawerContent(props: any) {
 
   function showThreadMenu(id: string, title: string) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    const pinned = sideChats.find((chat) => chat.id === id)?.pinned ?? false;
     Alert.alert(title, '管理这个侧边对话', [
       {
+        // Alert.prompt only exists on iOS, so rename happens inline in the list:
+        // the row turns into a TextInput and commits on submit/blur.
         text: '重命名',
         onPress: () => {
-          // Alert.prompt is iOS-only; use a simple inline rename fallback.
-          renameSideChat(id, `${title}（已重命名）`);
+          setRenaming({ id, draft: title });
+          setQuery('');
         },
+      },
+      {
+        text: pinned ? '取消置顶' : '置顶',
+        onPress: () => pinSideChat(id, !pinned),
       },
       { text: '删除', style: 'destructive', onPress: () => removeSideChat(id) },
       { text: '取消', style: 'cancel' },
     ]);
+  }
+
+  function commitRename() {
+    if (!renaming) return;
+    const next = renaming.draft.trim();
+    if (next) renameSideChat(renaming.id, next);
+    setRenaming(null);
   }
 
   return (
@@ -329,15 +347,37 @@ export function CustomDrawerContent(props: any) {
                   ) : (
                     <View style={styles.threadDotSpacer} />
                   )}
-                  <Text
-                    numberOfLines={1}
-                    style={{
-                      color: active ? palette.primary : palette.textSecondary,
-                      fontSize: 13.5,
-                      flex: 1,
-                    }}>
-                    {chat.title}
-                  </Text>
+                  {renaming?.id === chat.id ? (
+                    <TextInput
+                      value={renaming.draft}
+                      onChangeText={(draft) => setRenaming({ id: chat.id, draft })}
+                      autoFocus
+                      onSubmitEditing={commitRename}
+                      onBlur={commitRename}
+                      returnKeyType="done"
+                      style={{
+                        color: palette.text,
+                        fontSize: 13.5,
+                        flex: 1,
+                        paddingVertical: 2,
+                        borderBottomWidth: StyleSheet.hairlineWidth,
+                        borderBottomColor: palette.primary,
+                      }}
+                    />
+                  ) : (
+                    <>
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          color: active ? palette.primary : palette.textSecondary,
+                          fontSize: 13.5,
+                          flex: 1,
+                        }}>
+                        {chat.title}
+                      </Text>
+                      {chat.pinned ? <Pin size={11} color={palette.textTertiary} /> : null}
+                    </>
+                  )}
                 </Pressable>
               );
             })

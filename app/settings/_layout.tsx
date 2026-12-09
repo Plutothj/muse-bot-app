@@ -10,6 +10,7 @@ export default function SettingsLayout() {
       <Stack.Screen name="sensing" options={{ title: '感知与上下文' }} />
       <Stack.Screen name="android-permissions" options={{ title: 'Android 权限' }} />
       <Stack.Screen name="diagnostics" options={{ title: '诊断日志' }} />
+      <Stack.Screen name="server" options={{ title: '服务端连接' }} />
     </Stack>
   );
 }

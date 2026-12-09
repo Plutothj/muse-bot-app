@@ -42,14 +42,39 @@ type ActiveRun = {
 export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet(_props, ref) {
   const scheme = useColorScheme();
   const palette = Colors[scheme];
-  const permissions = useMuseStore((s) => s.permissions);
-  const revokePermission = useMuseStore((s) => s.revokePermission);
   const [tab, setTab] = useState<Tab>('activity');
   const [revoking, setRevoking] = useState<string | null>(null);
 
   // Live runs come from the server's run registry; the local `activities` array
   // was never populated, which is why this panel always looked empty.
   const client = useQueryClient();
+
+  // Standing "always" grants, straight from the server. The local permissions
+  // array was never written to, so this tab was permanently empty.
+  const { data: permissions = [] } = useQuery({
+    queryKey: ['standing-permissions'],
+    queryFn: async () => {
+      const payload = await apiFetch<{
+        permissions?: Array<{ id: string; service: string; scope: string; duration: string; title: string }>;
+      }>('/v1/permissions');
+      return payload.permissions ?? [];
+    },
+    enabled: tab === 'permissions',
+    staleTime: 20_000,
+    retry: 1,
+  });
+
+  const revoke = useMutation({
+    mutationFn: (id: string) => apiFetch(`/v1/permissions/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      void client.invalidateQueries({ queryKey: ['standing-permissions'] });
+    },
+    onError: (error) => {
+      Alert.alert('无法撤销', error instanceof Error ? error.message : '请稍后再试');
+    },
+  });
+
   const { data: runs = [] } = useQuery({
     queryKey: ['active-runs'],
     queryFn: async () => {
@@ -340,14 +365,18 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
                       <Text>{permission.duration}</Text>
                     </Badge>
                   </View>
-                  <Text style={{ color: palette.textSecondary, fontSize: 12 }}>{permission.scope}</Text>
+                  <Text style={{ color: palette.textSecondary, fontSize: 12 }}>
+                    {permission.title || permission.scope}
+                  </Text>
                   <Pressable
-                    disabled={revoking === permission.id}
+                    disabled={revoke.isPending}
                     onPress={() => {
-                      setRevoking(permission.id);
                       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                      revokePermission(permission.id);
-                      setRevoking(null);
+                      // Optimistic lock while the request is in flight.
+                      setRevoking(permission.id);
+                      revoke.mutate(permission.id, {
+                        onSettled: () => setRevoking(null),
+                      });
                     }}
                     style={{
                       alignSelf: 'flex-start',

@@ -2,7 +2,7 @@ import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { Sparkles } from 'lucide-react-native';
 import { AnimatePresence, MotiView } from 'moti';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -44,6 +44,18 @@ export default function IdeasScreen() {
     dismissIdea(idea.id);
     setUndoIdea(idea);
   }
+
+  /**
+   * The undo bar is a 4-second window, then it closes itself.
+   *
+   * Leaving it on screen indefinitely made it look like a permanent offer; the
+   * bar reappears (and the timer restarts) for each newly dismissed idea.
+   */
+  useEffect(() => {
+    if (!undoIdea) return;
+    const timer = setTimeout(() => setUndoIdea(null), 4000);
+    return () => clearTimeout(timer);
+  }, [undoIdea]);
 
   function runIdea(idea: IdeaCard) {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);

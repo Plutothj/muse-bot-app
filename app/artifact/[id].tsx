@@ -160,18 +160,27 @@ export default function ArtifactViewerScreen() {
     setSaving(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const previous = body;
-    const note = `<div class="card"><div class="row"><span>备注</span><span>${escapeHtml(value)}</span></div></div>`;
-    const next = `${previous}${note}`;
 
     try {
-      await persistBody(next);
+      // Ask the agent to rewrite the document. The old implementation appended
+      // a "备注" div, which looked like an edit but never changed anything the
+      // user could see in the rendered artifact.
+      const updated = await apiFetch<{ htmlContent?: string; updatedAt?: string }>(
+        `/v1/artifacts/${detail.id}/rewrite`,
+        { method: 'POST', body: { instruction: value }, timeoutMs: 90_000 },
+      );
+      const next = updated.htmlContent ?? previous;
       setVersions((current) => [previous, ...current].slice(0, 10));
-      setDetail({ ...detail, htmlContent: next, updatedAt: new Date().toISOString() });
+      setDetail({
+        ...detail,
+        htmlContent: next,
+        updatedAt: updated.updatedAt ?? new Date().toISOString(),
+      });
       setPrompt('');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (error) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Alert.alert('保存失败', error instanceof Error ? error.message : '请稍后重试');
+      Alert.alert('修改失败', error instanceof Error ? error.message : '请稍后重试');
     } finally {
       setSaving(false);
     }

@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { ChevronRight, MapPin, Plug, Sparkles, Brain, Radar, ShieldCheck, Bug, type LucideIcon } from 'lucide-react-native';
+import { ChevronRight, MapPin, Plug, Sparkles, Brain, Radar, ShieldCheck, Bug, Server, type LucideIcon } from 'lucide-react-native';
 import { Pressable, ScrollView, View } from 'react-native';
 
 import { Badge } from '@/components/ui/badge';
@@ -51,6 +51,12 @@ const rows: Array<{
     title: 'Android 权限',
     description: '无障碍、通知使用权、电池优化与后台定位',
     icon: ShieldCheck,
+  },
+  {
+    href: '/settings/server',
+    title: '服务端连接',
+    description: 'API 地址与访问 Token',
+    icon: Server,
   },
   {
     href: '/settings/diagnostics',
