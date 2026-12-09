@@ -9,11 +9,13 @@ import { router } from 'expo-router';
 import { forwardRef, useEffect, useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
 
-import { apiFetch } from '@/src/api/http';
+import { apiFetch, isAuthError } from '@/src/api/http';
+import { queryKeys, refreshWorkflowSurfaces, useWorkflowsQuery } from '@/src/api/queries';
 import { restorePII } from '@/src/ai/local/piiRedaction';
 import { syncPendingApprovalsFromServer } from '@/src/services/context/resolveCloudApproval';
 import { showToast } from '@/src/services/toast';
 import { useMuseStore } from '@/src/store/useMuseStore';
+import type { WorkflowRecord } from '@/src/types/muse';
 import {
   Segmented,
   StatusDot,
@@ -47,6 +49,11 @@ type ActiveRun = {
   elapsedMs: number;
 };
 
+const workflowStatusLabel: Record<NonNullable<WorkflowRecord['lastRunStatus']>, string> = {
+  running: '运行中', success: '已完成', failed: '执行失败',
+  waiting_approval: '等待批准', cancelled: '已取消',
+};
+
 /**
  * 活动控制台 — running runs, the reversible audit trail, and standing grants.
  *
@@ -57,8 +64,13 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
   const palette = useSpecPalette();
   const [tab, setTab] = useState<Tab>('activity');
   const [revoking, setRevoking] = useState<string | null>(null);
+  const [visible, setVisible] = useState(false);
   const client = useQueryClient();
   const messages = useMuseStore((s) => s.messages);
+  const workflows = useMuseStore((s) => s.workflows);
+  const workflowsQuery = useWorkflowsQuery(visible && tab === 'activity', visible && tab === 'activity');
+  const recentWorkflows = workflows.filter((workflow) => workflow.lastRunStatus)
+    .sort((a, b) => (b.lastRunAt ?? '').localeCompare(a.lastRunAt ?? ''));
   const setApprovalStatus = useMuseStore((s) => s.setApprovalStatus);
   const setActiveThread = useMuseStore((s) => s.setActiveThread);
   const pendingApprovals = messages.filter(
@@ -66,10 +78,12 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
   );
 
   useEffect(() => {
+    if (!visible) return;
     void syncPendingApprovalsFromServer();
-  }, [tab]);
+    void refreshWorkflowSurfaces(client);
+  }, [client, tab, visible]);
 
-  const { data: permissions = [] } = useQuery({
+  const permissionsQuery = useQuery({
     queryKey: ['standing-permissions'],
     queryFn: async () => {
       const payload = await apiFetch<{
@@ -77,7 +91,7 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
       }>('/v1/permissions');
       return payload.permissions ?? [];
     },
-    enabled: tab === 'permissions',
+    enabled: visible && tab === 'permissions',
     staleTime: 20_000,
     retry: 1,
   });
@@ -93,17 +107,19 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
     },
   });
 
-  const { data: runs = [] } = useQuery({
-    queryKey: ['active-runs'],
+  const runsQuery = useQuery({
+    queryKey: queryKeys.activeRuns,
     queryFn: async () => {
       const payload = await apiFetch<{ runs?: ActiveRun[] }>('/v1/runs');
       return payload.runs ?? [];
     },
-    enabled: tab === 'activity',
-    refetchInterval: 4000,
+    enabled: visible && tab === 'activity',
+    refetchInterval: (query) => isAuthError(query.state.error) ? false : 4000,
     staleTime: 2000,
     retry: 1,
   });
+  const runs = runsQuery.data ?? [];
+  const permissions = permissionsQuery.data ?? [];
 
   const stopRun = useMutation({
     mutationFn: (runId: string) =>
@@ -117,17 +133,18 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
     },
   });
 
-  const audit =
-    useQuery({
-      queryKey: ['audit-log'],
+  const auditQuery = useQuery({
+      queryKey: queryKeys.auditLog,
       queryFn: async () => {
         const payload = await apiFetch<{ items?: AuditEntry[] }>('/v1/audit/logs?limit=30');
         return payload.items ?? [];
       },
-      enabled: tab === 'activity',
+      enabled: visible && tab === 'activity',
+      refetchInterval: (query) => isAuthError(query.state.error) ? false : 4000,
       staleTime: 10_000,
       retry: 1,
-    }).data ?? [];
+    });
+  const audit = auditQuery.data ?? [];
 
   const rollback = useMutation({
     mutationFn: (id: string) => apiFetch<{ message?: string }>(`/v1/audit/${id}/rollback`, { method: 'POST' }),
@@ -153,6 +170,8 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
   return (
     <BottomSheetModal
       ref={ref}
+      onChange={(index) => setVisible(index >= 0)}
+      onDismiss={() => setVisible(false)}
       snapPoints={['66%', '92%']}
       enableDynamicSizing={false}
       backdropComponent={(props) => (
@@ -265,7 +284,16 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
               </View>
             ) : null}
 
-            {runs.length === 0 ? (
+            {runsQuery.error ? (
+              <View style={{ gap: 6, paddingVertical: 16 }}>
+                <Text style={[Typography.caption, { color: palette.statusWarning }]}>
+                  运行状态加载失败：{runsQuery.error.message}
+                </Text>
+                <TextButton label="重试" onPress={() => { void runsQuery.refetch(); }} />
+              </View>
+            ) : runsQuery.isLoading ? (
+              <Text style={[Typography.caption, { color: palette.textTertiary, paddingVertical: 16 }]}>正在读取运行状态…</Text>
+            ) : runs.length === 0 ? (
               <Text style={{ fontSize: 13, color: palette.textTertiary, paddingVertical: 16 }}>
                 当前没有运行中的任务
               </Text>
@@ -292,6 +320,36 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
                 </View>
               ))
             )}
+
+            {recentWorkflows.length > 0 ? (
+              <View style={{ marginTop: 14 }}>
+                <Text style={{ fontSize: 13, fontWeight: '600', color: palette.textSecondary }}>
+                  自动化最近运行
+                </Text>
+                {recentWorkflows.map((workflow) => (
+                  <View key={workflow.id} style={{ paddingVertical: 10, gap: 3, borderBottomWidth: hairline, borderBottomColor: palette.borderSubtle }}>
+                    <Text style={[Typography.caption, { color: palette.textPrimary }]}>
+                      {workflow.name} · {workflowStatusLabel[workflow.lastRunStatus!]}
+                    </Text>
+                    {workflow.lastRunAt ? <Text style={[Typography.caption, { color: palette.textTertiary }]}>{new Date(workflow.lastRunAt).toLocaleString()}</Text> : null}
+                  </View>
+                ))}
+              </View>
+            ) : null}
+
+            {workflowsQuery.error ? (
+              <View style={{ gap: 6, paddingVertical: 12 }}>
+                <Text style={[Typography.caption, { color: palette.statusWarning }]}>自动化运行记录加载失败：{workflowsQuery.error.message}</Text>
+                <TextButton label="重试" onPress={() => { void workflowsQuery.refetch(); }} />
+              </View>
+            ) : null}
+
+            {auditQuery.error ? (
+              <View style={{ gap: 6, paddingVertical: 12 }}>
+                <Text style={[Typography.caption, { color: palette.statusWarning }]}>活动记录加载失败：{auditQuery.error.message}</Text>
+                <TextButton label="重试" onPress={() => { void auditQuery.refetch(); }} />
+              </View>
+            ) : null}
 
             {audit.length > 0 ? (
               <Text style={{ fontSize: 13, fontWeight: '600', color: palette.textSecondary, marginTop: 16, marginBottom: 2 }}>
@@ -343,7 +401,14 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
           </View>
         ) : (
           <View>
-            {permissions.length === 0 ? (
+            {permissionsQuery.error ? (
+              <View style={{ gap: 6, paddingVertical: 16 }}>
+                <Text style={[Typography.caption, { color: palette.statusWarning }]}>授权列表加载失败：{permissionsQuery.error.message}</Text>
+                <TextButton label="重试" onPress={() => { void permissionsQuery.refetch(); }} />
+              </View>
+            ) : permissionsQuery.isLoading ? (
+              <Text style={[Typography.caption, { color: palette.textTertiary, paddingVertical: 16 }]}>正在读取授权…</Text>
+            ) : permissions.length === 0 ? (
               <Text style={{ fontSize: 13, color: palette.textTertiary, paddingVertical: 16 }}>
                 还没有生效中的授权
               </Text>

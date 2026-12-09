@@ -58,7 +58,8 @@ appId: com.anonymous.museapp
 - back
 
 - tapOn: "长期记忆"
-- assertVisible: "只记录你亲口确认过的偏好"
+- assertVisible:
+    id: "memory-summary"
 - back
 
 - tapOn: "常去地点"

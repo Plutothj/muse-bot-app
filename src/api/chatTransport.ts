@@ -1,7 +1,7 @@
 import { DefaultChatTransport, type UIMessage } from 'ai';
 
 import { redactPII } from '@/src/ai/local/piiRedaction';
-import { apiStream } from '@/src/api/http';
+import { ApiError, apiStream, responseApiError } from '@/src/api/http';
 import { diagnostics } from '@/src/services/diagnostics';
 import { forgetRunId, rememberRunId } from '@/src/api/runControl';
 import { createMockChatResponse, type MockChatBody } from '@/src/api/mockChatStream';
@@ -40,7 +40,7 @@ export function createMuseChatTransport(threadId: string) {
       try {
         const response = await apiStream(path || '/v1/chat/stream', {
           method: init?.method ?? 'POST',
-          headers: init?.headers as Record<string, string> | undefined,
+          headers: init?.headers,
           body: requestBody,
           signal: init?.signal ?? undefined,
         });
@@ -51,6 +51,7 @@ export function createMuseChatTransport(threadId: string) {
           console.warn('[chat] stream failed', response.status, preview);
           diagnostics.error('chat', `流式请求失败 ${response.status}`, { threadId, preview });
           forgetRunId();
+          throw await responseApiError(response);
         } else if (!response.body) {
           // The AI SDK throws "The response body is empty." on this, with no
           // hint of which request produced it.
@@ -64,7 +65,9 @@ export function createMuseChatTransport(threadId: string) {
           threadId,
           message: error instanceof Error ? error.message : String(error),
         });
-        if (!MOCK_FALLBACK) throw error;
+        // An authenticated deployment's rejection must remain visible even in
+        // mock mode; a canned response would falsely report a successful send.
+        if (!MOCK_FALLBACK || error instanceof ApiError) throw error;
         return createMockChatResponse(requestBody as MockChatBody, threadId);
       }
     },

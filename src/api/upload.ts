@@ -2,6 +2,7 @@ import { File, UploadType } from 'expo-file-system';
 import { Platform } from 'react-native';
 
 import { API_BASE_URL, apiFetch, getAuthToken } from '@/src/api/http';
+import { loadAuthToken } from '@/src/services/authToken';
 
 /**
  * Attachment upload.
@@ -135,6 +136,7 @@ async function uploadBytes(input: {
   }
 
   const file = new File(input.uri);
+  await loadAuthToken();
   const token = getAuthToken();
   const result = await file.upload(`${API_BASE_URL}/uploads`, {
     httpMethod: 'POST',
@@ -192,6 +194,7 @@ export async function transcribeAudio(input: {
   }
 
   const file = new File(input.uri);
+  await loadAuthToken();
   const token = getAuthToken();
   const result = await file.upload(`${API_BASE_URL}/v1/asr`, {
     httpMethod: 'POST',

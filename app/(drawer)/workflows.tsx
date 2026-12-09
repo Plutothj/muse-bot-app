@@ -1,11 +1,11 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback } from 'react';
 import { Alert, Text, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
-import { queryKeys } from '@/src/api/queries';
+import { queryKeys, refreshWorkflowSurfaces, useWorkflowsQuery } from '@/src/api/queries';
 import { useSheetBus } from '@/src/components/sheets/sheetBus';
 import {
   SpecPage,
@@ -17,6 +17,12 @@ import {
 import { writeSpace } from '@/src/db/spaceCache';
 import { showToast } from '@/src/services/toast';
 import { humanizeToolLabel } from '@/src/services/toolLabels';
+import {
+  beginWorkflowRunRequest,
+  finishWorkflowRunRequest,
+  trackWorkflowRun,
+  useWorkflowRunsStore,
+} from '@/src/services/workflowRuns';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { Typography } from '@/src/theme/tokens';
 import type { WorkflowRecord } from '@/src/types/muse';
@@ -29,19 +35,6 @@ import type { WorkflowRecord } from '@/src/types/muse';
  * `WorkflowProposalCard`, so newly created/enabled workflows incremented the
  * drawer badge to 1 while this page rendered empty.
  */
-
-function useWorkflows() {
-  return useQuery({
-    queryKey: queryKeys.workflows,
-    queryFn: async () => {
-      const data = await apiFetch<{ items?: WorkflowRecord[] }>('/v1/workflows');
-      return data.items ?? [];
-    },
-    retry: 1,
-    staleTime: 0,
-    refetchOnMount: 'always',
-  });
-}
 
 function useToggleWorkflow() {
   const client = useQueryClient();
@@ -67,17 +60,22 @@ function useToggleWorkflow() {
 function useRunWorkflow() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) =>
-      apiFetch<{ accepted: boolean }>(`/v1/workflows/${id}/run`, { method: 'POST' }),
+    mutationFn: async (id: string) => {
+      const result = await apiFetch<{ accepted: boolean; runId: string }>(`/v1/workflows/${id}/run`, { method: 'POST' });
+      if (!result.accepted) throw new Error('服务器未接受试跑，请稍后重试');
+      const name = useMuseStore.getState().workflows.find((workflow) => workflow.id === id)?.name ?? '自动化流程';
+      trackWorkflowRun({ workflowId: id, runId: result.runId ?? '', name });
+      return result;
+    },
     onSuccess: () => {
       showToast('已开始试跑自动化流程');
     },
     onError: (error) => {
       showToast(error instanceof Error ? error.message : '启动试跑失败');
     },
-    onSettled: () => {
-      // Runs stream their progress over the socket; refresh the list shortly.
-      setTimeout(() => void client.invalidateQueries({ queryKey: queryKeys.workflows }), 1500);
+    onSettled: (_data, _error, id) => {
+      finishWorkflowRunRequest(id);
+      void refreshWorkflowSurfaces(client);
     },
   });
 }
@@ -119,8 +117,9 @@ function outputSurfaceLabel(surface: WorkflowRecord['outputSurface']): string {
 export default function WorkflowsScreen() {
   const palette = useSpecPalette();
   const storeWorkflows = useMuseStore((s) => s.workflows);
-  const setWorkflows = useMuseStore((s) => s.setWorkflows);
-  const { data: serverWorkflows, isLoading, isFetching, isFetched, refetch } = useWorkflows();
+  const pendingRuns = useWorkflowRunsStore((state) => state.pending);
+  const startingRuns = useWorkflowRunsStore((state) => state.starting);
+  const { isLoading, error, refetch } = useWorkflowsQuery();
   const toggle = useToggleWorkflow();
   const run = useRunWorkflow();
   const remove = useDeleteWorkflow();
@@ -133,24 +132,9 @@ export default function WorkflowsScreen() {
     }, [refetch]),
   );
 
-  // Sync authoritative server rows back into Zustand + SQLite cache only after
-  // the active fetch settles so a stale cached `[]` never overwrites a newly
-  // created workflow in `useMuseStore` mid-refetch.
-  useEffect(() => {
-    if (!isFetched || isFetching || !serverWorkflows) return;
-    setWorkflows(serverWorkflows);
-    void writeSpace('workflows', serverWorkflows).catch(() => undefined);
-  }, [isFetched, isFetching, serverWorkflows, setWorkflows]);
-
-  // Display store workflows immediately while refreshing, and switch to server
-  // truth once the live fetch settles so the drawer count and this page agree.
-  const workflows = useMemo(() => {
-    if (serverWorkflows && serverWorkflows.length > 0) return serverWorkflows;
-    if (storeWorkflows.length > 0 && (isFetching || !isFetched || !serverWorkflows)) {
-      return storeWorkflows;
-    }
-    return serverWorkflows ?? storeWorkflows;
-  }, [serverWorkflows, storeWorkflows, isFetched, isFetching]);
+  // One mirror owns this state: useServerSpacesSync. Reading the query cache
+  // here as a second source hid socket updates and optimistic toggle changes.
+  const workflows = storeWorkflows;
 
   function createWorkflow() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -163,10 +147,12 @@ export default function WorkflowsScreen() {
   }
 
   function runNow(workflow: WorkflowRecord) {
+    if (run.isPending || workflow.lastRunStatus === 'running' || workflow.lastRunStatus === 'waiting_approval') return;
     if (!workflow.enabled) {
       showToast('请先开启右侧开关，再点击试跑');
       return;
     }
+    if (!beginWorkflowRunRequest(workflow.id)) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     run.mutate(workflow.id);
     sheets.openActivity();
@@ -184,9 +170,17 @@ export default function WorkflowsScreen() {
       header={{ right: <TextButton label="新建" onPress={createWorkflow} style={{ paddingHorizontal: 8 }} /> }}
       title="自动化工作流"
       subtitle="后台定时或事件触发，涉及高风险动作仍会先征得你审批">
+      {error ? (
+        <View style={{ gap: 6, marginBottom: 12 }}>
+          <Text style={[Typography.caption, { color: palette.statusWarning }]}>
+            自动化流程刷新失败：{error.message}
+          </Text>
+          <TextButton label="重试" onPress={() => { void refetch(); }} />
+        </View>
+      ) : null}
       {isLoading && workflows.length === 0 ? (
         <Text style={[Typography.caption, { color: palette.textTertiary }]}>加载中…</Text>
-      ) : workflows.length === 0 ? (
+      ) : workflows.length === 0 && !error ? (
         <View style={{ paddingVertical: 48, alignItems: 'center', gap: 6 }}>
           <Text style={[Typography.rowTitle, { color: palette.textSecondary }]}>还没有自动化流程</Text>
           <Text style={[Typography.caption, { color: palette.textTertiary, textAlign: 'center' }]}>
@@ -231,7 +225,11 @@ export default function WorkflowsScreen() {
                   <Text style={[Typography.caption, { color: palette.textTertiary }]}>
                     上次：{lastRunLabel(workflow)}
                   </Text>
-                  <TextButton label="立即试跑" onPress={() => runNow(workflow)} />
+                  <TextButton
+                    label={workflow.lastRunStatus === 'waiting_approval' ? '等待批准' : workflow.lastRunStatus === 'running' || pendingRuns[workflow.id] ? '运行中…' : startingRuns[workflow.id] || run.isPending && run.variables === workflow.id ? '启动中…' : '立即试跑'}
+                    disabled={run.isPending || Boolean(startingRuns[workflow.id] || pendingRuns[workflow.id]) || workflow.lastRunStatus === 'running' || workflow.lastRunStatus === 'waiting_approval'}
+                    onPress={() => runNow(workflow)}
+                  />
                   <TextButton label="删除" tone="danger" onPress={() => confirmDelete(workflow)} />
                 </View>
               </View>

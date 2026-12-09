@@ -5,12 +5,18 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
-import { queryKeys } from '@/src/api/queries';
+import { queryKeys, refreshWorkflowSurfaces } from '@/src/api/queries';
 import { writeSpace } from '@/src/db/spaceCache';
 import { EMOTION_CUES } from '@/src/services/agentStatus';
 import { persistMessage } from '@/src/services/messagePersistence';
 import { showToast } from '@/src/services/toast';
 import { humanizeToolLabel } from '@/src/services/toolLabels';
+import {
+  beginWorkflowRunRequest,
+  finishWorkflowRunRequest,
+  trackWorkflowRun,
+  useWorkflowRunsStore,
+} from '@/src/services/workflowRuns';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { FlatRadii, useFlatPalette, type FlatColorScheme } from '@/src/theme/flat';
 import type { WorkflowRecord } from '@/src/types/muse';
@@ -82,8 +88,11 @@ export function WorkflowProposalCard({ workflow }: { workflow: WorkflowRecord })
   const [busy, setBusy] = useState(false);
   const [running, setRunning] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const sharedPending = useWorkflowRunsStore((state) => Boolean(state.starting[workflow.id] || state.pending[workflow.id]));
 
   const enabled = Boolean(liveWorkflow?.enabled ?? localEnabled);
+  const isRunning = running || sharedPending || liveWorkflow?.lastRunStatus === 'running'
+    || liveWorkflow?.lastRunStatus === 'waiting_approval';
 
   async function enable() {
     if (busy || enabled) return;
@@ -152,14 +161,17 @@ export function WorkflowProposalCard({ workflow }: { workflow: WorkflowRecord })
   }
 
   async function runNow() {
-    if (running || !enabled) return;
+    if (isRunning || !enabled) return;
+    if (!beginWorkflowRunRequest(workflow.id)) return;
     setRunning(true);
     setErrorText(null);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     try {
-      await apiFetch<{ accepted: boolean }>(`/v1/workflows/${workflow.id}/run`, {
+      const result = await apiFetch<{ accepted: boolean; runId: string }>(`/v1/workflows/${workflow.id}/run`, {
         method: 'POST',
       });
+      if (!result.accepted) throw new Error('服务器未接受试跑，请稍后重试');
+      trackWorkflowRun({ workflowId: workflow.id, runId: result.runId ?? '', name: workflow.name });
       const threadId = useMuseStore.getState().activeThreadId || 'main';
       const surfaceLabel =
         workflow.outputSurface === 'feed'
@@ -176,14 +188,13 @@ export function WorkflowProposalCard({ workflow }: { workflow: WorkflowRecord })
         createdAt: new Date().toISOString(),
       });
       showToast(`已开始试跑「${workflow.name}」`);
-      setTimeout(() => {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.workflows });
-      }, 1500);
+      void refreshWorkflowSurfaces(queryClient);
     } catch (error) {
       const msg = error instanceof Error ? error.message : '试跑启动失败，请稍后重试';
       setErrorText(msg);
       showToast(msg);
     } finally {
+      finishWorkflowRunRequest(workflow.id);
       setRunning(false);
     }
   }
@@ -252,15 +263,15 @@ export function WorkflowProposalCard({ workflow }: { workflow: WorkflowRecord })
               </Text>
             </View>
             <Pressable
-              disabled={running}
+              disabled={isRunning}
               onPress={runNow}
               style={[
                 styles.runNowButton,
-                { backgroundColor: palette.primarySoft, opacity: running ? 0.7 : 1 },
+                { backgroundColor: palette.primarySoft, opacity: isRunning ? 0.7 : 1 },
               ]}>
               <Play size={12} color={palette.primary} />
               <Text style={{ color: palette.primary, fontSize: 12.5, fontWeight: '700' }}>
-                {running ? '启动中…' : '立即试跑'}
+                {running ? '启动中…' : isRunning ? '运行中…' : '立即试跑'}
               </Text>
             </Pressable>
           </>
@@ -272,7 +283,7 @@ export function WorkflowProposalCard({ workflow }: { workflow: WorkflowRecord })
               styles.enableButton,
               { backgroundColor: palette.primary, opacity: busy ? 0.7 : 1 },
             ]}>
-            <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
+            <Text style={{ color: palette.bubbleUserText, fontSize: 13, fontWeight: '700' }}>
               {busy ? '启用中…' : '启用自动化'}
             </Text>
           </Pressable>

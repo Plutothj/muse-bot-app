@@ -1,10 +1,11 @@
 import * as Haptics from 'expo-haptics';
-import { router } from 'expo-router';
-import { useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { Text, View } from 'react-native';
 
 import { SpecPage, Segmented, SurfaceBlock, TextButton, hairline, useSpecPalette } from '@/src/components/ui/spec';
 import { apiFetch } from '@/src/api/http';
+import { useFeedQuery } from '@/src/api/queries';
 import { restorePII } from '@/src/ai/local/piiRedaction';
 import { useContextStore } from '@/src/store/useContextStore';
 import { useMuseStore } from '@/src/store/useMuseStore';
@@ -65,6 +66,8 @@ function plainText(value: string): string {
 export default function FeedScreen() {
   const palette = useSpecPalette();
   const feed = useMuseStore((s) => s.feed);
+  const { error, isLoading, refetch } = useFeedQuery();
+  useFocusEffect(useCallback(() => { void refetch(); }, [refetch]));
   const markFeedRead = useMuseStore((s) => s.markFeedRead);
   const addMessage = useMuseStore((s) => s.addMessage);
   const setActiveThread = useMuseStore((s) => s.setActiveThread);
@@ -102,7 +105,16 @@ export default function FeedScreen() {
       contentContainerStyle={{ gap: 18 }}>
       <Segmented items={TABS} value={tab} onChange={setTab} />
 
-      {visible.length === 0 ? (
+      {error ? (
+        <View style={{ gap: 6 }}>
+          <Text style={[Typography.caption, { color: palette.statusWarning }]}>简报刷新失败：{error.message}</Text>
+          <TextButton label="重试" onPress={() => { void refetch(); }} />
+        </View>
+      ) : null}
+
+      {isLoading && feed.length === 0 ? (
+        <Text style={[Typography.caption, { color: palette.textTertiary }]}>正在读取简报…</Text>
+      ) : visible.length === 0 && !error ? (
         <View style={{ paddingVertical: 56, alignItems: 'center', gap: 6 }}>
           <Text style={[Typography.rowTitle, { color: palette.textSecondary }]}>还没有简报</Text>
           <Text style={[Typography.caption, { color: palette.textTertiary }]}>

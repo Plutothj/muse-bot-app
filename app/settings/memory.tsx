@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
+import { router, useFocusEffect } from 'expo-router';
 import { Lock, Plus, Sparkles, UserRound } from 'lucide-react-native';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Alert, Pressable, Text, TextInput, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
@@ -18,6 +19,11 @@ import {
   useSpecPalette,
 } from '@/src/components/ui/spec';
 import { Typography } from '@/src/theme/tokens';
+import {
+  formatMemoryContent,
+  presentProfile,
+  type ProfileResponse,
+} from '@/src/services/memoryPresentation';
 
 /**
  * 长期记忆 — processed, human-readable memory center.
@@ -49,16 +55,6 @@ type MemoryEpisode = {
   category: string;
   importance: number;
   occurredAt: string;
-};
-
-type ProfileField = { key: string; label: string; ask: string; why: string; contextual?: boolean };
-type ProfileFilled = { key: string; label: string; content: string };
-type ProfileResponse = {
-  completeness: number;
-  settled: boolean;
-  fields: ProfileField[];
-  filled: ProfileFilled[];
-  missing: ProfileField[];
 };
 
 type MemoryFile = { name: string; content: string; updatedAt?: string };
@@ -157,16 +153,6 @@ function humanizeFactKey(factKey: string, category: string, serverLabel?: string
   return CATEGORY_LABELS[category] ?? '个人记忆';
 }
 
-function cleanFactBody(rawContent: string, label: string, serverDisplay?: string): string {
-  const source = (serverDisplay ?? rawContent ?? '')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/^[-*•]\s*/, '')
-    .trim();
-  if (!source) return '';
-  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return source.replace(new RegExp(`^${escaped}\\s*[:：]\\s*`), '').trim() || source;
-}
-
 function formatShortDate(iso?: string): string {
   if (!iso) return '';
   const date = new Date(iso);
@@ -238,6 +224,16 @@ export default function MemoryScreen() {
   const episodes = useEpisodes();
   const files = useMemoryFiles();
 
+  // Router screens can stay mounted while chat learns new facts. React Query's
+  // browser-window focus event does not fire when navigating back on native.
+  useFocusEffect(useCallback(() => {
+    for (const key of ['memory-profile', 'memory-facts', 'memory-episodes', 'memory-files']) {
+      void client.invalidateQueries({ queryKey: [key] });
+    }
+  }, [client]));
+
+  const visibleProfile = presentProfile(profile.data);
+
   const invalidate = () => {
     void client.invalidateQueries({ queryKey: ['memory-profile'] });
     void client.invalidateQueries({ queryKey: ['memory-facts'] });
@@ -246,11 +242,13 @@ export default function MemoryScreen() {
   };
 
   const saveProfileField = useMutation({
-    mutationFn: (input: { key: string; value: string }) =>
-      apiFetch(`/v1/memory/profile/${encodeURIComponent(input.key)}`, {
+    mutationFn: (input: { key: string; value: string }) => {
+      if (visibleProfile.ambiguousKeys.has(input.key)) throw new Error('该记录暂时无法独立修改，已避免影响其他记录');
+      return apiFetch(`/v1/memory/profile/${encodeURIComponent(input.key)}`, {
         method: 'PATCH',
         body: { value: input.value },
-      }),
+      });
+    },
     onSuccess: () => {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setEditingProfile(null);
@@ -262,12 +260,15 @@ export default function MemoryScreen() {
   });
 
   const removeProfileField = useMutation({
-    mutationFn: (key: string) =>
-      apiFetch(`/v1/memory/profile/${encodeURIComponent(key)}`, { method: 'DELETE' }),
+    mutationFn: (key: string) => {
+      if (visibleProfile.ambiguousKeys.has(key)) throw new Error('该记录暂时无法独立删除，已避免影响其他记录');
+      return apiFetch(`/v1/memory/profile/${encodeURIComponent(key)}`, { method: 'DELETE' });
+    },
     onSuccess: () => {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       invalidate();
     },
+    onError: (error) => Alert.alert('删除失败', error instanceof Error ? error.message : '请稍后再试'),
   });
 
   const addFact = useMutation({
@@ -380,7 +381,7 @@ export default function MemoryScreen() {
 
   // Deduplicate profile keys out of the general facts list when already shown in 个人画像
   // so the user doesn't see the exact same slot twice.
-  const profileKeys = new Set((profile.data?.filled ?? []).map((item) => item.key));
+  const profileKeys = new Set(visibleProfile.filled.map((item) => item.key));
   const extraFacts = (facts.data ?? []).filter((fact) => !profileKeys.has(fact.factKey));
 
   const grouped: Array<{ category: string; label: string; items: MemoryFact[] }> = [];
@@ -399,16 +400,16 @@ export default function MemoryScreen() {
 
   const activeFile = files.data?.[fileIndex];
   const fileContent = draft ?? activeFile?.content ?? '';
-  const profileFilled = profile.data?.filled ?? [];
-  const profileMissing = (profile.data?.missing ?? []).slice(0, 6);
+  const profileFilled = visibleProfile.filled;
+  const profileMissing = visibleProfile.missing.slice(0, 6);
   const episodeList = episodes.data ?? [];
   const hasAnyMemory = profileFilled.length > 0 || grouped.length > 0 || episodeList.length > 0;
   const isInitialLoading = profile.isLoading && facts.isLoading;
 
   return (
     <SpecPage header={{ left: 'back', title: '长期记忆' }}>
-      <Text style={[Typography.caption, { color: palette.textSecondary }]}>
-        已自动整理为可读画像与偏好；点击任意条目可编辑，绝不保存密码、验证码与银行卡。
+      <Text testID="memory-summary" style={[Typography.caption, { color: palette.textSecondary }]}>
+        在这里查看和修正 Muse 记住的画像与偏好；返回本页会同步最新记忆。
       </Text>
 
       {rawMode ? (
@@ -470,7 +471,7 @@ export default function MemoryScreen() {
                   const isEditing = editingProfile?.key === item.key;
                   return (
                     <View
-                      key={item.key}
+                      key={item.id}
                       style={{
                         paddingVertical: 10,
                         borderBottomWidth: index === profileFilled.length - 1 ? 0 : hairline,
@@ -529,6 +530,7 @@ export default function MemoryScreen() {
                           </Text>
                           <Pressable
                             style={{ flex: 1 }}
+                            disabled={!item.editable}
                             onPress={() => {
                               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                               setEditingProfile({
@@ -543,11 +545,13 @@ export default function MemoryScreen() {
                               {item.content}
                             </Text>
                           </Pressable>
-                          <TextButton
-                            label="忘掉"
-                            tone="danger"
-                            onPress={() => removeProfileField.mutate(item.key)}
-                          />
+                          {item.editable ? (
+                            <TextButton
+                              label="忘掉"
+                              tone="danger"
+                              onPress={() => removeProfileField.mutate(item.key)}
+                            />
+                          ) : null}
                         </View>
                       )}
                     </View>
@@ -559,6 +563,15 @@ export default function MemoryScreen() {
                 还没有记录你的基本画像，聊天中提到称呼、常住城市或作息时 Muse 会自动记住，也可以点下方快捷补充。
               </Text>
             )}
+
+            {visibleProfile.ambiguousKeys.size > 0 ? (
+              <View style={{ gap: 4 }}>
+                <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+                  部分记录暂时无法独立修改或删除，已暂停这些操作，避免影响其他记录。完整内容可在原始 Markdown 查看。
+                </Text>
+                <TextButton label="查看原始 Markdown" onPress={() => setRawMode(true)} />
+              </View>
+            ) : null}
 
             {/* Quick inline editor for a missing profile chip */}
             {editingProfile && !profileFilled.some((item) => item.key === editingProfile.key) ? (
@@ -613,7 +626,8 @@ export default function MemoryScreen() {
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                   {profileMissing.map((field) => (
                     <Pressable
-                      key={field.key}
+                      key={field.id}
+                      disabled={!field.editable}
                       onPress={() => {
                         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                         setEditingProfile({
@@ -633,6 +647,7 @@ export default function MemoryScreen() {
                         backgroundColor: palette.bgCanvas,
                         borderWidth: hairline,
                         borderColor: palette.borderSubtle,
+                        opacity: field.editable ? 1 : 0.5,
                       }}>
                       <Plus size={11} color={palette.accentPrimary} />
                       <Text style={{ fontSize: 12, color: palette.textSecondary }}>
@@ -681,7 +696,7 @@ export default function MemoryScreen() {
                           style={{
                             fontSize: 12,
                             fontWeight: active ? '600' : '400',
-                            color: active ? '#FFFFFF' : palette.textSecondary,
+                            color: active ? palette.bubbleUserText : palette.textSecondary,
                           }}>
                           {CATEGORY_LABELS[cat]}
                         </Text>
@@ -743,7 +758,8 @@ export default function MemoryScreen() {
                   {group.items.map((fact, index) => {
                     const isEditing = editingFact?.id === fact.id;
                     const label = humanizeFactKey(fact.factKey, fact.category, fact.label);
-                    const displayBody = cleanFactBody(fact.content, label, fact.displayContent);
+                    const displayBody = formatMemoryContent(fact.content, label, fact.displayContent, fact.factKey);
+                    const isPlace = fact.factKey.startsWith('place:');
                     const dateText = formatShortDate(fact.updatedAt);
                     const statusTag =
                       fact.confidence >= 0.85 ? '已确认' : fact.confidence < 0.7 ? '待确认' : null;
@@ -806,6 +822,10 @@ export default function MemoryScreen() {
                               <Text
                                 onPress={() => {
                                   Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                                  if (isPlace) {
+                                    router.push('/settings/places');
+                                    return;
+                                  }
                                   setEditingFact({ id: fact.id, content: displayBody });
                                 }}
                                 style={[Typography.rowTitle, { color: palette.textPrimary, lineHeight: 22 }]}>
@@ -833,9 +853,9 @@ export default function MemoryScreen() {
                             </View>
                           ) : (
                             <TextButton
-                              label="忘掉"
-                              tone="danger"
-                              onPress={() => removeFact.mutate(fact.id)}
+                              label={isPlace ? '管理地点' : '忘掉'}
+                              tone={isPlace ? 'muted' : 'danger'}
+                              onPress={() => isPlace ? router.push('/settings/places') : removeFact.mutate(fact.id)}
                             />
                           )}
                         </View>

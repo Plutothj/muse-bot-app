@@ -16,47 +16,55 @@ const KEY = 'muse-api-token';
 
 /**
  * Cached in memory so the synchronous header builder does not have to await
- * SecureStore on every request. `hydrateAuthToken` warms it at startup.
+ * SecureStore on every request. All HTTP entry points await `loadAuthToken`
+ * before reading the cache, including requests mounted before RootLayout's
+ * effects run.
  */
 let cachedToken: string | null = null;
+let hydrated = false;
+let hydration: Promise<string | null> | null = null;
+let revision = 0;
 
 export function getCachedToken(): string | null {
   return cachedToken;
 }
 
-export async function loadAuthToken(): Promise<string | null> {
-  if (Platform.OS === 'web') return null;
-  try {
-    const stored = await SecureStore.getItemAsync(KEY);
-    cachedToken = stored?.trim() || null;
+export function loadAuthToken(): Promise<string | null> {
+  if (hydrated || Platform.OS === 'web') return Promise.resolve(cachedToken);
+  if (hydration) return hydration;
+  const startedAt = revision;
+  hydration = (async () => {
+    try {
+      const stored = await SecureStore.getItemAsync(KEY);
+      // A token saved/cleared while the read was in flight is newer than it.
+      if (startedAt === revision) cachedToken = stored?.trim() || null;
+      hydrated = true;
+    } catch {
+      // A missing/unavailable credential will produce an actionable 401. Do
+      // not clear a token that was saved while SecureStore was being read.
+    }
     return cachedToken;
-  } catch {
-    return null;
-  }
+  })().finally(() => { hydration = null; });
+  return hydration;
 }
 
 export async function saveAuthToken(token: string): Promise<void> {
   const trimmed = token.trim();
-  if (Platform.OS === 'web') {
-    cachedToken = trimmed || null;
-    return;
-  }
   if (!trimmed) {
     await clearAuthToken();
     return;
   }
-  await SecureStore.setItemAsync(KEY, trimmed);
+  revision += 1;
+  if (Platform.OS !== 'web') await SecureStore.setItemAsync(KEY, trimmed);
   cachedToken = trimmed;
+  hydrated = true;
 }
 
 export async function clearAuthToken(): Promise<void> {
+  revision += 1;
+  if (Platform.OS !== 'web') await SecureStore.deleteItemAsync(KEY);
   cachedToken = null;
-  if (Platform.OS === 'web') return;
-  try {
-    await SecureStore.deleteItemAsync(KEY);
-  } catch {
-    // Removing a missing key is fine.
-  }
+  hydrated = true;
 }
 
 export function hasAuthToken(): boolean {

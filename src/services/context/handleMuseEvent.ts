@@ -18,6 +18,9 @@ import {
   presentMuseNotification,
 } from '@/src/services/notifications/present';
 import { resumeMessage, queueMissedReply } from '@/src/services/chatResume';
+import { requestSpaceRefresh } from '@/src/services/spaceRefresh';
+import { writeSpace } from '@/src/db/spaceCache';
+import { releaseWorkflowRun } from '@/src/services/workflowRuns';
 import {
   presentApprovalNotification,
   presentProactiveAlert,
@@ -189,12 +192,14 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
         }
       }
 
-      // Plain-text server messages (workflow / resumed approval results) still need a bubble.
+      // Workflow results carry metadata plus text, but no separate native card.
+      // Treating every data-* part as a rendered card swallowed these replies.
       const hasDataPart = parts.some((part) => {
         const partType = asRecord(part).type;
         return typeof partType === 'string' && partType.startsWith('data-');
       });
-      if (text && parts.length > 0 && !hasDataPart) {
+      const hasWorkflowResult = parts.some((part) => asRecord(part).type === 'data-workflow-result');
+      if (text && parts.length > 0 && (!hasDataPart || hasWorkflowResult)) {
         const exists = useMuseStore.getState().messages.some((m) => m.id === messageId);
         if (!exists) {
           useMuseStore.getState().addMessage({
@@ -207,6 +212,7 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
           });
         }
       }
+      requestSpaceRefresh();
       break;
     }
 
@@ -299,17 +305,23 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
       const workflowId = String(event.workflowId ?? '');
       const status = String(event.status ?? 'running');
       if (!workflowId) return;
+      if (!['running', 'success', 'failed', 'waiting_approval', 'cancelled'].includes(status)) return;
       useMuseStore.getState().setWorkflows(
         useMuseStore.getState().workflows.map((workflow) =>
           workflow.id === workflowId
             ? {
                 ...workflow,
-                lastRunAt: new Date().toISOString(),
+                lastRunAt: typeof event.createdAt === 'string' ? event.createdAt : new Date().toISOString(),
                 lastRunStatus: status as WorkflowRecord['lastRunStatus'],
               }
             : workflow,
         ),
       );
+      if (status === 'success' || status === 'failed' || status === 'cancelled') {
+        releaseWorkflowRun(workflowId, String(event.runId ?? ''));
+      }
+      void writeSpace('workflows', useMuseStore.getState().workflows);
+      requestSpaceRefresh();
       break;
     }
 

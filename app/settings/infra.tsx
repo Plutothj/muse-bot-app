@@ -161,8 +161,10 @@ function ConnectorsPanel() {
 
 function ServerPanel() {
   const palette = useSpecPalette();
+  const client = useQueryClient();
   const [token, setToken] = useState('');
   const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
   // Live socket state, not just "a token is stored": the two diverged on the
   // production build and the panel happily reported "已设置 Token" while the
   // device was offline.
@@ -223,12 +225,15 @@ function ServerPanel() {
               label="清除已保存的 Token"
               tone="danger"
               onPress={async () => {
-                await clearAuthToken();
-                setSaved(false);
-                // Re-authenticate immediately instead of waiting for backoff:
-                // the running socket still carries the old credential.
-                deviceChannel.reconnect();
-                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+                try {
+                  await clearAuthToken();
+                  setSaved(false);
+                  // The running socket still carries the old credential.
+                  deviceChannel.reconnect();
+                  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+                } catch {
+                  Alert.alert('清除失败', '无法更新安全存储，请稍后重试。');
+                }
               }}
             />
           ) : null}
@@ -240,7 +245,7 @@ function ServerPanel() {
             }}
           />
           <Text style={[Typography.caption, { color: palette.textSecondary }]}>
-            如果服务端配置了 BOT_API_TOKEN，这里必须填入同样的值，否则所有请求都会返回 401。令牌保存在 Android Keystore。
+            重装后需重新填写访问令牌。请从私有服务管理员处获取，保存前会验证是否有效。令牌保存在本机安全存储中。
           </Text>
           <FieldInput
             value={token}
@@ -251,17 +256,30 @@ function ServerPanel() {
             secureTextEntry
           />
           <PrimaryButton
-            label="保存 Token"
-            disabled={!token.trim()}
+            label={saving ? '验证中…' : '保存并验证 Token'}
+            disabled={!token.trim() || saving}
             onPress={async () => {
-              await saveAuthToken(token);
-              // The socket authenticated during its handshake with the previous
-              // (possibly empty) token; it will never recover on its own.
-              deviceChannel.reconnect();
-              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-              setSaved(true);
-              setToken('');
-              Alert.alert('已保存', '之后的请求与设备通道都会使用这个 Token。');
+              if (saving) return;
+              setSaving(true);
+              try {
+                // Check the candidate explicitly before replacing a working
+                // credential. This endpoint is read-only and requires auth.
+                await apiFetch('/v1/agent/status', { token: token.trim() });
+                await saveAuthToken(token);
+                deviceChannel.reconnect();
+                // Queries that failed with 401 on a new install must recover
+                // immediately rather than leave empty pages until a remount.
+                void client.invalidateQueries();
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                setSaved(true);
+                setToken('');
+                Alert.alert('已连接', '访问令牌已验证并安全保存，可返回聊天重试。');
+              } catch (error) {
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+                Alert.alert('未能保存', error instanceof Error ? error.message : '请检查服务地址和访问令牌后重试。');
+              } finally {
+                setSaving(false);
+              }
             }}
           />
         </View>

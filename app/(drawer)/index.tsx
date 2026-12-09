@@ -33,6 +33,7 @@ import { extractEmotionTag } from '@/src/services/agentStatus';
 import { readClipboardSignal } from '@/src/services/context/SensorHub';
 import { clearDraft, loadDraft, saveDraft } from '@/src/services/composerDraft';
 import { useMessagesQuery } from '@/src/api/queries';
+import { isAuthError } from '@/src/api/http';
 import { uploadAttachment } from '@/src/api/upload';
 import { useMuseChat } from '@/src/services/useMuseChat';
 import { supersedePendingChoiceCards } from '@/src/services/choiceCards';
@@ -191,7 +192,7 @@ export default function ChatScreen() {
   const lastLengthRef = useRef('');
   const activityRef = useRef<any>(null);
 
-  const { messages, sendMessage, status: chatStatus, error, stop } = useMuseChat(activeThreadId);
+  const { messages, sendMessage, status: chatStatus, error, clearError, stop } = useMuseChat(activeThreadId);
   const isStreaming = chatStatus === 'streaming' || chatStatus === 'submitted';
   const agentStatus = useMuseStore((s) => s.status);
   const feed = useMuseStore((s) => s.feed);
@@ -722,6 +723,29 @@ export default function ChatScreen() {
       {error ? (
         <View style={[styles.errorBar, { backgroundColor: palette.surfaceAlt }]}>
           <Text style={{ color: palette.danger, fontSize: 12 }}>{error.message}</Text>
+          <View style={{ flexDirection: 'row', gap: 16, marginTop: 6 }}>
+            {isAuthError(error) ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="前往服务器设置配置访问令牌"
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  clearError();
+                  router.push({ pathname: '/settings/infra', params: { tab: 'server' } } as never);
+                }}>
+                <Text style={{ color: palette.primary, fontSize: 12, fontWeight: '600' }}>配置访问令牌</Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="关闭发送错误提示"
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                clearError();
+              }}>
+              <Text style={{ color: palette.textSecondary, fontSize: 12 }}>关闭</Text>
+            </Pressable>
+          </View>
         </View>
       ) : null}
 
@@ -739,7 +763,7 @@ export default function ChatScreen() {
             <Pressable
               onPress={() => scrollToBottom()}
               style={[styles.jumpPill, { backgroundColor: palette.primary }]}>
-              <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '600' }}>↓ 回到最新消息</Text>
+              <Text style={{ color: palette.bubbleUserText, fontSize: 12, fontWeight: '600' }}>↓ 回到最新消息</Text>
             </Pressable>
           </MotiView>
         )}

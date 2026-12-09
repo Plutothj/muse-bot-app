@@ -1,6 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 
-import { apiFetch } from '@/src/api/http';
+import { apiFetch, isAuthError } from '@/src/api/http';
 import type {
   AgentStatus,
   ArtifactRef,
@@ -22,8 +22,18 @@ export const queryKeys = {
   proactivity: ['proactivity'] as const,
   threads: ['threads'] as const,
   workflows: ['workflows'] as const,
+  activeRuns: ['active-runs'] as const,
+  auditLog: ['audit-log'] as const,
   messages: (threadId: string) => ['messages', threadId] as const,
 };
+
+/** A workflow can update every output surface, not just its own list row. */
+export async function refreshWorkflowSurfaces(client: QueryClient): Promise<void> {
+  await Promise.all([
+    queryKeys.workflows, queryKeys.feed, queryKeys.library,
+    queryKeys.activeRuns, queryKeys.auditLog, queryKeys.agentStatus,
+  ].map((queryKey) => client.invalidateQueries({ queryKey })));
+}
 
 /** Server threads (side chats) used by the drawer list. */
 export function useThreadsQuery(enabled = true) {
@@ -55,7 +65,7 @@ export function useMessagesQuery(threadId: string, enabled = true) {
   });
 }
 
-export function useWorkflowsQuery(enabled = true) {
+export function useWorkflowsQuery(enabled = true, polling = false) {
   return useQuery({
     queryKey: queryKeys.workflows,
     enabled,
@@ -65,6 +75,12 @@ export function useWorkflowsQuery(enabled = true) {
     },
     retry: 1,
     staleTime: 10_000,
+    refetchInterval: (query) => {
+      if (isAuthError(query.state.error)) return false;
+      return polling || query.state.data?.some(
+        (workflow) => workflow.lastRunStatus === 'running',
+      ) ? 4000 : false;
+    },
   });
 }
 

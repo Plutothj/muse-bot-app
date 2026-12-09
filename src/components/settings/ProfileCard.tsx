@@ -11,6 +11,7 @@ import { Text } from '@/components/ui/text';
 import { useColorScheme } from '@/components/useColorScheme';
 import { apiFetch } from '@/src/api/http';
 import { Colors } from '@/src/theme/tokens';
+import { presentProfile, type ProfileResponse } from '@/src/services/memoryPresentation';
 
 /**
  * User profile card.
@@ -22,17 +23,6 @@ import { Colors } from '@/src/theme/tokens';
  * The `ask` copy is the same wording the agent uses in chat, so the user can see
  * exactly what it would have said instead of a bare field label.
  */
-
-type ProfileField = { key: string; label: string; ask: string; why: string; contextual?: boolean };
-type Filled = { key: string; label: string; content: string };
-
-type ProfileResponse = {
-  completeness: number;
-  settled: boolean;
-  fields: ProfileField[];
-  filled: Filled[];
-  missing: ProfileField[];
-};
 
 function useProfile() {
   return useQuery({
@@ -47,15 +37,18 @@ export function ProfileCard() {
   const palette = Colors[useColorScheme()];
   const client = useQueryClient();
   const { data } = useProfile();
+  const visibleProfile = presentProfile(data);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
 
   const save = useMutation({
-    mutationFn: (input: { key: string; content: string; label: string }) =>
-      apiFetch(`/v1/memory/profile/${encodeURIComponent(input.key)}`, {
+    mutationFn: (input: { key: string; content: string; label: string }) => {
+      if (visibleProfile.ambiguousKeys.has(input.key)) throw new Error('该字段暂时无法单独修改');
+      return apiFetch(`/v1/memory/profile/${encodeURIComponent(input.key)}`, {
         method: 'PATCH',
         body: { value: input.content },
-      }),
+      });
+    },
     onSuccess: () => {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setEditing(null);
@@ -66,8 +59,10 @@ export function ProfileCard() {
   });
 
   const remove = useMutation({
-    mutationFn: (factKey: string) =>
-      apiFetch(`/v1/memory/profile/${encodeURIComponent(factKey)}`, { method: 'DELETE' }),
+    mutationFn: (factKey: string) => {
+      if (visibleProfile.ambiguousKeys.has(factKey)) throw new Error('该字段暂时无法单独删除');
+      return apiFetch(`/v1/memory/profile/${encodeURIComponent(factKey)}`, { method: 'DELETE' });
+    },
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ['memory-profile'] });
       void client.invalidateQueries({ queryKey: ['memory-facts'] });
@@ -90,7 +85,7 @@ export function ProfileCard() {
     );
   }
 
-  const missingToShow = data.missing.slice(0, 4);
+  const missingToShow = visibleProfile.missing.filter((field) => field.editable).slice(0, 4);
 
   return (
     <Card className="border-border bg-card">
@@ -112,17 +107,19 @@ export function ProfileCard() {
           />
         </View>
 
-        {data.filled.length > 0 ? (
+        {visibleProfile.filled.length > 0 ? (
           <View className="gap-2">
-            {data.filled.map((item) => (
-              <View key={item.key} className="flex-row items-center gap-2">
+            {visibleProfile.filled.map((item) => (
+              <View key={item.id} className="flex-row items-center gap-2">
                 <Text className="w-20 text-xs text-muted-foreground">{item.label}</Text>
                 <Text className="flex-1 text-sm text-foreground" numberOfLines={1}>
                   {item.content}
                 </Text>
-                <Pressable onPress={() => void remove.mutate(item.key)}>
-                  <Text className="text-xs text-destructive">删除</Text>
-                </Pressable>
+                {item.editable ? (
+                  <Pressable onPress={() => void remove.mutate(item.key)}>
+                    <Text className="text-xs text-destructive">删除</Text>
+                  </Pressable>
+                ) : null}
               </View>
             ))}
           </View>
@@ -138,7 +135,7 @@ export function ProfileCard() {
             {missingToShow.map((field) => {
               const isEditing = editing === field.key;
               return (
-                <View key={field.key} className="gap-2">
+                <View key={field.id} className="gap-2">
                   {isEditing ? (
                     <>
                       <Text className="text-xs text-muted-foreground">{field.ask}</Text>

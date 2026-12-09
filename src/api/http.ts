@@ -1,4 +1,5 @@
 import { fetch as expoFetch } from 'expo/fetch';
+import { getCachedToken, loadAuthToken } from '@/src/services/authToken';
 
 // Default targets the Android emulator's host loopback. `localhost` would point
 // at the emulator itself, which is the most common cause of "API unreachable"
@@ -35,7 +36,9 @@ type ApiRequestOptions = Omit<RequestInit, 'body'> & {
   signal?: AbortSignal;
 };
 
-let authTokenProvider: () => string | null = () => null;
+// Authentication must work before RootLayout's effect registers a provider:
+// child query effects and background notification handlers can run first.
+let authTokenProvider: () => string | null = getCachedToken;
 
 /** Lets the auth layer register a token getter without importing the store. */
 export function setAuthTokenProvider(provider: () => string | null): void {
@@ -47,20 +50,51 @@ export function getAuthToken(): string | null {
   return authTokenProvider();
 }
 
-function buildHeaders(options: ApiRequestOptions): Record<string, string> {
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    ...(options.headers as Record<string, string> | undefined),
-  };
+function buildHeaders(options: ApiRequestOptions): Headers {
+  // The AI SDK may pass a Headers instance or a tuple list. Object spreading
+  // either silently loses headers and can duplicate differently-cased keys.
+  const headers = new Headers(options.headers);
+  if (!headers.has('Accept')) headers.set('Accept', 'application/json');
 
   if (options.body !== undefined && !(options.body instanceof FormData)) {
-    headers['Content-Type'] = 'application/json';
+    headers.set('Content-Type', 'application/json');
   }
 
-  const token = options.token ?? authTokenProvider();
-  if (token) headers.Authorization = `Bearer ${token}`;
+  const token = options.token === undefined ? authTokenProvider() : options.token;
+  if (token) headers.set('Authorization', `Bearer ${token}`);
 
   return headers;
+}
+
+export function isAuthError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('status' in error)) return false;
+  return error.status === 401 || error.status === 403;
+}
+
+/** Parse failures before an SDK can render the raw JSON response as text. */
+export async function responseApiError(
+  response: Response,
+  token: string | null = authTokenProvider(),
+): Promise<ApiError> {
+  const raw = await response.text().catch(() => '');
+  let parsed: unknown = raw;
+  try {
+    parsed = raw ? JSON.parse(raw) : null;
+  } catch {
+    // Keep the body for diagnostics; it is not necessarily JSON.
+  }
+  let message =
+    typeof parsed === 'object' && parsed && 'error' in parsed
+      ? String((parsed as { error: unknown }).error)
+      : `请求失败 (${response.status})`;
+  if (response.status === 401) {
+    message = token
+      ? '访问令牌无效或已过期，请前往「设置 → 系统与诊断 → 服务器」更新 Token 后重试。'
+      : '尚未配置访问令牌，请前往「设置 → 系统与诊断 → 服务器」保存 Token 后重试。';
+  } else if (response.status === 403) {
+    message = '当前访问令牌无权执行此操作，请检查服务端权限。';
+  }
+  return new ApiError(message, response.status, parsed);
 }
 
 function buildBody(options: ApiRequestOptions): BodyInit | undefined {
@@ -75,6 +109,7 @@ function buildBody(options: ApiRequestOptions): BodyInit | undefined {
  * streaming ReadableStream on native, unlike XHR-based clients.
  */
 export async function apiFetch<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  await loadAuthToken();
   const { body, timeoutMs = DEFAULT_TIMEOUT_MS, token, signal, ...rest } = options;
 
   const controller = new AbortController();
@@ -100,18 +135,7 @@ export async function apiFetch<T>(path: string, options: ApiRequestOptions = {})
   }
 
   if (!response.ok) {
-    const raw = await response.text().catch(() => '');
-    let parsed: unknown = raw;
-    try {
-      parsed = raw ? JSON.parse(raw) : null;
-    } catch {
-      // Keep raw text when the body isn't JSON.
-    }
-    const message =
-      typeof parsed === 'object' && parsed && 'error' in parsed
-        ? String((parsed as { error: unknown }).error)
-        : `请求失败 (${response.status})`;
-    throw new ApiError(message, response.status, parsed);
+    throw await responseApiError(response, options.token === undefined ? authTokenProvider() : options.token);
   }
 
   if (response.status === 204) return undefined as T;
@@ -125,15 +149,15 @@ export async function apiFetch<T>(path: string, options: ApiRequestOptions = {})
 }
 
 /** Raw streaming variant used by the AI SDK chat transport. */
-export function apiStream(path: string, options: ApiRequestOptions = {}): Promise<Response> {
+export async function apiStream(path: string, options: ApiRequestOptions = {}): Promise<Response> {
+  await loadAuthToken();
   const { body, token, signal, ...rest } = options;
+  const headers = buildHeaders(options);
+  headers.set('Accept', 'text/event-stream');
   return expoFetch(`${BASE_URL}${path}`, {
     ...rest,
     method: rest.method ?? 'POST',
-    headers: {
-      ...buildHeaders(options),
-      Accept: 'text/event-stream',
-    },
+    headers,
     body: buildBody(options),
     signal,
   });
@@ -147,14 +171,13 @@ export function apiStream(path: string, options: ApiRequestOptions = {}): Promis
  * FormData uploads. This returns the untouched Response so callers can read
  * `.arrayBuffer()` (TTS) or `.json()` (ASR) themselves.
  */
-export function fetchWithAuth(path: string, init: RequestInit = {}): Promise<Response> {
-  const headers: Record<string, string> = {
-    ...(init.headers as Record<string, string> | undefined),
-  };
+export async function fetchWithAuth(path: string, init: RequestInit = {}): Promise<Response> {
+  await loadAuthToken();
+  const headers = new Headers(init.headers);
   const token = authTokenProvider();
-  if (token) headers.Authorization = `Bearer ${token}`;
+  if (token) headers.set('Authorization', `Bearer ${token}`);
   // Never set Content-Type for FormData: fetch must add the boundary itself.
-  if (init.body instanceof FormData) delete headers['Content-Type'];
+  if (init.body instanceof FormData) headers.delete('Content-Type');
 
   return expoFetch(`${BASE_URL}${path}`, { ...init, headers });
 }

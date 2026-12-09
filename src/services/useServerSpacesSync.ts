@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef } from 'react';
 
 import {
   useFeedQuery,
@@ -7,9 +8,19 @@ import {
   useLibraryQuery,
   useThreadsQuery,
   useWorkflowsQuery,
+  queryKeys,
+  refreshWorkflowSurfaces,
 } from '@/src/api/queries';
 import { readSpace, writeSpace } from '@/src/db/spaceCache';
 import { useMuseStore, type SideChat } from '@/src/store/useMuseStore';
+import { subscribeSpaceRefresh } from '@/src/services/spaceRefresh';
+import {
+  checkWorkflowRuns,
+  settleWorkflowRunChecks,
+  useWorkflowRunsStore,
+  WORKFLOW_RUN_POLL_MS,
+} from '@/src/services/workflowRuns';
+import { showToast } from '@/src/services/toast';
 
 /**
  * Hydrates the drawer spaces from the backend, with a local cache in front.
@@ -27,12 +38,50 @@ import { useMuseStore, type SideChat } from '@/src/store/useMuseStore';
  * hasn't opted into yet.
  */
 export function useServerSpacesSync(enabled = true): void {
+  const client = useQueryClient();
   const ideas = useIdeasQuery(enabled);
   const goals = useGoalsQuery(enabled);
   const feed = useFeedQuery(enabled);
   const library = useLibraryQuery(enabled);
   const workflows = useWorkflowsQuery(enabled);
   const threads = useThreadsQuery(enabled);
+  const pending = useWorkflowRunsStore((state) => state.pending);
+  const trackedRuns = useMemo(() => Object.values(pending), [pending]);
+  const runChecks = useQuery({
+    queryKey: ['workflow-run-monitor', ...trackedRuns.map((run) => run.runId).sort()],
+    queryFn: ({ signal }) => checkWorkflowRuns(trackedRuns, signal),
+    enabled: enabled && trackedRuns.length > 0,
+    refetchInterval: WORKFLOW_RUN_POLL_MS,
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+  });
+
+  useEffect(() => {
+    if (!runChecks.data) return;
+    const result = settleWorkflowRunChecks(runChecks.data);
+    for (const notice of result.notices) showToast(notice, 'info');
+    if (result.refresh) void refreshWorkflowSurfaces(client);
+  }, [client, runChecks.data]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    return subscribeSpaceRefresh(() => { void refreshWorkflowSurfaces(client); });
+  }, [client, enabled]);
+
+  // Polling is also a recovery path when a completion socket frame was missed.
+  const previousRuns = useRef<string | null>(null);
+  useEffect(() => {
+    if (!workflows.data) return;
+    const signature = JSON.stringify(workflows.data.map((workflow) => [
+      workflow.id, workflow.lastRunAt, workflow.lastRunStatus,
+    ]));
+    const changed = previousRuns.current !== null && previousRuns.current !== signature;
+    previousRuns.current = signature;
+    if (!changed) return;
+    void Promise.all([queryKeys.feed, queryKeys.library, queryKeys.activeRuns, queryKeys.auditLog]
+      .map((queryKey) => client.invalidateQueries({ queryKey })));
+  }, [client, workflows.data]);
 
   // 1. Cache pass: last known contents, rendered before any network answer.
   useEffect(() => {
@@ -50,11 +99,14 @@ export function useServerSpacesSync(enabled = true): void {
       if (cancelled) return;
 
       const patch: Record<string, unknown> = {};
-      if (cachedIdeas) patch.ideas = cachedIdeas;
-      if (cachedGoals) patch.goals = cachedGoals;
-      if (cachedFeed) patch.feed = cachedFeed;
-      if (cachedArtifacts) patch.artifacts = cachedArtifacts;
-      if (cachedWorkflows) patch.workflows = cachedWorkflows;
+      // SQLite can resolve after the network or a live event. Never let an old
+      // snapshot erase newly received rows (including an authoritative []).
+      const store = useMuseStore.getState();
+      if (cachedIdeas && !store.ideas.length && client.getQueryData(queryKeys.ideas) === undefined) patch.ideas = cachedIdeas;
+      if (cachedGoals && !store.goals.length && client.getQueryData(queryKeys.goals) === undefined) patch.goals = cachedGoals;
+      if (cachedFeed && !store.feed.length && client.getQueryData(queryKeys.feed) === undefined) patch.feed = cachedFeed;
+      if (cachedArtifacts && !store.artifacts.length && client.getQueryData(queryKeys.library) === undefined) patch.artifacts = cachedArtifacts;
+      if (cachedWorkflows && !store.workflows.length && client.getQueryData(queryKeys.workflows) === undefined) patch.workflows = cachedWorkflows;
 
       if (Object.keys(patch).length > 0) useMuseStore.setState(patch as never);
     })().catch((error) => console.warn('[spaces] cache read failed', error));
@@ -62,7 +114,7 @@ export function useServerSpacesSync(enabled = true): void {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [client]);
 
   // 2. Live pass: server truth wins, then flows back into the cache.
   useEffect(() => {
@@ -90,10 +142,10 @@ export function useServerSpacesSync(enabled = true): void {
   }, [library.data]);
 
   useEffect(() => {
-    if (!workflows.data || workflows.isFetching) return;
+    if (!workflows.data || workflows.isFetching || workflows.isError) return;
     useMuseStore.setState({ workflows: workflows.data });
     void writeSpace('workflows', workflows.data).catch(() => undefined);
-  }, [workflows.data, workflows.isFetching]);
+  }, [workflows.data, workflows.isFetching, workflows.isError]);
 
   useEffect(() => {
     if (!threads.data) return;

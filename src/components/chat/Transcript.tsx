@@ -1,4 +1,5 @@
 import type { UIMessage } from 'ai';
+import { useRecyclingState } from '@shopify/flash-list';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -713,10 +714,14 @@ const PlainText = memo(function PlainText({
 const MAX_VISIBLE_TOOL_STEPS = 6;
 
 function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatColorScheme }) {
-  const [expanded, setExpanded] = useState(false);
+  // FlashList reuses a tool cell for a different message. Keeping ordinary
+  // local state here carried an expanded (potentially very tall) step list
+  // into the next pill. Recycling state resets by message identity and tells
+  // the list to recalculate positions when either toggle changes its height.
+  const [expanded, setExpanded] = useRecyclingState(false, [message.id]);
   // A long retry run (the agent can log dozens of attempts) must not push the
   // reply off screen just because the user tapped the pill once.
-  const [showAllSteps, setShowAllSteps] = useState(false);
+  const [showAllSteps, setShowAllSteps] = useRecyclingState(false, [message.id]);
   const steps = message.toolSteps ?? [];
   const running = steps.some((step) => step.status === 'running');
   const failedSteps = steps.filter((step) => step.status === 'error').length;
@@ -887,7 +892,10 @@ function approveVerb(approval: ApprovalPayload): string {
 function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palette: FlatColorScheme }) {
   const setApprovalStatus = useMuseStore((s) => s.setApprovalStatus);
   const setApprovalScope = useMuseStore((s) => s.setApprovalScope);
-  const [submitting, setSubmitting] = useState<'approve' | 'reject' | null>(null);
+  const [submitting, setSubmitting] = useRecyclingState<'approve' | 'reject' | null>(
+    null,
+    [approval.approvalId],
+  );
   const resolved = approval.status !== 'pending';
   // If a failed network resolve reverted the card back to `pending`, clear the
   // local button lock so the user can retry cleanly.
@@ -1122,12 +1130,12 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
                   from={{ rotate: '0deg' }}
                   animate={{ rotate: '360deg' }}
                   transition={{ loop: true, type: 'timing', duration: 700 } as never}
-                  style={[styles.spinner, { borderColor: '#FFFFFF' }]}
+                  style={[styles.spinner, { borderColor: palette.bubbleUserText }]}
                 />
               ) : (
-                <Check size={14} color="#FFFFFF" />
+                <Check size={14} color={palette.bubbleUserText} />
               )}
-              <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
+              <Text style={{ color: palette.bubbleUserText, fontSize: 13, fontWeight: '700' }}>
                 {submitting === 'approve'
                   ? '执行中…'
                   : highRisk
@@ -1377,7 +1385,7 @@ export function TranscriptRow({
               {item.attachmentNames.map((name) => (
                 <View key={name} style={styles.attachChip}>
                   <FileText size={11} color="rgba(255,255,255,0.9)" />
-                  <Text numberOfLines={1} style={styles.attachChipText}>
+                  <Text numberOfLines={1} style={[styles.attachChipText, { color: palette.bubbleUserText }]}>
                     {name}
                   </Text>
                 </View>
@@ -1563,6 +1571,6 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.18)',
     maxWidth: 180,
   },
-  attachChipText: { color: '#FFFFFF', fontSize: 11, flexShrink: 1 },
+  attachChipText: { fontSize: 11, flexShrink: 1 },
   dividerWrap: { alignItems: 'center', marginVertical: 12 },
 });
