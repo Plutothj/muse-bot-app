@@ -1,6 +1,7 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
+import { presentMuseNotification } from '@/src/services/notifications/present';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import type { ProactiveDecision } from '@/src/types/context';
 
@@ -64,22 +65,19 @@ export async function presentLocalNotification(
     const permission = await Notifications.getPermissionsAsync();
     if (!permission.granted) return;
 
-    if (Platform.OS === 'android') {
-      await Notifications.setNotificationChannelAsync('proactive', {
-        name: '主动提醒',
-        importance: Notifications.AndroidImportance.HIGH,
-      });
-    }
-
-    await Notifications.scheduleNotificationAsync({
-      content: {
+    // Route through the channel matrix so proactive messages land on
+    // muse_proactive and approvals on muse_approval, instead of one shared
+    // channel that made approvals indistinguishable from routine updates.
+    if (approvalId) {
+      await presentMuseNotification({
+        type: 'approval_request',
         title,
         body,
-        data: approvalId ? { kind: 'approval', approvalId } : { kind: 'proactive' },
-        ...(approvalId ? { categoryIdentifier: 'APPROVAL_CATEGORY' } : {}),
-      },
-      trigger: null,
-    });
+        approval: { approvalId, serviceName: 'Muse', riskLevel: 'medium' },
+      });
+      return;
+    }
+    await presentMuseNotification({ type: 'proactive_notice', title, body });
   } catch {
     // Notifications are a bonus; the in-chat bubble already landed.
   }

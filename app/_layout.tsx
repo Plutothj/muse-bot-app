@@ -13,12 +13,14 @@ import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { useColorScheme } from '@/components/useColorScheme';
 import { NAV_THEME } from '@/lib/theme';
 import { AuroraBackground } from '@/src/components/AuroraBackground';
+import { InAppBanner } from '@/src/components/notifications/InAppBanner';
 import { ComposerUiProvider } from '@/src/components/chat/composer/ComposerUi';
 import { FlatThemeProvider } from '@/src/theme/flat';
 import { setAuthTokenProvider } from '@/src/api/http';
 import { useAgentStatusPolling } from '@/src/services/agentStatus';
 import { getCachedToken, loadAuthToken } from '@/src/services/authToken';
 import { diagnostics } from '@/src/services/diagnostics';
+import { ensureNotificationChannels } from '@/src/services/notifications/channels';
 import { useServerSpacesSync } from '@/src/services/useServerSpacesSync';
 import { startLocalFirst } from '@/src/services/localFirst';
 import { ShareIntentProvider } from 'expo-share-intent';
@@ -72,6 +74,10 @@ export default function RootLayout() {
     setAuthTokenProvider(() => getCachedToken());
     void loadAuthToken();
 
+    // Create the five channels before anything tries to post: a notification
+    // without an existing channel falls back to a default one and loses its
+    // importance/sound settings.
+    void ensureNotificationChannels();
     registerApprovalCategory();
     connectDeviceChannel();
 
@@ -214,6 +220,9 @@ function AppShell({ colorScheme }: { colorScheme: 'light' | 'dark' }) {
               </Stack>
             </AuroraBackground>
             <PortalHost />
+            {/* Above every screen: system heads-ups are suppressed while the
+                app is foregrounded, so this is the only notification surface. */}
+            <InAppBanner />
             <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
           </ComposerUiProvider>
         </FlatThemeProvider>
