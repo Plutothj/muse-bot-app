@@ -1,5 +1,6 @@
 import { useMuseStore } from '@/src/store/useMuseStore';
 import type { ChoiceCardOption, ChoiceCardPayload } from '@/src/types/muse';
+export { collapseOvertakenChoiceCards } from '@/src/services/choiceCardLifecycle';
 
 /**
  * Lifecycle handling for zero-risk interaction cards.
@@ -88,3 +89,4 @@ export function focusComposerForChoice(messageId: string, card: ChoiceCardPayloa
   patchCard(messageId, { status: 'superseded' });
   useMuseStore.getState().requestComposerFocus();
 }
+

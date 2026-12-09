@@ -440,10 +440,15 @@ export default function ChatScreen() {
       ),
     ).then((results) => results.filter((item): item is NonNullable<typeof item> => item !== null));
 
+    // One id for the optimistic bubble, the AI SDK user message, and the row
+    // the server persists. The backend reuses this id, so `/v1/messages` and
+    // the live turn merge by id instead of producing a second bubble.
+    const clientMessageId = `user-${Date.now()}`;
+
     // Persist the user's line immediately: the queue must never block on the
     // agent, and the message has to survive a failed/offline request.
     addMessage({
-      id: `user-${Date.now()}`,
+      id: clientMessageId,
       threadId: activeThreadId,
       role: 'user',
       kind: 'text',
@@ -477,13 +482,10 @@ export default function ChatScreen() {
       // pending in this thread is now stale, so it must not stay tappable.
       supersedePendingChoiceCards(activeThreadId);
 
-      const clientMessageId = `user-${Date.now()}`;
       await sendMessage({
-        text,
-        // The AI SDK forwards unknown body fields to the server transport.
-        ...(uploaded.length
-          ? { attachments: uploaded.map(({ fileId, name, mimeType }) => ({ fileId, name, mimeType })) }
-          : {}),
+        id: clientMessageId,
+        role: 'user',
+        parts: [{ type: 'text', text }],
       });
       // A delivered message leaves nothing queued under its id.
       void removeOutbox(`outbox-${clientMessageId}`).catch(() => undefined);
@@ -493,7 +495,7 @@ export default function ChatScreen() {
       void enqueueOutbox({
         threadId: activeThreadId,
         text: value,
-        clientMessageId: `user-${Date.now()}`,
+        clientMessageId,
       }).catch((error) => console.warn('[chat] outbox enqueue failed', error));
     }
   }

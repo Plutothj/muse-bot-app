@@ -62,17 +62,6 @@ const USER_WIDTH = '74%' as const;
 const DIVIDER_GAP_MS = 5 * 60 * 1000;
 /** Consecutive bubbles from the same side within 2 minutes merge into one group. */
 const BUBBLE_GROUP_GAP_MS = 2 * 60 * 1000;
-/**
- * The server history row and the live stream message can carry the same reply
- * under different ids. The store now collapses them, but the transcript also
- * skips a live copy whose text already exists in history so a merge that has
- * not landed yet cannot flash a duplicate bubble.
- */
-const DUPLICATE_TEXT_WINDOW_MS = 15 * 60 * 1000;
-
-function normalizedText(value: string): string {
-  return value.replace(/\s+/g, ' ').trim();
-}
 
 export type TranscriptItem =
   | { kind: 'divider'; id: string; time: Date }
@@ -151,14 +140,10 @@ export function buildTranscript(
   const persistedUserTexts = new Map<string, number>();
   for (const message of history) {
     if (message.role === 'user' && message.kind === 'text') {
-      const text = normalizedText(message.content ?? '');
+      const text = message.content ?? '';
       persistedUserTexts.set(text, (persistedUserTexts.get(text) ?? 0) + 1);
     }
   }
-
-  // Text → timestamp of the last agent reply already in history. Used both to
-  // collapse a duplicated history pair and to suppress the matching live copy.
-  const agentTextSeen = new Map<string, number>();
 
   // Agent replies are persisted with the same id as their live counterpart.
   const persistedIds = new Set(history.map((message) => message.id));
@@ -168,14 +153,14 @@ export function buildTranscript(
     switch (message.kind) {
       case 'text':
         if (message.role !== 'user') {
-          const text = extractEmotionTag(message.content ?? '').cleaned;
-          const key = normalizedText(text);
-          const seenAt = agentTextSeen.get(key);
-          if (seenAt !== undefined && Math.abs(createdAt.getTime() - seenAt) < DUPLICATE_TEXT_WINDOW_MS) {
-            break;
-          }
-          agentTextSeen.set(key, createdAt.getTime());
-          items.push({ kind: 'agent-text', id: message.id, text, createdAt });
+          items.push({
+            kind: 'agent-text',
+            id: message.id,
+            // The server may append `[emotion:10]` as a side-channel hint; it
+            // drives the orb but must never reach the bubble.
+            text: extractEmotionTag(message.content ?? '').cleaned,
+            createdAt,
+          });
           break;
         }
         items.push({
@@ -234,33 +219,25 @@ export function buildTranscript(
       .join('');
     if (!text) continue;
 
+    // Primary dedupe: the optimistic bubble, the AI SDK user message and the
+    // streamed assistant message share their id with the persisted row now.
+    // The text count below only covers older sessions whose ids were minted
+    // separately.
+    if (persistedIds.has(message.id)) continue;
+
     if (message.role === 'user') {
       // Skip if this line is already rendered from persisted history.
-      const key = normalizedText(text);
-      const remaining = persistedUserTexts.get(key) ?? 0;
+      const remaining = persistedUserTexts.get(text) ?? 0;
       if (remaining > 0) {
-        persistedUserTexts.set(key, remaining - 1);
+        persistedUserTexts.set(text, remaining - 1);
         continue;
       }
       items.push({ kind: 'user', id: message.id, text, createdAt });
       continue;
     }
 
-    // Already persisted once the stream finished.
-    if (persistedIds.has(message.id)) continue;
-
     const cleaned = extractEmotionTag(text).cleaned;
     if (!cleaned) continue;
-
-    // The same reply may already be in history under the server's row id; a
-    // 15-minute window keeps genuinely repeated short replies ("好的") intact
-    // while hiding the local/server mirror pair.
-    const key = normalizedText(cleaned);
-    const seenAt = agentTextSeen.get(key);
-    if (seenAt !== undefined && Math.abs(createdAt.getTime() - seenAt) < DUPLICATE_TEXT_WINDOW_MS) {
-      continue;
-    }
-    agentTextSeen.set(key, createdAt.getTime());
 
     items.push({ kind: 'agent-text', id: message.id, text: cleaned, createdAt, streaming: isStreaming });
   }
@@ -577,11 +554,63 @@ const APPROVAL_SCOPE_LABELS: Record<'once' | 'task' | 'always', string> = {
   always: '同类自动允许',
 };
 
+/**
+ * Actions nobody can undo, and that reach another person.
+ *
+ * Mirrors `services/approvalRisk.ts` on the server, which remains the authority
+ * — a crafted request cannot buy a standing grant either way. This copy only
+ * drives the visual: border, badge and the verb on the button.
+ */
+const HIGH_RISK_ACTION_TYPES = new Set(['payment']);
+const HIGH_RISK_TOOLS = [
+  'device.send_sms',
+  'device.place_call',
+  'device.reply_notification',
+  'device.calendar_delete_event',
+];
+
+function isHighRiskApproval(approval: ApprovalPayload): boolean {
+  if (approval.riskLevel === 'high') return true;
+  if (HIGH_RISK_ACTION_TYPES.has(approval.actionType)) return true;
+  const haystack = approval.details
+    .map((detail) => `${detail.label} ${detail.value}`)
+    .join(' ')
+    .toLowerCase();
+  return HIGH_RISK_TOOLS.some((tool) => haystack.includes(tool));
+}
+
+/**
+ * The button has to name the act.
+ *
+ * "确定" on a card that sends a real SMS to a real person is exactly the wording
+ * that makes a mis-tap unrecoverable, so the verb comes from what the card is
+ * about.
+ */
+function approveVerb(approval: ApprovalPayload): string {
+  const haystack = `${approval.title} ${approval.serviceName} ${approval.details
+    .map((detail) => `${detail.label} ${detail.value}`)
+    .join(' ')}`.toLowerCase();
+  if (haystack.includes('短信') || haystack.includes('send_sms')) return '确认发送';
+  if (haystack.includes('拨号') || haystack.includes('呼叫') || haystack.includes('place_call')) {
+    return '确认拨号';
+  }
+  if (haystack.includes('删除') || haystack.includes('delete_event')) return '确认删除';
+  if (haystack.includes('回复') || haystack.includes('reply_notification')) return '确认回复';
+  return '确认执行';
+}
+
 function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palette: FlatColorScheme }) {
   const setApprovalStatus = useMuseStore((s) => s.setApprovalStatus);
   const setApprovalScope = useMuseStore((s) => s.setApprovalScope);
   const [submitting, setSubmitting] = useState<'approve' | 'reject' | null>(null);
   const resolved = approval.status !== 'pending';
+  // Drives the whole visual tiering. The server enforces the same rule, so this
+  // is presentation only — it cannot be trusted to be the guard.
+  const highRisk = isHighRiskApproval(approval);
+  // The palette carries no soft danger tint, and adding one just for two badges
+  // would touch every theme consumer. A translucent wash of the same hue keeps
+  // the badge readable in both modes.
+  const highRiskTint = highRisk ? `${palette.danger}1A` : palette.warningSoft;
 
   function resolve(next: 'approved' | 'rejected') {
     // Optimistic lock: the first tap wins, so a double tap can never fire twice.
@@ -634,26 +663,77 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
         </Text>
       </MotiView>
     ) : (
-    <View style={[styles.railCard, { backgroundColor: palette.surface, borderColor: palette.warning }]}>
+    <View
+      style={[
+        styles.railCard,
+        {
+          backgroundColor: palette.surface,
+          // High risk gets the danger colour, medium the amber one. The border
+          // is the only thing visible before the card is read, so it has to
+          // carry the difference.
+          borderColor: highRisk ? palette.danger : palette.warning,
+        },
+      ]}>
       <View style={styles.cardHeaderRow}>
-        <ShieldAlert size={16} color={palette.warning} />
+        <ShieldAlert size={16} color={highRisk ? palette.danger : palette.warning} />
         <Text style={{ color: palette.text, fontSize: 15, fontWeight: '700', flex: 1 }}>{approval.title}</Text>
-        <View style={[styles.tinyTag, { backgroundColor: palette.warningSoft }]}>
-          <Text style={{ color: palette.warning, fontSize: 10.5, fontWeight: '600' }}>需审批</Text>
+        <View
+          style={[
+            styles.tinyTag,
+            { backgroundColor: highRisk ? highRiskTint : palette.warningSoft },
+          ]}>
+          <Text
+            style={{
+              color: highRisk ? palette.danger : palette.warning,
+              fontSize: 10.5,
+              fontWeight: '600',
+            }}>
+            {highRisk ? '高风险' : '需审批'}
+          </Text>
         </View>
       </View>
       <Text style={{ color: palette.textSecondary, fontSize: 12, marginTop: 2 }}>{approval.serviceName}</Text>
 
+      {highRisk ? (
+        // Says out loud why this one is different, before the details table.
+        <View style={[styles.tinyTag, { backgroundColor: highRiskTint, alignSelf: 'flex-start', marginTop: 6 }]}>
+          <Text style={{ color: palette.danger, fontSize: 11, fontWeight: '600' }}>
+            将对外触达他人 · 发出后无法撤回
+          </Text>
+        </View>
+      ) : null}
+
       <View style={[styles.insetBlock, { backgroundColor: palette.surfaceAlt }]}>
+        {/* Full values, never truncated: a phone number cut with an ellipsis is
+            exactly the detail the user needs in order to say no. */}
         {approval.details.map((detail) => (
           <View key={detail.label} style={styles.detailRow}>
             <Text style={{ color: palette.textSecondary, fontSize: 12.5 }}>{detail.label}</Text>
-            <Text style={{ color: palette.text, fontSize: 12.5, fontWeight: '500' }}>{detail.value}</Text>
+            <Text style={{ color: palette.text, fontSize: 12.5, fontWeight: '500', flexShrink: 1 }}>
+              {detail.value}
+            </Text>
           </View>
         ))}
       </View>
 
       <View style={styles.scopeRow}>
+        {highRisk ? (
+          // A single, non-interactive pill: there is nothing to choose, and a
+          // disabled-looking selector invites tapping.
+          <>
+            <View
+              style={[
+                styles.scopePill,
+                { backgroundColor: palette.surfaceAlt, borderColor: palette.border },
+              ]}>
+              <Text style={{ color: palette.textSecondary, fontSize: 11.5 }}>仅此一次</Text>
+            </View>
+            <Text style={{ color: palette.textTertiary, fontSize: 11 }}>
+              高风险操作不支持"总是允许"
+            </Text>
+          </>
+        ) : (
+          <>
             {approval.allowedScopes.map((scope) => {
               const active = scope === approval.selectedScope;
               return (
@@ -677,8 +757,10 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
                 </Pressable>
               );
             })}
-          </View>
-          <View style={styles.actionRow}>
+          </>
+        )}
+      </View>
+      <View style={styles.actionRow}>
             <Pressable
               disabled={submitting !== null}
               onPress={() => resolve('rejected')}
@@ -709,7 +791,11 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
                 <Check size={14} color="#FFFFFF" />
               )}
               <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
-                {submitting === 'approve' ? '执行中…' : '批准执行'}
+                {submitting === 'approve'
+                  ? '执行中…'
+                  : highRisk
+                    ? approveVerb(approval)
+                    : '批准执行'}
               </Text>
             </Pressable>
           </View>

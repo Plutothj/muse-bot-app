@@ -1,5 +1,6 @@
 import type { ChatMessage } from '@/src/types/muse';
 import { deleteMessage, loadMessages, saveMessage, saveMessages } from '@/src/db/messages';
+import { collapseOvertakenChoiceCards } from '@/src/services/choiceCards';
 
 /**
  * Bridges the in-memory store to SQLite.
@@ -34,7 +35,11 @@ export function removePersistedMessage(id: string): void {
 /** Reads a thread from disk, oldest-first. */
 export async function hydrateThread(threadId: string, limit = 100): Promise<ChatMessage[]> {
   try {
-    return await loadMessages({ threadId, limit });
+    const rows = await loadMessages({ threadId, limit });
+    // A card answered before the app closed is stored as `pending`, because the
+    // answer only ever existed as a chat turn. Collapse it on the way out of
+    // disk so a cold start cannot resurrect a question nobody is waiting for.
+    return collapseOvertakenChoiceCards(rows);
   } catch (error) {
     console.warn('[store] thread hydrate failed', error);
     return [];
