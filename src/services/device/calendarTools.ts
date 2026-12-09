@@ -180,22 +180,85 @@ export async function openAlarmList(): Promise<void> {
   }
 }
 
-export async function searchContact(query: string): Promise<
-  Array<{ id: string; name: string; phones: string[]; emails: string[] }>
-> {
-  if (Platform.OS === 'web') return [];
-  const { status } = await Contacts.requestPermissionsAsync();
-  if (status !== 'granted') return [];
+export type ContactMatch = {
+  id: string;
+  name: string;
+  phones: string[];
+  emails: string[];
+};
 
-  const { data } = await Contacts.getContactsAsync({
-    fields: [Contacts.Fields.PhoneNumbers, Contacts.Fields.Emails],
-    name: query,
-  });
+export type ContactSearchResult =
+  | { status: 'ok'; contacts: ContactMatch[] }
+  /** The user has not granted the contacts permission. */
+  | { status: 'denied' }
+  /** Permission is fine but the platform returned nothing for this query. */
+  | { status: 'empty' }
+  | { status: 'error'; message: string };
 
-  return data.slice(0, 10).map((contact) => ({
-    id: contact.id ?? '',
-    name: contact.name ?? '(未命名)',
-    phones: (contact.phoneNumbers ?? []).map((phone) => phone.number ?? '').filter(Boolean),
-    emails: (contact.emails ?? []).map((email) => email.email ?? '').filter(Boolean),
-  }));
+/**
+ * Contact lookup for the `device.search_contact` tool.
+ *
+ * The previous version returned a bare array and collapsed three very different
+ * outcomes into it: permission denied, no match, and a platform error all came
+ * back as `[]`. The tool layer then told the model "没有匹配的联系人" in every
+ * case — so after the user granted access the agent kept retrying and still
+ * reported not finding anyone, because it was never told what actually failed.
+ */
+export async function searchContact(query: string): Promise<ContactSearchResult> {
+  if (Platform.OS === 'web') {
+    return { status: 'error', message: 'Web 预览无法读取通讯录' };
+  }
+
+  const trimmed = query.trim();
+  if (!trimmed) return { status: 'error', message: '缺少要查询的联系人姓名' };
+
+  let permission: { status: string };
+  try {
+    permission = await Contacts.requestPermissionsAsync();
+  } catch (error) {
+    return {
+      status: 'error',
+      message: error instanceof Error ? error.message : '无法请求通讯录权限',
+    };
+  }
+  if (permission.status !== 'granted') return { status: 'denied' };
+
+  const toMatches = (
+    data: Awaited<ReturnType<typeof Contacts.getContactsAsync>>['data'],
+  ): ContactMatch[] =>
+    data.slice(0, 10).map<ContactMatch>((contact) => ({
+      id: contact.id ?? '',
+      name: contact.name ?? '(未命名)',
+      phones: (contact.phoneNumbers ?? [])
+        .map((phone) => phone.number ?? '')
+        .filter((number) => number.length > 0),
+      emails: (contact.emails ?? [])
+        .map((email) => email.email ?? '')
+        .filter((email) => email.length > 0),
+    }));
+
+  try {
+    const query = {
+      fields: [Contacts.Fields.PhoneNumbers, Contacts.Fields.Emails],
+      name: trimmed,
+    };
+
+    let contacts = toMatches((await Contacts.getContactsAsync(query)).data);
+
+    // A grant that landed moments ago can return an empty page while the
+    // provider reindexes, so an empty first read is retried once before being
+    // reported as "no such contact". The permission is already held here, so
+    // the retry is cheap and cannot re-prompt the user.
+    if (contacts.length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      contacts = toMatches((await Contacts.getContactsAsync(query)).data);
+    }
+
+    return contacts.length > 0 ? { status: 'ok', contacts } : { status: 'empty' };
+  } catch (error) {
+    return {
+      status: 'error',
+      message: error instanceof Error ? error.message : '读取通讯录失败',
+    };
+  }
 }

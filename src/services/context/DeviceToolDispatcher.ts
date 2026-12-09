@@ -194,12 +194,36 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
       return { ok: result.ok, message: result.ok ? '系统闹钟已设置' : result.error ?? '设置失败' };
     }
     case 'device.search_contact': {
-      const contacts = await searchContact(String(call.args.query ?? ''));
+      const result = await searchContact(String(call.args.query ?? ''));
+
+      if (result.status === 'denied') {
+        return {
+          ok: false,
+          // Naming the permission explicitly stops the model from retrying the
+          // same lookup: the answer is not "no such person", it is "I am not
+          // allowed to look".
+          message: '未授予通讯录权限，无法查询联系人。请让用户在系统设置中允许「通讯录」权限后重试。',
+        };
+      }
+      if (result.status === 'error') {
+        return { ok: false, message: `查询联系人失败：${result.message}` };
+      }
+      if (result.status === 'empty') {
+        return { ok: false, message: '没有匹配的联系人' };
+      }
+
+      // The phone numbers are the entire point of the lookup. The previous
+      // message listed only names, so the model received "找到 1 位联系人：张三"
+      // with no number and concluded the lookup had failed — then re-issued the
+      // call with different phrasing, which is the four retries in a row.
+      const lines = result.contacts.map((contact) => {
+        const numbers = contact.phones.length ? contact.phones.join(' / ') : '无电话号码';
+        const emails = contact.emails.length ? `（邮箱 ${contact.emails.join(' / ')}）` : '';
+        return `${contact.name}：${numbers}${emails}`;
+      });
       return {
         ok: true,
-        message: contacts.length
-          ? `找到 ${contacts.length} 位联系人：${contacts.map((c) => c.name).join('、')}`
-          : '没有匹配的联系人',
+        message: `找到 ${result.contacts.length} 位联系人 · ${lines.join('；')}`,
       };
     }
 
