@@ -209,7 +209,11 @@ function AppShell({ colorScheme }: { colorScheme: 'light' | 'dark' }) {
                   headerShown: false,
                   contentStyle: { backgroundColor: 'transparent' },
                 }}>
-                <Stack.Screen name="index" options={{ headerShown: false }} />
+                {/* No `index` route exists at the app root: the initial screen is
+                    `(drawer)`, per `unstable_settings.anchor` above. Declaring a
+                    missing route here made expo-router warn
+                    "No route named index exists in nested children" on every
+                    navigation. */}
                 <Stack.Screen name="(drawer)" options={{ headerShown: false }} />
                 <Stack.Screen name="settings" options={{ headerShown: false }} />
                 <Stack.Screen name="(onboarding)" options={{ headerShown: false }} />
