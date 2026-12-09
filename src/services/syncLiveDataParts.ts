@@ -12,6 +12,7 @@ import { useA2UIStore } from '@/src/components/a2ui/useA2UIStore';
 import type { A2UIMessage } from '@/src/components/a2ui/types';
 import { EMOTION_CUES } from '@/src/services/agentStatus';
 import { persistMessage } from '@/src/services/messagePersistence';
+import { humanizeToolLabel } from '@/src/services/toolLabels';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import type {
   ApprovalPayload,
@@ -79,11 +80,14 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
     case 'data-tool-progress': {
       const data = asRecord(part.data);
       const toolCallId = String(data.toolCallId ?? part.id ?? '');
-      const label = String(data.label ?? data.toolName ?? 'tool');
       // The human label is a good fallback for the orb: the server does not
       // always include the raw tool name in the progress event, and the label
       // ("搜索网页", "读取日程") is still enough to pick a face.
-      const toolName = String(data.toolName ?? data.tool ?? data.name ?? label);
+      const toolName = String(data.toolName ?? data.tool ?? data.name ?? data.label ?? 'tool');
+      // Replay / old persisted events can carry the raw function name as the
+      // label. Normalise here so the pill, its merge key and SQLite all store
+      // the same Chinese text.
+      const label = humanizeToolLabel(String(data.label ?? toolName));
       const status =
         data.status === 'running' ? 'running' : data.status === 'error' ? 'error' : 'done';
       const store = useMuseStore.getState();
@@ -117,6 +121,7 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
             item.id === toolCallId
               ? {
                   ...item,
+                  label,
                   status,
                   durationMs: item.startedAt === undefined ? item.durationMs : now - item.startedAt,
                 }

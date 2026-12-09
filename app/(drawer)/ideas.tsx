@@ -1,295 +1,153 @@
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
-import { Sparkles } from 'lucide-react-native';
-import { AnimatePresence, MotiView } from 'moti';
 import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Animated, {
-  runOnJS,
-  useAnimatedStyle,
-  useSharedValue,
-  withTiming,
-} from 'react-native-reanimated';
+import { Text, View } from 'react-native';
 
-import { useColorScheme } from '@/components/useColorScheme';
-import { DrawerPageHeader } from '@/src/components/navigation/DrawerPageHeader';
+import {
+  FieldInput,
+  PrimaryButton,
+  SpecPage,
+  TextButton,
+  UndoBar,
+  hairline,
+  useSpecPalette,
+} from '@/src/components/ui/spec';
 import { useMuseStore } from '@/src/store/useMuseStore';
-import { MotionPresets } from '@/src/theme/motion';
-import { Colors, Palette, Radius, Spacing, Typography } from '@/src/theme/tokens';
+import { Typography } from '@/src/theme/tokens';
 import type { IdeaCard } from '@/src/types/muse';
 
-const categories = ['全部', '每日 DAILY', '效率', '财务', '健康', '购物'] as const;
+/**
+ * 灵感收集 — one-line capture at the top, hairline list below.
+ *
+ * Archiving is reversible for a few seconds through the bottom receipt bar, so
+ * the action carries no confirmation dialog.
+ */
 
-const CATEGORY_MAP: Record<string, string> = {
-  效率: 'productivity',
-  财务: 'finance',
-  健康: 'health',
-  购物: 'shopping',
-};
+function timeLabel(idea: IdeaCard): string {
+  if (idea.createdAt) {
+    const date = new Date(idea.createdAt);
+    if (!Number.isNaN(date.getTime())) {
+      const today = new Date().toDateString() === date.toDateString();
+      if (today) {
+        return `今天 ${date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}`;
+      }
+      return `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+    }
+  }
+  return idea.contextHint;
+}
 
 export default function IdeasScreen() {
-  const scheme = useColorScheme();
-  const palette = Colors[scheme];
+  const palette = useSpecPalette();
   const ideas = useMuseStore((s) => s.ideas);
   const dismissIdea = useMuseStore((s) => s.dismissIdea);
   const addIdea = useMuseStore((s) => s.addIdea);
   const requestSend = useMuseStore((s) => s.requestSend);
   const setActiveThread = useMuseStore((s) => s.setActiveThread);
-  const [category, setCategory] = useState<(typeof categories)[number]>('全部');
+
+  const [draft, setDraft] = useState('');
   const [undoIdea, setUndoIdea] = useState<IdeaCard | null>(null);
 
-  function dismiss(idea: IdeaCard) {
+  useEffect(() => {
+    if (!undoIdea) return;
+    const timer = setTimeout(() => setUndoIdea(null), 4500);
+    return () => clearTimeout(timer);
+  }, [undoIdea]);
+
+  function capture() {
+    const text = draft.trim();
+    if (!text) return;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    addIdea({
+      id: `idea-${Date.now()}`,
+      title: text,
+      description: '',
+      category: 'productivity',
+      contextHint: '手动记录',
+      promptToRun: text,
+      createdAt: new Date().toISOString(),
+    });
+    setDraft('');
+  }
+
+  function archive(idea: IdeaCard) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
     dismissIdea(idea.id);
     setUndoIdea(idea);
   }
 
-  /**
-   * The undo bar is a 4-second window, then it closes itself.
-   *
-   * Leaving it on screen indefinitely made it look like a permanent offer; the
-   * bar reappears (and the timer restarts) for each newly dismissed idea.
-   */
-  useEffect(() => {
-    if (!undoIdea) return;
-    const timer = setTimeout(() => setUndoIdea(null), 4000);
-    return () => clearTimeout(timer);
-  }, [undoIdea]);
-
   function runIdea(idea: IdeaCard) {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     dismissIdea(idea.id);
-    // Hand the prompt to the chat screen, which owns the real send path. Writing
-    // a local bubble here (the old behaviour) looked sent but never reached the
-    // model, because only the chat screen holds a live chat transport.
+    // The chat screen owns the real transport; writing a local bubble here would
+    // look sent but never reach the model.
     requestSend({ threadId: 'main', text: idea.promptToRun });
     setActiveThread('main');
     router.navigate('/' as never);
   }
 
-  const visible = ideas.filter((idea) => {
-    if (category === '全部') return true;
-    if (category === '每日 DAILY') return idea.isDaily;
-    return idea.category === CATEGORY_MAP[category];
-  });
-
   return (
-    <View style={[styles.container, { backgroundColor: palette.bgSubtle }]}>
-      <ScrollView contentContainerStyle={styles.content}>
-        <DrawerPageHeader />
-        <Text style={[styles.title, { color: palette.textPrimary }]}>想法</Text>
-        <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
-          Muse 根据你的上下文主动发现的机会
-        </Text>
+    <Body>
+      <SpecPage title="灵感收集" subtitle="随时记下零散念头，需要时一键交给 Muse 深化">
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <FieldInput
+              value={draft}
+              onChangeText={setDraft}
+              placeholder="记下一条新灵感..."
+              returnKeyType="done"
+              onSubmitEditing={capture}
+            />
+          </View>
+          <PrimaryButton label="记录" onPress={capture} disabled={!draft.trim()} />
+        </View>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filters}>
-          {categories.map((item) => (
-            <Pressable
-              key={item}
-              onPress={() => setCategory(item)}
-              style={[
-                styles.filterChip,
-                {
-                  backgroundColor: category === item ? palette.accentSoft : palette.bgSurface,
-                  borderColor: palette.borderSubtle,
-                },
-              ]}>
-              <Text
-                style={[
-                  styles.filterText,
-                  { color: category === item ? palette.accentPrimary : palette.textSecondary },
-                ]}>
-                {item}
-              </Text>
-            </Pressable>
-          ))}
-        </ScrollView>
-
-        {visible.length === 0 ? (
-          <View style={styles.emptyState}>
-            <Text style={[styles.emptyTitle, { color: palette.textSecondary }]}>
-              暂时没有新想法
-            </Text>
-            <Text style={[styles.emptyBody, { color: palette.textTertiary }]}>
+        {ideas.length === 0 ? (
+          <View style={{ paddingVertical: 48, alignItems: 'center', gap: 6 }}>
+            <Text style={[Typography.rowTitle, { color: palette.textSecondary }]}>暂时没有新想法</Text>
+            <Text style={[Typography.caption, { color: palette.textTertiary }]}>
               Muse 会在有值得做的事时提醒你
             </Text>
           </View>
-        ) : null}
-
-        <AnimatePresence>
-          {visible.map((idea) => (
-            <SwipeableIdeaCard
-              key={idea.id}
-              idea={idea}
-              palette={palette}
-              onRun={() => runIdea(idea)}
-              onDismiss={() => dismiss(idea)}
-            />
-          ))}
-        </AnimatePresence>
-      </ScrollView>
-
-      <AnimatePresence>
-        {undoIdea ? (
-          <MotiView
-            key="undo"
-            from={{ opacity: 0, translateY: 60 }}
-            animate={{ opacity: 1, translateY: 0 }}
-            exit={{ opacity: 0, translateY: 60 }}
-            transition={MotionPresets.springSmooth}
-            style={[styles.undoToast, { backgroundColor: palette.textPrimary }]}>
-            <Text style={[styles.undoText, { color: palette.bgCanvas }]} numberOfLines={1}>
-              已忽略「{undoIdea.title}」
-            </Text>
-            <Pressable
-              onPress={() => {
-                addIdea(undoIdea);
-                setUndoIdea(null);
-              }}>
-              <Text style={[styles.undoAction, { color: palette.accentSoft }]}>撤销</Text>
-            </Pressable>
-          </MotiView>
-        ) : null}
-      </AnimatePresence>
-    </View>
-  );
-}
-
-const SWIPE_THRESHOLD = -96;
-
-function SwipeableIdeaCard({
-  idea,
-  palette,
-  onRun,
-  onDismiss,
-}: {
-  idea: IdeaCard;
-  palette: Palette;
-  onRun: () => void;
-  onDismiss: () => void;
-}) {
-  const translateX = useSharedValue(0);
-  const opacity = useSharedValue(1);
-
-  function commitDismiss() {
-    onDismiss();
-  }
-
-  const pan = Gesture.Pan()
-    .activeOffsetX([-12, 12])
-    .onUpdate((event) => {
-      // Only allow leftward drags; rightward is rubber-banded away.
-      translateX.value = Math.min(0, event.translationX);
-      opacity.value = 1 + translateX.value / 420;
-    })
-    .onEnd(() => {
-      if (translateX.value < SWIPE_THRESHOLD) {
-        translateX.value = withTiming(-420, { duration: 160 });
-        opacity.value = withTiming(0, { duration: 160 }, (finished) => {
-          if (finished) runOnJS(commitDismiss)();
-        });
-      } else {
-        translateX.value = withTiming(0, { duration: 180 });
-        opacity.value = withTiming(1, { duration: 180 });
-      }
-    });
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: translateX.value }],
-    opacity: opacity.value,
-  }));
-
-  return (
-    <GestureDetector gesture={pan}>
-      <Animated.View style={animatedStyle}>
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
-          ]}>
-          <View style={styles.cardTop}>
-            {idea.isDaily ? (
-              <View style={[styles.dailyBadge, { backgroundColor: palette.accentSoft }]}>
-                <Text style={[styles.dailyText, { color: palette.accentPrimary }]}>DAILY</Text>
+        ) : (
+          <View>
+            {ideas.map((idea, index) => (
+              <View
+                key={idea.id}
+                style={{
+                  paddingVertical: 14,
+                  borderBottomWidth: index === ideas.length - 1 ? 0 : hairline,
+                  borderBottomColor: palette.borderSubtle,
+                }}>
+                <Text style={[Typography.bodyChat, { color: palette.textPrimary }]}>{idea.title}</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, gap: 12 }}>
+                  <Text style={[Typography.caption, { color: palette.textTertiary, flex: 1 }]} numberOfLines={1}>
+                    {timeLabel(idea)}
+                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+                    <TextButton label="交给 Muse 展开" onPress={() => runIdea(idea)} />
+                    <TextButton label="归档" tone="muted" onPress={() => archive(idea)} />
+                  </View>
+                </View>
               </View>
-            ) : (
-              <View />
-            )}
-            <Text style={[styles.context, { color: palette.textTertiary }]} numberOfLines={1}>
-              {idea.contextHint}
-            </Text>
+            ))}
           </View>
-          <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>{idea.title}</Text>
-          <Text style={[styles.cardBody, { color: palette.textSecondary }]} numberOfLines={2}>
-            {idea.description}
-          </Text>
-          <View style={styles.actions}>
-            <Pressable
-              onPress={onRun}
-              style={[styles.runButton, { backgroundColor: palette.accentPrimary }]}>
-              <Sparkles size={15} color="#FFFFFF" />
-              <Text style={styles.runText}>交给我来做</Text>
-            </Pressable>
-            <Pressable onPress={onDismiss} style={styles.dismissButton}>
-              <Text style={[styles.dismissText, { color: palette.textTertiary }]}>暂不需要</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Animated.View>
-    </GestureDetector>
+        )}
+      </SpecPage>
+
+      <UndoBar
+        visible={Boolean(undoIdea)}
+        text={`已归档「${undoIdea?.title ?? ''}」`}
+        onUndo={() => {
+          if (undoIdea) addIdea(undoIdea);
+          setUndoIdea(null);
+        }}
+      />
+    </Body>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1 },
-  content: { padding: Spacing.md, paddingBottom: 120 },
-  title: { ...Typography.pageTitle },
-  subtitle: { ...Typography.caption, marginTop: 4, marginBottom: Spacing.md },
-  filters: { marginBottom: Spacing.md },
-  filterChip: {
-    borderWidth: 1,
-    borderRadius: Radius.pill,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: 6,
-    marginRight: Spacing.sm,
-  },
-  filterText: { ...Typography.caption },
-  card: { borderWidth: 1, borderRadius: Radius.card, padding: Spacing.md, marginBottom: Spacing.md },
-  cardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  dailyBadge: { paddingHorizontal: Spacing.sm, paddingVertical: 2, borderRadius: Radius.pill },
-  dailyText: { ...Typography.caption },
-  context: { ...Typography.caption, flex: 1, textAlign: 'right' },
-  cardTitle: { ...Typography.cardTitle, marginTop: Spacing.sm },
-  cardBody: { ...Typography.bodyChat, marginTop: 6 },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md, marginTop: Spacing.md },
-  runButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    borderRadius: Radius.pill,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.sm,
-  },
-  runText: { color: '#FFFFFF', ...Typography.caption, fontWeight: '600' },
-  dismissButton: { paddingVertical: Spacing.sm },
-  dismissText: { ...Typography.caption },
-  emptyState: { alignItems: 'center', paddingVertical: 64, gap: 8 },
-  emptyTitle: { fontSize: 15, fontWeight: '600' },
-  emptyBody: { fontSize: 13 },
-  undoToast: {
-    position: 'absolute',
-    left: Spacing.md,
-    right: Spacing.md,
-    bottom: 28,
-    borderRadius: Radius.pill,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.sm,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  undoText: { ...Typography.caption, flex: 1 },
-  undoAction: { ...Typography.caption, fontWeight: '700' },
-});
+/** The undo bar is absolutely positioned; it needs a relative full-height parent. */
+function Body({ children }: { children: React.ReactNode }) {
+  return <View style={{ flex: 1 }}>{children}</View>;
+}

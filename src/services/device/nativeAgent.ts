@@ -423,6 +423,8 @@ export type HealthReading = {
   permitted: boolean;
   sleepHours: number | null;
   restingHeartRate: number | null;
+  stepsToday: number | null;
+  hrvMs: number | null;
 };
 
 /** Whether Muse already holds the Health Connect read scopes. */
@@ -467,20 +469,139 @@ export async function isHealthConnectAvailable(): Promise<boolean> {
 export async function readHealthConnect(): Promise<HealthReading> {
   const agent = loadNativeAgent();
   if (!agent?.readSleepHours) {
-    return { available: false, permitted: false, sleepHours: null, restingHeartRate: null };
+    return {
+      available: false,
+      permitted: false,
+      sleepHours: null,
+      restingHeartRate: null,
+      stepsToday: null,
+      hrvMs: null,
+    };
   }
   try {
-    const [sleepHours, restingHeartRate] = await Promise.all([
+    const stepsReader = (agent as { readStepsToday?: () => Promise<number | null> }).readStepsToday;
+    const hrvReader = (agent as { readHrv?: () => Promise<number | null> }).readHrv;
+    const [sleepHours, restingHeartRate, stepsToday, hrvMs] = await Promise.all([
       agent.readSleepHours(),
       agent.readRestingHeartRate?.() ?? Promise.resolve(null),
+      // Optional: an older native build without these methods simply reports
+      // null instead of failing the whole reading.
+      stepsReader ? stepsReader() : Promise.resolve(null),
+      hrvReader ? hrvReader() : Promise.resolve(null),
     ]);
     return {
       available: true,
-      permitted: sleepHours !== null || restingHeartRate !== null,
+      permitted:
+        sleepHours !== null ||
+        restingHeartRate !== null ||
+        stepsToday !== null ||
+        hrvMs !== null,
       sleepHours,
       restingHeartRate,
+      stepsToday,
+      hrvMs,
     };
   } catch {
-    return { available: false, permitted: false, sleepHours: null, restingHeartRate: null };
+    return {
+      available: false,
+      permitted: false,
+      sleepHours: null,
+      restingHeartRate: null,
+      stepsToday: null,
+      hrvMs: null,
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Call log / installed apps / screenshot OCR
+// ---------------------------------------------------------------------------
+
+export type CallLogEntry = {
+  number: string;
+  name: string | null;
+  type: string;
+  at: string;
+  durationSec: number;
+};
+
+export async function readCallLog(
+  limit = 10,
+  onlyMissed = true,
+): Promise<{ ok: boolean; code?: string; items: CallLogEntry[]; message?: string }> {
+  const agent = loadNativeAgent() as {
+    readCallLog?: (limit: number, onlyMissed: boolean) => Promise<{
+      ok: boolean;
+      code?: string;
+      items: CallLogEntry[];
+      message?: string;
+    }>;
+  } | null;
+  if (!agent?.readCallLog) {
+    return { ok: false, items: [], message: '当前原生构建不支持读取通话记录' };
+  }
+  try {
+    return await agent.readCallLog(limit, onlyMissed);
+  } catch (error) {
+    return {
+      ok: false,
+      items: [],
+      message: error instanceof Error ? error.message : '读取通话记录失败',
+    };
+  }
+}
+
+export type InstalledApp = { label: string; packageName: string };
+
+export async function listInstalledApps(
+  query?: string,
+): Promise<{ ok: boolean; items: InstalledApp[]; message?: string }> {
+  const agent = loadNativeAgent() as {
+    listInstalledApps?: (query?: string) => Promise<{
+      ok: boolean;
+      items: InstalledApp[];
+      message?: string;
+    }>;
+  } | null;
+  if (!agent?.listInstalledApps) {
+    return { ok: false, items: [], message: '当前原生构建不支持读取应用列表' };
+  }
+  try {
+    return await agent.listInstalledApps(query);
+  } catch (error) {
+    return {
+      ok: false,
+      items: [],
+      message: error instanceof Error ? error.message : '读取应用列表失败',
+    };
+  }
+}
+
+export async function readRecentScreenshotText(): Promise<{
+  ok: boolean;
+  code?: string;
+  text?: string;
+  takenAt?: string;
+  message?: string;
+}> {
+  const agent = loadNativeAgent() as {
+    readRecentScreenshotText?: () => Promise<{
+      ok: boolean;
+      code?: string;
+      text?: string;
+      takenAt?: string;
+      message?: string;
+    }>;
+  } | null;
+  if (!agent?.readRecentScreenshotText) {
+    return { ok: false, message: '当前原生构建不支持读取截图' };
+  }
+  try {
+    return await agent.readRecentScreenshotText();
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : '读取截图失败',
+    };
   }
 }

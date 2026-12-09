@@ -2,6 +2,9 @@ package expo.modules.museagent
 
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.kotlin.Promise
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 
 private const val ASSISTANT_ROLE_REQUEST = 4713
@@ -36,6 +39,41 @@ class MuseAgentModule : Module() {
 
     AsyncFunction("readUiTree") {
       MuseAccessibilityService.readCompressedTree(appContext.reactContext)
+    }
+
+    AsyncFunction("readCallLog") { limit: Int, onlyMissed: Boolean ->
+      LocalDataTools.readCallLog(appContext.reactContext, limit, onlyMissed)
+    }
+
+    AsyncFunction("listInstalledApps") { query: String? ->
+      LocalDataTools.listInstalledApps(appContext.reactContext, query)
+    }
+
+    /**
+     * OCRs the newest screenshot on-device. Returns PERMISSION_REQUIRED when the
+     * photo read grant is missing; the JS layer shows a permission card.
+     */
+    AsyncFunction("readRecentScreenshotText") { promise: Promise ->
+      val context = appContext.reactContext
+      if (context == null) {
+        promise.resolve(mapOf("ok" to false, "message" to "原生上下文不可用"))
+        return@AsyncFunction
+      }
+      val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_IMAGES
+      } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+      }
+      if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+        promise.resolve(mapOf("ok" to false, "code" to "PERMISSION_REQUIRED"))
+        return@AsyncFunction
+      }
+      val latest = ScreenshotOcr.latestScreenshot(context)
+      if (latest == null) {
+        promise.resolve(mapOf("ok" to false, "code" to "NO_SCREENSHOT"))
+        return@AsyncFunction
+      }
+      ScreenshotOcr.recognize(context, latest.first, latest.second, promise)
     }
 
     AsyncFunction("runPhoneUseActions") { actions: List<Map<String, Any?>> ->
@@ -135,6 +173,14 @@ class MuseAgentModule : Module() {
 
     AsyncFunction("readRestingHeartRate") {
       HealthConnectBridge.readRestingHeartRate(appContext.reactContext)
+    }
+
+    AsyncFunction("readStepsToday") {
+      HealthConnectBridge.readStepsToday(appContext.reactContext)
+    }
+
+    AsyncFunction("readHrv") {
+      HealthConnectBridge.readHrv(appContext.reactContext)
     }
 
     /** Read scopes for the permission-request intent on the JS side. */

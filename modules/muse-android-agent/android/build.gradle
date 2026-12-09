@@ -26,4 +26,8 @@ dependencies {
 
   // The aggregate API is suspend-based; awaited from the module's worker thread.
   implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1"
+
+  // On-device OCR for the newest screenshot. The image never leaves the phone;
+  // only the recognized text is returned to the agent.
+  implementation "com.google.mlkit:text-recognition-chinese:16.0.1"
 }

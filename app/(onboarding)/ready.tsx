@@ -1,39 +1,36 @@
 import { router } from 'expo-router';
-import { MotiView } from 'moti';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 
-import {
-  OnboardingShell,
-  PrimaryButton,
-  StaggeredItem,
-  useOnboardTheme,
-} from '@/src/components/onboarding/OnboardingShell';
 import { apiFetch } from '@/src/api/http';
-import { useMuseStore } from '@/src/store/useMuseStore';
+import { OnboardingShell } from '@/src/components/onboarding/OnboardingShell';
+import {
+  ListRow,
+  PrimaryButton,
+  SurfaceBlock,
+  Typography,
+  useSpecPalette,
+} from '@/src/components/ui/spec';
+import { useContextStore } from '@/src/store/useContextStore';
 import {
   generateProactivePreferences,
   generateSoulMarkdown,
   loadOnboarding,
-  ORB_PRESETS,
   saveOnboarding,
+  TONE_OPTIONS,
 } from '@/src/store/useOnboardingStore';
-import { MuseBall } from '@/src/components/museBall/MuseBall';
-import { MotionPresets } from '@/src/theme/motion';
 
-const FIRST_TASKS = [
-  { emoji: '📦', text: '帮我盯紧最近待取的快递与天气', prompt: '帮我盯紧最近待取的快递与天气' },
-  { emoji: '💰', text: '建一个本月家庭开支追踪看板', prompt: '建一个本月家庭开支追踪看板' },
-  { emoji: '☀️', text: '每天早 8 点给我发一份天气与日程简报', prompt: '每天早 8 点给我发一份天气与日程简报' },
-];
-
+/**
+ * 引导 4 · 准备就绪 — a receipt of the three choices just made, then into the app.
+ */
 export default function ReadyScreen() {
-  const palette = useOnboardTheme();
+  const palette = useSpecPalette();
   const state = loadOnboarding();
-  const orb = ORB_PRESETS.find((preset) => preset.id === state.orbId) ?? ORB_PRESETS[0];
-  const requestSend = useMuseStore((s) => s.requestSend);
+  const online = useContextStore((s) => s.sync.online);
+  const toneLabel = TONE_OPTIONS.find((option) => option.id === state.tone)?.label ?? '务实精简';
+  const greeting = state.userName.trim() || '朋友';
 
-  function enter(firstTask?: string) {
-    const next = saveOnboarding({ hasCompletedOnboarding: true, firstTask });
+  function enter() {
+    const next = saveOnboarding({ hasCompletedOnboarding: true });
     const soul = generateSoulMarkdown(next);
     const proactive = generateProactivePreferences(next);
     // Persisted locally; the backend can later pull these two documents.
@@ -45,69 +42,57 @@ export default function ReadyScreen() {
       // Non-fatal: onboarding still completes.
     }
 
-    // Upload the two persona documents so the cloud agent uses them from the
-    // first turn. Writing them to MMKV alone meant the prompt never saw them.
-    // The memory API only whitelists USER.md / MEMORY.md / SOUL.md, so the
+    // Upload the persona documents so the cloud agent uses them from the first
+    // turn. The memory API only whitelists USER.md / MEMORY.md / SOUL.md, so the
     // proactive preferences are appended to SOUL.md rather than rejected.
     void apiFetch('/v1/memory/files/SOUL.md', {
       method: 'PUT',
-      body: { content: `${soul}
+      body: {
+        content: `${soul}
 
 ---
 
-${proactive}` },
+${proactive}`,
+      },
     }).catch((error) => console.warn('[onboarding] persona upload failed', error));
 
-    if (firstTask) {
-      // The chat screen owns the send path; queue it rather than writing a
-      // local bubble that never reaches the model.
-      requestSend({ threadId: 'main', text: firstTask });
-    }
     router.replace('/' as never);
   }
 
   return (
     <OnboardingShell
-      palette={palette}
-      step={3}
-      footer={<PrimaryButton label="进入对话" palette={palette} onPress={() => enter()} />}>
-      <View style={styles.hero}>
-        <MotiView
-          from={{ scale: 0.8, opacity: 0 }}
-          animate={{ scale: 1, opacity: 1 }}
-          transition={MotionPresets.springBouncy}
-          style={styles.orb}>
-          <MuseBall size={72} emotion="33" color={orb.color} />
-        </MotiView>
-        <Text style={[styles.title, { color: palette.title }]}>你好，我是 {state.name}</Text>
-        <Text style={[styles.subtitle, { color: palette.subtitle }]}>
-          挑一件小事交给我，我们今天就开始。
+      step={4}
+      onBack={() => router.back()}
+      footer={<PrimaryButton label="进入 Muse" onPress={enter} />}>
+      <View style={{ gap: 6 }}>
+        <Text style={[Typography.pageTitle, { color: palette.textPrimary }]}>
+          准备就绪，{greeting}
+        </Text>
+        <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+          以下是你刚刚确认的默认偏好
         </Text>
       </View>
 
-      <View style={styles.taskList}>
-        {FIRST_TASKS.map((task, index) => (
-          <StaggeredItem key={task.text} index={index}>
-            <Pressable
-              onPress={() => enter(task.prompt)}
-              style={[styles.taskCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-              <Text style={styles.taskEmoji}>{task.emoji}</Text>
-              <Text style={[styles.taskText, { color: palette.title }]}>{task.text}</Text>
-            </Pressable>
-          </StaggeredItem>
-        ))}
-      </View>
+      <SurfaceBlock>
+        <ListRow title="沟通风格" value={toneLabel} />
+        <ListRow
+          title="定位精度"
+          value={state.permissions.location ? '精确位置' : '暂未开启'}
+        />
+        <ListRow
+          last
+          title="私有服务器"
+          right={
+            <Text
+              style={[
+                Typography.caption,
+                { fontWeight: '500', color: online ? palette.statusRunning : palette.textTertiary },
+              ]}>
+              {online ? '已连接' : '离线'}
+            </Text>
+          }
+        />
+      </SurfaceBlock>
     </OnboardingShell>
   );
 }
-
-const styles = StyleSheet.create({
-  hero: { alignItems: 'center', gap: 12, paddingTop: 28 },
-  orb: { width: 72, height: 72, borderRadius: 36, overflow: 'hidden' },
-  title: { fontSize: 26, fontWeight: '700', letterSpacing: -0.5, marginTop: 8 },
-  subtitle: { fontSize: 14, color: '#5B6270' },
-  taskList: { gap: 12, marginTop: 8 },
-  taskCard: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderRadius: 18, paddingHorizontal: 16, paddingVertical: 16 },
-  taskEmoji: { fontSize: 20 },
-  taskText: { fontSize: 14.5, fontWeight: '500', flex: 1 },
-});

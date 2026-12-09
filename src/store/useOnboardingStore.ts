@@ -46,6 +46,8 @@ export const TONE_OPTIONS: Array<{ id: ToneProfile; label: string; preview: stri
 ];
 
 type OnboardingState = {
+  /** What Muse calls the user. Empty until onboarding asks. */
+  userName: string;
   name: string;
   tone: ToneProfile;
   orbId: string;
@@ -55,6 +57,7 @@ type OnboardingState = {
 };
 
 const DEFAULTS: OnboardingState = {
+  userName: '',
   name: 'Muse',
   tone: 'concise',
   orbId: 'aurora',
@@ -91,6 +94,7 @@ export function generateSoulMarkdown(state: OnboardingState): string {
 
 ## 身份
 - 名称：${state.name}
+- 对用户的称呼：${state.userName || '用户'}
 - 形象：${orb?.label ?? '品牌蓝'} 光球
 
 ## 语气

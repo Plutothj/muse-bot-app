@@ -1,0 +1,23 @@
+appId: com.anonymous.museapp
+---
+# Drawer + non-chat page smoke. Every screen is reached through the drawer so
+# the flow fails if a nav row or its route disappears.
+- openLink: "museapp://"
+- tapOn:
+    id: "drawer-open-btn"
+- assertVisible: "发起新对话"
+- assertVisible: "今日简报"
+- tapOn:
+    id: "drawer-nav-feed"
+- assertVisible: "今日简报"
+- tapOn:
+    id: "drawer-open-btn"
+- tapOn:
+    id: "drawer-nav-settings"
+- assertVisible: "设置"
+- tapOn: "情境感知"
+- tapOn:
+    id: "precision-exact"
+- assertVisible: "精确位置"
+- back
+- back

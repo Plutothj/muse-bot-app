@@ -71,11 +71,23 @@ function toRow(message: ChatMessage) {
 }
 
 function fromRow(row: MessageRow): ChatMessage {
-  let payload: Record<string, unknown> = {};
+  let payload: Partial<ChatMessage> = {};
   try {
-    payload = row.payload_json ? JSON.parse(row.payload_json) : {};
+    payload = (row.payload_json ? JSON.parse(row.payload_json) : {}) as Partial<ChatMessage>;
   } catch {
     // Corrupt payload must not take down the thread view.
+  }
+
+  // A persisted `running` step can only mean the process died mid-call: no
+  // live turn survives a restart. Rendering it as running left a spinner that
+  // never settled, so hydration treats it as interrupted.
+  if (Array.isArray(payload.toolSteps)) {
+    payload = {
+      ...payload,
+      toolSteps: payload.toolSteps.map((step) =>
+        step.status === 'running' ? { ...step, status: 'error' as const } : step,
+      ),
+    };
   }
 
   return {
@@ -87,8 +99,51 @@ function fromRow(row: MessageRow): ChatMessage {
     createdAt: row.created_at,
     isProactive: Number(row.is_proactive ?? 0) === 1,
     deliveryState: (row.delivery_state as ChatMessage['deliveryState']) ?? undefined,
-    ...(payload as Partial<ChatMessage>),
+    ...payload,
   };
+}
+
+/**
+ * Repairs tool steps left `running` by a killed process.
+ *
+ * The read path already hides them from the UI; this makes SQLite match so the
+ * E2E database audit does not keep flagging rows that can never settle.
+ */
+export async function finalizeInterruptedToolSteps(): Promise<number> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ id: string; payload_json: string | null }>(
+    `SELECT id, payload_json FROM messages WHERE payload_json LIKE '%"status":"running"%'`,
+  );
+
+  let updated = 0;
+  for (const row of rows) {
+    let payload: Record<string, unknown>;
+    try {
+      payload = (row.payload_json ? JSON.parse(row.payload_json) : {}) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const steps = payload.toolSteps;
+    if (!Array.isArray(steps)) continue;
+
+    let changed = false;
+    const next = steps.map((step) => {
+      const status = (step as { status?: string } | null)?.status;
+      if (status !== 'running') return step;
+      changed = true;
+      return { ...(step as Record<string, unknown>), status: 'error' };
+    });
+    if (!changed) continue;
+
+    await serializeWrite(() =>
+      db.runAsync('UPDATE messages SET payload_json = ? WHERE id = ?', [
+        JSON.stringify({ ...payload, toolSteps: next }),
+        row.id,
+      ]),
+    );
+    updated += 1;
+  }
+  return updated;
 }
 
 const UPSERT_SQL = `INSERT INTO messages (id, thread_id, role, kind, content, payload_json, created_at, is_proactive, delivery_state)

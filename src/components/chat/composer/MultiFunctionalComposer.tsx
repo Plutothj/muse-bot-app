@@ -692,6 +692,7 @@ export function MultiFunctionalComposer({
         ) : (
           <TextInput
             ref={inputRef}
+            testID="composer-input"
             value={value}
             onChangeText={onChangeText}
             onFocus={() => setFocused(true)}
@@ -756,7 +757,10 @@ export function MultiFunctionalComposer({
               animate={{ opacity: 1, scale: 1, rotate: '0deg' }}
               exit={{ opacity: 0, scale: 0.5, rotate: '45deg' }}
               transition={MotionPresets.springSnappy}>
-              <Pressable onPress={submit} style={[styles.actionButton, { backgroundColor: palette.primary }]}>
+              <Pressable
+                testID="composer-send"
+                onPress={submit}
+                style={[styles.actionButton, { backgroundColor: palette.primary }]}>
                 <ArrowUp size={18} color="#FFFFFF" strokeWidth={2.4} />
               </Pressable>
             </MotiView>

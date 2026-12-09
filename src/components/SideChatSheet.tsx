@@ -1,80 +1,148 @@
-import { BottomSheetModal, BottomSheetView } from '@gorhom/bottom-sheet';
-import { Plus } from 'lucide-react-native';
-import { forwardRef } from 'react';
-import { Pressable, View } from 'react-native';
+import {
+  BottomSheetBackdrop,
+  BottomSheetModal,
+  BottomSheetScrollView,
+  BottomSheetTextInput,
+} from '@gorhom/bottom-sheet';
+import { forwardRef, useState } from 'react';
+import { Pressable, Text, View } from 'react-native';
 
-import { Button } from '@/components/ui/button';
-import { Text } from '@/components/ui/text';
-import { useColorScheme } from '@/components/useColorScheme';
+import { useSpecPalette, sheetBackground } from '@/src/components/ui/spec';
 import { useMuseStore } from '@/src/store/useMuseStore';
-import { Colors } from '@/src/theme/tokens';
+import { useMuseChat } from '@/src/services/useMuseChat';
 
-const sideChats = [
-  { id: 'side-trip', title: '规划日本旅行', preview: '比价完成，等待你确认酒店' },
-  { id: 'side-expense', title: '整理月度报销', preview: '已归集 12 张票据' },
-];
-
+/**
+ * 侧边快聊 — a contextual chat sheet over the current page.
+ *
+ * It talks to the active thread through its own chat instance (the same pattern
+ * as /voice), so the main transcript and this sheet never lock each other's
+ * stream. Replies land in the shared store and appear in the chat behind.
+ */
 export const SideChatSheet = forwardRef<BottomSheetModal>(function SideChatSheet(_props, ref) {
-  const scheme = useColorScheme();
-  const palette = Colors[scheme];
+  const palette = useSpecPalette();
   const activeThreadId = useMuseStore((s) => s.activeThreadId);
-  const setActiveThread = useMuseStore((s) => s.setActiveThread);
-  const addMessage = useMuseStore((s) => s.addMessage);
+  const { messages, sendMessage, status } = useMuseChat(activeThreadId, 'side-sheet');
+  const [draft, setDraft] = useState('');
+
+  const visible = messages
+    .map((message) => ({
+      id: message.id,
+      role: message.role,
+      text: (message.parts ?? [])
+        .filter((part) => part.type === 'text' && 'text' in part)
+        .map((part) => (part as { text: string }).text)
+        .join('')
+        .trim(),
+    }))
+    .filter((message) => message.text.length > 0)
+    .slice(-20);
+
+  const streaming = status === 'streaming' || status === 'submitted';
+
+  function send() {
+    const text = draft.trim();
+    if (!text || streaming) return;
+    setDraft('');
+    void sendMessage({ text });
+  }
 
   return (
-    <BottomSheetModal ref={ref} snapPoints={['55%']} backgroundStyle={{ backgroundColor: palette.bgCanvas }}>
-      <BottomSheetView style={{ flex: 1, padding: 16, gap: 10 }}>
-        <Text style={{ fontSize: 20, fontWeight: '700', color: palette.textPrimary }}>对话</Text>
-        {[
-          { id: 'main', title: '主对话', preview: '持续记忆 · 永不删除' },
-          ...sideChats,
-        ].map((thread) => {
-          const active = activeThreadId === thread.id;
-          return (
-            <Pressable
-              key={thread.id}
-              onPress={() => {
-                setActiveThread(thread.id);
-                (ref as React.RefObject<BottomSheetModal>).current?.dismiss();
-              }}
+    <BottomSheetModal
+      ref={ref}
+      snapPoints={['64%']}
+      enableDynamicSizing={false}
+      keyboardBehavior="interactive"
+      backdropComponent={(props) => (
+        <BottomSheetBackdrop {...props} appearsOnIndex={0} disappearsOnIndex={-1} opacity={0.44} pressBehavior="close" />
+      )}
+      backgroundStyle={sheetBackground(palette)}
+      handleIndicatorStyle={{ backgroundColor: palette.borderStrong, width: 38, height: 4 }}>
+      <View style={{ flex: 1, paddingHorizontal: 18, paddingBottom: 28 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 16, fontWeight: '700', color: palette.textPrimary }}>侧边快聊</Text>
+            <Text style={{ fontSize: 12.5, color: palette.textSecondary, marginTop: 1 }}>
+              已关联当前页面上下文
+            </Text>
+          </View>
+          <Pressable
+            accessibilityLabel="关闭"
+            onPress={() => (ref as React.RefObject<BottomSheetModal>).current?.dismiss()}
+            hitSlop={8}>
+            <Text style={{ fontSize: 13, fontWeight: '600', color: palette.textSecondary }}>关闭</Text>
+          </Pressable>
+        </View>
+
+        <BottomSheetScrollView
+          style={{ flex: 1, marginTop: 10 }}
+          contentContainerStyle={{ gap: 10, paddingVertical: 6 }}>
+          {visible.length === 0 ? (
+            <Text style={{ fontSize: 13, color: palette.textTertiary, paddingVertical: 12 }}>
+              针对当前页面直接提问，回复会出现在主对话里。
+            </Text>
+          ) : (
+            visible.map((message) => {
+              const user = message.role === 'user';
+              return (
+                <View
+                  key={message.id}
+                  style={{
+                    alignSelf: user ? 'flex-end' : 'flex-start',
+                    maxWidth: '85%',
+                    paddingVertical: 10,
+                    paddingHorizontal: 13,
+                    borderRadius: 16,
+                    backgroundColor: user ? palette.accentPrimary : palette.bgSubtle,
+                  }}>
+                  <Text style={{ fontSize: 14, lineHeight: 20, color: user ? '#FFFFFF' : palette.textPrimary }}>
+                    {message.text}
+                  </Text>
+                </View>
+              );
+            })
+          )}
+        </BottomSheetScrollView>
+
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 8 }}>
+          <View style={{ flex: 1 }}>
+            <BottomSheetTextInput
+              value={draft}
+              onChangeText={setDraft}
+              placeholder="针对当前页面直接提问..."
+              placeholderTextColor={palette.textTertiary}
+              returnKeyType="send"
+              onSubmitEditing={send}
               style={{
-                backgroundColor: active ? palette.accentSoft : palette.bgSurface,
-                borderRadius: 16,
-                padding: 14,
-                gap: 4,
-              }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                {thread.id !== 'main' && (
-                  <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: palette.statusRunning }} />
-                )}
-                <Text style={{ color: palette.textPrimary, fontWeight: '600' }}>{thread.title}</Text>
-              </View>
-              <Text style={{ color: palette.textSecondary, fontSize: 12 }}>{thread.preview}</Text>
-            </Pressable>
-          );
-        })}
-        <Button
-          variant="secondary"
-          onPress={() => {
-            const id = `side-${Date.now()}`;
-            setActiveThread(id);
-            addMessage({
-              id: `${id}-system`,
-              threadId: id,
-              role: 'system',
-              kind: 'text',
-              content: '已创建侧边对话，共享你的全局记忆。',
-              createdAt: new Date().toISOString(),
-            });
-            (ref as React.RefObject<BottomSheetModal>).current?.dismiss();
-          }}>
-          <Plus size={16} className="text-foreground" />
-          <Text>新建侧边对话</Text>
-        </Button>
-        <Text style={{ color: palette.textTertiary, fontSize: 11, textAlign: 'center' }}>
-          侧边对话共享你的全局记忆
-        </Text>
-      </BottomSheetView>
+                width: '100%',
+                paddingVertical: 11,
+                paddingHorizontal: 14,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: palette.borderSubtle,
+                backgroundColor: palette.bgSubtle,
+                color: palette.textPrimary,
+                fontSize: 14.5,
+                includeFontPadding: false,
+              }}
+            />
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            onPress={send}
+            disabled={!draft.trim() || streaming}
+            style={{
+              paddingVertical: 12,
+              paddingHorizontal: 18,
+              borderRadius: 14,
+              backgroundColor: palette.accentPrimary,
+              opacity: !draft.trim() || streaming ? 0.45 : 1,
+            }}>
+            <Text style={{ color: '#FFFFFF', fontSize: 14.5, fontWeight: '600' }}>
+              {streaming ? '…' : '发送'}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
     </BottomSheetModal>
   );
 });

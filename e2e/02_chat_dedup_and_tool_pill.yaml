@@ -1,0 +1,33 @@
+appId: com.anonymous.museapp
+---
+# Sends a message, waits for the turn to settle, then cold-restarts and checks
+# that no tool pill is left spinning and no location error surfaced.
+- openLink: "museapp://"
+- tapOn:
+    id: "composer-input"
+- inputText: "我现在在哪？"
+- tapOn:
+    id: "composer-send"
+
+# The send button is replaced by the stop button while streaming; its return is
+# the signal that the turn settled.
+- extendedWaitUntil:
+    visible:
+      id: "composer-send"
+    timeout: 15000
+
+- extendedWaitUntil:
+    notVisible:
+      id: "tool-pill-running"
+    timeout: 12000
+
+- assertNotVisible: "手机未授权定位"
+- assertNotVisible: "请求超时"
+
+# Cold restart: hydrated history must not resurrect a running pill.
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    notVisible:
+      id: "tool-pill-running"
+    timeout: 8000

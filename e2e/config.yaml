@@ -1,0 +1,12 @@
+appId: com.anonymous.museapp
+---
+# Maestro runs every YAML in this directory. This file is the manifest and a
+# no-op launch; the numbered flows below are the actual suite.
+#
+#   01_drawer_and_pages.yaml       drawer + non-chat page smoke
+#   02_chat_dedup_and_tool_pill.yaml  send -> settle -> cold restart
+#   03_high_risk_approval.yaml     SMS approval locked to once
+#   04_location_and_sensing.yaml   precision switch + "where am I"
+#   05_full_ui_sweep.yaml          every page / settings subpage / sheet
+- launchApp:
+    clearState: false

@@ -1,0 +1,86 @@
+appId: com.anonymous.museapp
+---
+# Full non-chat sweep: every drawer entry, every settings subpage, and the two
+# header sheets. This is the regression net for the design-system rewrite.
+- openLink: "museapp://"
+
+# --- Drawer workspaces -------------------------------------------------------
+- tapOn:
+    id: "drawer-open-btn"
+- tapOn:
+    id: "drawer-nav-feed"
+- assertVisible: "今日简报"
+
+- tapOn:
+    id: "drawer-open-btn"
+- tapOn:
+    id: "drawer-nav-goals"
+- assertVisible: "目标与习惯"
+
+- tapOn:
+    id: "drawer-open-btn"
+- tapOn:
+    id: "drawer-nav-workflows"
+- assertVisible: "自动化工作流"
+
+- tapOn:
+    id: "drawer-open-btn"
+- tapOn:
+    id: "drawer-nav-ideas"
+- assertVisible: "灵感收集"
+
+- tapOn:
+    id: "drawer-open-btn"
+- tapOn:
+    id: "drawer-nav-library"
+- assertVisible: "个人资料库"
+
+- tapOn:
+    id: "drawer-open-btn"
+- tapOn:
+    id: "drawer-nav-voice"
+- assertVisible: "轻点说话"
+- back
+
+# --- Settings subpages -------------------------------------------------------
+- tapOn:
+    id: "drawer-open-btn"
+- tapOn:
+    id: "drawer-nav-settings"
+- assertVisible: "设置"
+
+- tapOn: "情境感知"
+- assertVisible: "定位上报精度"
+- back
+
+- tapOn: "主动性与勿扰"
+- assertVisible: "主动提醒风格"
+- back
+
+- tapOn: "长期记忆"
+- assertVisible: "只记录你亲口确认过的偏好"
+- back
+
+- tapOn: "常去地点"
+- assertVisible: "围栏触发半径"
+- back
+
+- tapOn: "Android 权限矩阵"
+- assertVisible: "无障碍服务"
+- back
+
+- tapOn: "连接器、服务器与诊断"
+- assertVisible: "连接器"
+- back
+- back
+
+# --- Header sheets -----------------------------------------------------------
+- tapOn:
+    id: "header-side-chat"
+- assertVisible: "侧边快聊"
+- tapOn: "关闭"
+
+- tapOn:
+    id: "header-activity"
+- assertVisible: "活动控制台"
+- back

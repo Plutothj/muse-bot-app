@@ -1,20 +1,24 @@
-import { BottomSheetModal, BottomSheetScrollView } from '@gorhom/bottom-sheet';
+import {
+  BottomSheetBackdrop,
+  BottomSheetModal,
+  BottomSheetScrollView,
+} from '@gorhom/bottom-sheet';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
-import { Activity, ShieldCheck, Square, Pause, Undo2 } from 'lucide-react-native';
 import { forwardRef, useState } from 'react';
-import { Alert, Pressable, View } from 'react-native';
+import { Alert, Text, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
 import { showToast } from '@/src/services/toast';
-
-import { Badge } from '@/components/ui/badge';
-import { Text } from '@/components/ui/text';
-import { useColorScheme } from '@/components/useColorScheme';
-import { useMuseStore } from '@/src/store/useMuseStore';
-import { MotionPresets } from '@/src/theme/motion';
-import { Colors } from '@/src/theme/tokens';
-import { MotiView } from 'moti';
+import {
+  Segmented,
+  StatusDot,
+  TextButton,
+  Typography,
+  hairline,
+  sheetBackground,
+  useSpecPalette,
+} from '@/src/components/ui/spec';
 
 type Tab = 'activity' | 'permissions';
 
@@ -39,18 +43,18 @@ type ActiveRun = {
   elapsedMs: number;
 };
 
+/**
+ * 活动控制台 — running runs, the reversible audit trail, and standing grants.
+ *
+ * One sheet, two tabs, hairline rows: the same vocabulary as the pages, so the
+ * console never looks like a second app.
+ */
 export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet(_props, ref) {
-  const scheme = useColorScheme();
-  const palette = Colors[scheme];
+  const palette = useSpecPalette();
   const [tab, setTab] = useState<Tab>('activity');
   const [revoking, setRevoking] = useState<string | null>(null);
-
-  // Live runs come from the server's run registry; the local `activities` array
-  // was never populated, which is why this panel always looked empty.
   const client = useQueryClient();
 
-  // Standing "always" grants, straight from the server. The local permissions
-  // array was never written to, so this tab was permanently empty.
   const { data: permissions = [] } = useQuery({
     queryKey: ['standing-permissions'],
     queryFn: async () => {
@@ -99,21 +103,20 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
     },
   });
 
-  const running = runs;
-  const audit = useQuery({
-    queryKey: ['audit-log'],
-    queryFn: async () => {
-      const payload = await apiFetch<{ items?: AuditEntry[] }>('/v1/audit/logs?limit=30');
-      return payload.items ?? [];
-    },
-    enabled: tab === 'activity',
-    staleTime: 10_000,
-    retry: 1,
-  }).data ?? [];
+  const audit =
+    useQuery({
+      queryKey: ['audit-log'],
+      queryFn: async () => {
+        const payload = await apiFetch<{ items?: AuditEntry[] }>('/v1/audit/logs?limit=30');
+        return payload.items ?? [];
+      },
+      enabled: tab === 'activity',
+      staleTime: 10_000,
+      retry: 1,
+    }).data ?? [];
 
   const rollback = useMutation({
-    mutationFn: (id: string) =>
-      apiFetch<{ message?: string }>(`/v1/audit/${id}/rollback`, { method: 'POST' }),
+    mutationFn: (id: string) => apiFetch<{ message?: string }>(`/v1/audit/${id}/rollback`, { method: 'POST' }),
     onSuccess: (result) => {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       // Native toast, not an alert: undoing is a success path the user already
@@ -127,159 +130,73 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
     },
   });
 
+  function stopAll() {
+    if (runs.length === 0) return;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    runs.forEach((run) => stopRun.mutate(run.runId));
+  }
+
   return (
     <BottomSheetModal
       ref={ref}
-      snapPoints={['65%', '92%']}
-      backgroundStyle={{ backgroundColor: palette.bgCanvas }}>
-      <BottomSheetScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 16 }}>
-        <View
-          style={{
-            flexDirection: 'row',
-            backgroundColor: palette.bgSurfaceElevated,
-            borderRadius: 9999,
-            padding: 3,
-          }}>
-          {(['activity', 'permissions'] as const).map((item) => {
-            const active = tab === item;
-            return (
-              <Pressable
-                key={item}
-                onPress={() => {
-                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  setTab(item);
-                }}
-                style={{ flex: 1 }}>
-                {active ? (
-                  <MotiView
-                    from={{ opacity: 0.6, scale: 0.97 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    transition={MotionPresets.springSnappy}
-                    style={{
-                      paddingVertical: 8,
-                      borderRadius: 9999,
-                      backgroundColor: palette.bgSurface,
-                      alignItems: 'center',
-                      flexDirection: 'row',
-                      justifyContent: 'center',
-                      gap: 6,
-                    }}>
-                    {item === 'activity' ? (
-                      <Activity size={14} color={palette.accentPrimary} />
-                    ) : (
-                      <ShieldCheck size={14} color={palette.accentPrimary} />
-                    )}
-                    <Text style={{ color: palette.accentPrimary, fontWeight: '600' }}>
-                      {item === 'activity' ? '活动记录' : '已授权限'}
-                    </Text>
-                  </MotiView>
-                ) : (
-                  <View style={{ paddingVertical: 8, alignItems: 'center' }}>
-                    <Text style={{ color: palette.textSecondary, fontWeight: '500' }}>
-                      {item === 'activity' ? '活动记录' : '已授权限'}
-                    </Text>
-                  </View>
-                )}
-              </Pressable>
-            );
-          })}
+      snapPoints={['66%', '92%']}
+      enableDynamicSizing={false}
+      backdropComponent={(props) => (
+        <BottomSheetBackdrop {...props} appearsOnIndex={0} disappearsOnIndex={-1} opacity={0.44} pressBehavior="close" />
+      )}
+      backgroundStyle={sheetBackground(palette)}
+      handleIndicatorStyle={{ backgroundColor: palette.borderStrong, width: 38, height: 4 }}>
+      <BottomSheetScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 28 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <Text style={{ fontSize: 17, fontWeight: '700', color: palette.textPrimary }}>活动控制台</Text>
+          <TextButton label="全部停止" tone="danger" onPress={stopAll} />
+        </View>
+
+        <View style={{ marginTop: 12, marginBottom: 6 }}>
+          <Segmented
+            items={[
+              { key: 'activity', label: '活动记录' },
+              { key: 'permissions', label: '已授权限' },
+            ]}
+            value={tab}
+            onChange={setTab}
+          />
         </View>
 
         {tab === 'activity' ? (
-          <View style={{ gap: 10 }}>
-            {running.length > 0 ? (
-              <>
-                <Text style={{ color: palette.textTertiary, fontSize: 11.5, fontWeight: '600' }}>
-                  正在进行
-                </Text>
-                {running.map((activity) => (
-                  <View
-                    key={activity.runId}
-                    style={{
-                      backgroundColor: palette.bgSurface,
-                      borderRadius: 16,
-                      padding: 12,
-                      gap: 8,
-                      borderWidth: 1,
-                      borderColor: palette.borderSubtle,
-                    }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                      <View
-                        style={{
-                          width: 7,
-                          height: 7,
-                          borderRadius: 4,
-                          backgroundColor: palette.statusRunning,
-                        }}
-                      />
-                      <Text style={{ color: palette.textPrimary, fontWeight: '600', flex: 1 }}>
-                        {activity.label?.trim() || `任务 ${activity.runId.slice(0, 12)}`}
-                      </Text>
-                      <Text style={{ color: palette.textTertiary, fontSize: 11 }}>
-                        {Math.round(activity.elapsedMs / 1000)}s
-                      </Text>
-                    </View>
-                    <Text style={{ color: palette.textSecondary, fontSize: 12 }}>
-                      {activity.tier} · {activity.tokensUsed}/{activity.maxTokens} tokens
-                    </Text>
-                    <View style={{ flexDirection: 'row', gap: 8 }}>
-                      <Pressable
-                        onPress={() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium)}
-                        style={{
-                          flex: 1,
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 5,
-                          paddingVertical: 7,
-                          borderRadius: 10,
-                          backgroundColor: palette.bgSurfaceElevated,
-                        }}>
-                        <Pause size={12} color={palette.textSecondary} />
-                        <Text style={{ color: palette.textSecondary, fontSize: 12 }}>暂停</Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={() => {
-                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
-                          // Aborts the server run; the phone's stop button uses
-                          // the same endpoint so both surfaces agree.
-                          stopRun.mutate(activity.runId);
-                        }}
-                        disabled={stopRun.isPending}
-                        style={{
-                          flex: 1,
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 5,
-                          paddingVertical: 7,
-                          borderRadius: 10,
-                          backgroundColor: palette.bgSurfaceElevated,
-                          opacity: stopRun.isPending ? 0.6 : 1,
-                        }}>
-                        <Square size={12} color={palette.statusDanger} />
-                        <Text style={{ color: palette.statusDanger, fontSize: 12 }}>终止</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                ))}
-              </>
-            ) : null}
-
-            <Text style={{ color: palette.textTertiary, fontSize: 11.5, fontWeight: '600', marginTop: 4 }}>
-              时间轴
-            </Text>
-            {/* No fabricated timeline: finished work is the audit trail below,
-                which is written by the server for every real state change. */}
-            {running.length === 0 && audit.length === 0 ? (
-              <Text style={{ color: palette.textTertiary, fontSize: 12 }}>
-                还没有可展示的活动记录
+          <View>
+            {runs.length === 0 ? (
+              <Text style={{ fontSize: 13, color: palette.textTertiary, paddingVertical: 16 }}>
+                当前没有运行中的任务
               </Text>
-            ) : null}
+            ) : (
+              runs.map((run) => (
+                <View
+                  key={run.runId}
+                  style={{ paddingVertical: 12, borderBottomWidth: hairline, borderBottomColor: palette.borderSubtle }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <StatusDot tone="accent" />
+                    <Text style={{ flex: 1, fontSize: 14.5, fontWeight: '600', color: palette.textPrimary }} numberOfLines={1}>
+                      {run.label?.trim() || `任务 ${run.runId.slice(0, 12)}`}
+                    </Text>
+                    <Text style={[Typography.caption, { color: palette.textTertiary }]}>
+                      {Math.round(run.elapsedMs / 1000)}s
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
+                    <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+                      {run.tier} · {run.tokensUsed}/{run.maxTokens} tokens
+                    </Text>
+                    <TextButton label="终止" tone="danger" onPress={() => stopRun.mutate(run.runId)} />
+                  </View>
+                </View>
+              ))
+            )}
 
             {audit.length > 0 ? (
-              <Text
-                style={{ color: palette.textTertiary, fontSize: 11.5, fontWeight: '600', marginTop: 8 }}>
+              <Text style={{ fontSize: 13, fontWeight: '600', color: palette.textSecondary, marginTop: 16, marginBottom: 2 }}>
                 可撤销的写操作
               </Text>
             ) : null}
@@ -289,108 +206,78 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
                 <View
                   key={entry.id}
                   style={{
-                    backgroundColor: undone ? palette.bgSubtle : palette.bgSurface,
-                    borderRadius: 16,
-                    padding: 12,
-                    gap: 4,
-                    borderWidth: 1,
-                    borderColor: palette.borderSubtle,
-                    opacity: undone ? 0.6 : 1,
+                    paddingVertical: 12,
+                    borderBottomWidth: hairline,
+                    borderBottomColor: palette.borderSubtle,
+                    opacity: undone ? 0.55 : 1,
                   }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <Text style={{ color: palette.textPrimary, fontWeight: '600', flex: 1 }}>
-                      {entry.summary}
-                    </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 14.5, fontWeight: '500', color: palette.textPrimary }}>
+                        {entry.summary}
+                      </Text>
+                      <Text style={[Typography.caption, { color: palette.textTertiary, marginTop: 2 }]}>
+                        {new Date(entry.createdAt).toLocaleString()}
+                      </Text>
+                    </View>
                     {entry.isReversible && !undone ? (
-                      <Pressable
-                        disabled={rollback.isPending}
+                      <TextButton
+                        label={rollback.isPending ? '撤销中…' : '撤销'}
+                        tone="muted"
                         onPress={() => {
                           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
                           rollback.mutate(entry.id);
                         }}
-                        style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: 4,
-                          height: 32,
-                          paddingHorizontal: 10,
-                          borderRadius: 9999,
-                          backgroundColor: palette.bgSurfaceElevated,
-                        }}>
-                        <Undo2 size={12} color={palette.textSecondary} />
-                        <Text style={{ color: palette.textSecondary, fontSize: 12 }}>撤销</Text>
-                      </Pressable>
+                      />
                     ) : (
-                      <Text
-                        style={{
-                          color: undone ? palette.textTertiary : palette.textSecondary,
-                          fontSize: 11,
-                        }}>
+                      <Text style={[Typography.caption, { color: palette.textTertiary }]}>
                         {undone
                           ? entry.rollbackStatus === 'rolled_back'
                             ? '已撤销'
                             : '已过期'
-                          : '外部已发出 · 不可撤销'}
+                          : '不可撤销'}
                       </Text>
                     )}
                   </View>
-                  <Text style={{ color: palette.textTertiary, fontSize: 11 }}>
-                    {new Date(entry.createdAt).toLocaleString()}
-                  </Text>
                 </View>
               );
             })}
           </View>
         ) : (
-          <View style={{ gap: 10 }}>
+          <View>
             {permissions.length === 0 ? (
-              <Text style={{ color: palette.textTertiary, fontSize: 12 }}>还没有生效中的授权</Text>
+              <Text style={{ fontSize: 13, color: palette.textTertiary, paddingVertical: 16 }}>
+                还没有生效中的授权
+              </Text>
             ) : (
               permissions.map((permission) => (
                 <View
                   key={permission.id}
-                  style={{
-                    backgroundColor: palette.bgSurface,
-                    borderRadius: 16,
-                    padding: 12,
-                    gap: 6,
-                    borderWidth: 1,
-                    borderColor: palette.borderSubtle,
-                  }}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                    <Text style={{ color: palette.textPrimary, fontWeight: '600' }}>
-                      {permission.service}
+                  style={{ paddingVertical: 12, borderBottomWidth: hairline, borderBottomColor: palette.borderSubtle }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 14.5, fontWeight: '600', color: palette.textPrimary }}>
+                        {permission.service}
+                      </Text>
+                      <Text style={[Typography.caption, { color: palette.textSecondary, marginTop: 2 }]}>
+                        {permission.title || permission.scope}
+                      </Text>
+                    </View>
+                    <Text style={[Typography.caption, { color: palette.textTertiary }]}>
+                      {permission.duration}
                     </Text>
-                    <Badge variant="secondary">
-                      <Text>{permission.duration}</Text>
-                    </Badge>
+                    <TextButton
+                      label={revoking === permission.id ? '撤销中…' : '撤销'}
+                      tone="danger"
+                      onPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                        setRevoking(permission.id);
+                        revoke.mutate(permission.id, {
+                          onSettled: () => setRevoking(null),
+                        });
+                      }}
+                    />
                   </View>
-                  <Text style={{ color: palette.textSecondary, fontSize: 12 }}>
-                    {permission.title || permission.scope}
-                  </Text>
-                  <Pressable
-                    disabled={revoke.isPending}
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                      // Optimistic lock while the request is in flight.
-                      setRevoking(permission.id);
-                      revoke.mutate(permission.id, {
-                        onSettled: () => setRevoking(null),
-                      });
-                    }}
-                    style={{
-                      alignSelf: 'flex-start',
-                      paddingVertical: 6,
-                      paddingHorizontal: 12,
-                      borderRadius: 9999,
-                      borderWidth: 1,
-                      borderColor: palette.statusDanger,
-                      marginTop: 2,
-                    }}>
-                    <Text style={{ color: palette.statusDanger, fontSize: 12, fontWeight: '600' }}>
-                      撤销
-                    </Text>
-                  </Pressable>
                 </View>
               ))
             )}

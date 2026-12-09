@@ -1,6 +1,7 @@
 import * as Location from 'expo-location';
 import { AppState, type AppStateStatus } from 'react-native';
 
+import { getBestAvailablePosition } from '@/src/services/device/liveSensors';
 import { syncDeviceSnapshot } from './SensorHub';
 import { useContextStore } from '@/src/store/useContextStore';
 
@@ -47,9 +48,10 @@ async function peekPosition(): Promise<{ lat: number; lng: number } | null> {
   try {
     const permission = await Location.getForegroundPermissionsAsync();
     if (!permission.granted) return null;
-    const position = await Location.getCurrentPositionAsync({
-      accuracy: Location.Accuracy.Balanced,
-    });
+    // Bounded read: an unbounded `getCurrentPositionAsync` on a cold indoor GPS
+    // start can outlive the device channel and leave the first snapshot unsynced.
+    const position = await getBestAvailablePosition();
+    if (!position) return null;
     return { lat: position.coords.latitude, lng: position.coords.longitude };
   } catch {
     return null;
@@ -64,10 +66,18 @@ export async function refreshLocationIfMoved(force = false): Promise<boolean> {
   const settings = useContextStore.getState().settings;
   if (settings.locationPrecision === 'off') return false;
 
+  // A forced refresh (startup, foreground, precision change) must push the
+  // snapshot even when no fix is available. Otherwise a slow indoor GPS start
+  // leaves the cloud holding the previous precision and coordinates forever.
+  if (force) {
+    await syncDeviceSnapshot();
+    return true;
+  }
+
   const next = await peekPosition();
   if (!next) return false;
 
-  if (!force && lastFix) {
+  if (lastFix) {
     const moved = distanceMeters(lastFix, next);
     if (moved < MOVED_THRESHOLD_METERS) return false;
   }

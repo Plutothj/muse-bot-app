@@ -1,0 +1,29 @@
+appId: com.anonymous.museapp
+---
+# Precision switch + location question. City precision must not be reported as
+# "location not granted"; it is a deliberate downgrade, not a missing permission.
+- openLink: "museapp://"
+- tapOn:
+    id: "drawer-open-btn"
+- tapOn:
+    id: "drawer-nav-settings"
+- tapOn: "情境感知"
+- tapOn:
+    id: "precision-city"
+- assertVisible: "仅城市"
+- back
+- back
+
+- tapOn:
+    id: "composer-input"
+- inputText: "我现在在哪？"
+- tapOn:
+    id: "composer-send"
+
+- extendedWaitUntil:
+    visible:
+      id: "composer-send"
+    timeout: 15000
+
+- assertNotVisible: "手机未授权定位"
+- assertNotVisible: "定位不可用"

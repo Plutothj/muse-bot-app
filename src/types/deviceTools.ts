@@ -8,6 +8,7 @@ export type DeviceToolName =
   // answered from it.
   | 'device.get_current_city'
   | 'device.get_precise_location'
+  | 'device.location_diagnostics'
   | 'device.read_health_summary'
   | 'device.schedule_local_reminder'
   | 'device.open_deep_link'
@@ -29,6 +30,10 @@ export type DeviceToolName =
   // L2: notification reply / usage stats
   | 'device.reply_notification'
   | 'device.get_usage_summary'
+  // Local data reads: call log, launcher apps, screenshot OCR.
+  | 'device.read_call_log'
+  | 'device.list_installed_apps'
+  | 'device.read_recent_screenshot'
   // L3: accessibility automation
   | 'device.android_phone_use'
   | 'device.android_permission_status';

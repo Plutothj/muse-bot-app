@@ -139,12 +139,14 @@ const withMuseAndroidAgent = (config) =>
       });
     }
 
-    // Minimal read scopes: sleep and resting heart rate, matching what
-    // HealthConnectBridge.requiredPermissions() actually reads. Declaring more
-    // than we use would make the consent screen ask for unrelated data.
+    // Read scopes that HealthConnectBridge.requiredPermissions() actually reads.
+    // Declaring more than we use would make the consent screen ask for
+    // unrelated data; these four drive sleep, resting HR, steps and HRV.
     for (const scope of [
       'android.permission.health.READ_SLEEP',
       'android.permission.health.READ_HEART_RATE',
+      'android.permission.health.READ_STEPS',
+      'android.permission.health.READ_HEART_RATE_VARIABILITY',
     ]) {
       if (!hasPermission(scope)) {
         manifest['uses-permission'].push({ $: { 'android:name': scope } });

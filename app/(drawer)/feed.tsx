@@ -1,28 +1,82 @@
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
-import { Bookmark, MessageCircle } from 'lucide-react-native';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useState } from 'react';
+import { Text, View } from 'react-native';
 
-import { useColorScheme } from '@/components/useColorScheme';
-import { DrawerPageHeader } from '@/src/components/navigation/DrawerPageHeader';
+import { SpecPage, Segmented, SurfaceBlock, TextButton, hairline, useSpecPalette } from '@/src/components/ui/spec';
 import { apiFetch } from '@/src/api/http';
+import { useContextStore } from '@/src/store/useContextStore';
 import { useMuseStore } from '@/src/store/useMuseStore';
-import { Colors, Radius, Spacing, Typography } from '@/src/theme/tokens';
+import { Typography } from '@/src/theme/tokens';
 import type { FeedEdition } from '@/src/types/muse';
 
+/**
+ * 今日简报 — the prototype's feed: one segmented filter, hairline-separated
+ * briefings, a single action per row, and the day's proactive quota in one
+ * quiet surface block.
+ */
+
+type FeedTab = 'all' | 'trip' | 'remind';
+
+const TABS: ReadonlyArray<{ key: FeedTab; label: string }> = [
+  { key: 'all', label: '全部' },
+  { key: 'trip', label: '出行' },
+  { key: 'remind', label: '提醒' },
+];
+
+/**
+ * Editions do not carry a category, so the tab classifies on the copy it does
+ * carry. Anything travel-shaped is 出行; everything else is a 提醒. The filter
+ * is derived, not stored, so it can never contradict the edition.
+ */
+function categoryOf(edition: FeedEdition): Exclude<FeedTab, 'all'> {
+  const text = `${edition.title} ${edition.summaryBullets.join(' ')}`;
+  return /航班|机场|高铁|出行|路况|行程|差旅|酒店|登机/.test(text) ? 'trip' : 'remind';
+}
+
+function timeLabel(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const sameDay = date.toDateString() === now.toDateString();
+  if (sameDay) {
+    return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+  return `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+}
+
+function todayLabel(): string {
+  const now = new Date();
+  const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()];
+  return `${now.getMonth() + 1} 月 ${now.getDate()} 日 ${week}`;
+}
+
+/** Briefing copy arrives as Markdown; the feed reads as plain prose. */
+function plainText(value: string): string {
+  return value
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export default function FeedScreen() {
-  const scheme = useColorScheme();
-  const palette = Colors[scheme];
+  const palette = useSpecPalette();
   const feed = useMuseStore((s) => s.feed);
   const markFeedRead = useMuseStore((s) => s.markFeedRead);
-  const addArtifact = useMuseStore((s) => s.addArtifact);
   const addMessage = useMuseStore((s) => s.addMessage);
   const setActiveThread = useMuseStore((s) => s.setActiveThread);
+  const city = useContextStore((s) => s.snapshot.location?.city);
+  const decisions = useContextStore((s) => s.decisions);
+  const [tab, setTab] = useState<FeedTab>('all');
+
+  const deliveredToday = decisions.filter((decision) => !decision.suppressed && decision.tier > 0).length;
+  const visible = feed.filter((edition) => tab === 'all' || categoryOf(edition) === tab);
 
   function openChatWith(edition: FeedEdition) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     markFeedRead(edition.id);
-    // Seed the main thread with the追问 prompt so the agent has context.
     addMessage({
       id: `feed-${edition.id}-${Date.now()}`,
       threadId: 'main',
@@ -33,106 +87,72 @@ export default function FeedScreen() {
       deliveryState: 'sent',
     });
     setActiveThread('main');
+    // Mirror the read state so the badge clears on the next sync as well.
+    void apiFetch(`/v1/feed/${edition.id}`, { method: 'PATCH', body: { isRead: true } }).catch(
+      () => undefined,
+    );
     router.navigate('/' as never);
   }
 
-  function saveToLibrary(edition: FeedEdition) {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    markFeedRead(edition.id);
-    addArtifact({
-      id: `feed-artifact-${edition.id}`,
-      title: edition.title,
-      type: 'document',
-      summary: edition.summaryBullets.join(' · ').slice(0, 120),
-      updatedAt: new Date().toISOString(),
-    });
-    // Persist the artifact: the local addArtifact alone is lost on the next
-    // server sync, which made 收藏 look like it worked and then forget.
-    void apiFetch('/v1/artifacts', {
-      method: 'POST',
-      body: {
-        id: `feed-artifact-${edition.id}`,
-        title: edition.title,
-        type: 'document',
-        summary: edition.summaryBullets.join(' · ').slice(0, 120),
-      },
-    }).catch((error) => console.warn('[feed] save artifact failed', error));
-    // Also mark read server-side so the badge clears across devices.
-    void apiFetch(`/v1/feed/${edition.id}`, {
-      method: 'PATCH',
-      body: { isRead: true },
-    }).catch(() => undefined);
-    router.navigate('/library' as never);
-  }
-
   return (
-    <ScrollView
-      style={[styles.container, { backgroundColor: palette.bgSubtle }]}
-      contentContainerStyle={styles.content}>
-      <DrawerPageHeader />
-      <Text style={[styles.title, { color: palette.textPrimary }]}>动态</Text>
-      <Text style={[styles.subtitle, { color: palette.textSecondary }]}>Muse 为你整理的定时简报</Text>
+    <SpecPage
+      title="今日简报"
+      subtitle={`${todayLabel()}${city ? ` · ${city}` : ''}`}
+      contentContainerStyle={{ gap: 18 }}>
+      <Segmented items={TABS} value={tab} onChange={setTab} />
 
-      {feed.length === 0 ? (
-        <View style={styles.emptyState}>
-          <Text style={[styles.emptyTitle, { color: palette.textSecondary }]}>
-            还没有简报
-          </Text>
-          <Text style={[styles.emptyBody, { color: palette.textTertiary }]}>
-            定时简报会在这里按时间归档
+      {visible.length === 0 ? (
+        <View style={{ paddingVertical: 56, alignItems: 'center', gap: 6 }}>
+          <Text style={[Typography.rowTitle, { color: palette.textSecondary }]}>还没有简报</Text>
+          <Text style={[Typography.caption, { color: palette.textTertiary }]}>
+            Muse 会在有值得你知道的变化时写入这里
           </Text>
         </View>
-      ) : null}
-
-      {feed.map((edition) => (
-        <Pressable
-          key={edition.id}
-          onPress={() => markFeedRead(edition.id)}
-          style={[styles.card, { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle }]}>
-          <View style={styles.cardTop}>
-            <Text style={[styles.edition, { color: palette.accentPrimary }]}>{edition.editionLabel}</Text>
-            {!edition.isRead && <View style={[styles.unread, { backgroundColor: palette.statusRunning }]} />}
-          </View>
-          <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>{edition.title}</Text>
-          {edition.summaryBullets.map((bullet) => (
-            <View key={bullet} style={styles.bulletRow}>
-              <View style={[styles.bullet, { backgroundColor: palette.textTertiary }]} />
-              <Text style={[styles.bulletText, { color: palette.textSecondary }]}>{bullet}</Text>
+      ) : (
+        <View>
+          {visible.map((edition, index) => (
+            <View
+              key={edition.id}
+              style={{
+                paddingVertical: 14,
+                borderBottomWidth: index === visible.length - 1 ? 0 : hairline,
+                borderBottomColor: palette.borderSubtle,
+              }}>
+              <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
+                <Text style={[Typography.sectionTitle, { flex: 1, color: palette.textPrimary }]}>
+                  {edition.title}
+                </Text>
+                <Text style={[Typography.caption, { color: palette.textTertiary }]}>
+                  {timeLabel(edition.createdAt)}
+                </Text>
+              </View>
+              <Text
+                numberOfLines={3}
+                style={[
+                  Typography.bodyChat,
+                  { color: palette.textSecondary, marginTop: 6, marginBottom: 10 },
+                ]}>
+                {edition.summaryBullets.map(plainText).join(' ')}
+              </Text>
+              <TextButton label="追问 Muse" onPress={() => openChatWith(edition)} />
             </View>
           ))}
-          <View style={styles.actions}>
-            <Pressable onPress={() => openChatWith(edition)} style={styles.action}>
-              <MessageCircle size={15} color={palette.accentPrimary} />
-              <Text style={[styles.actionText, { color: palette.accentPrimary }]}>追问 Muse</Text>
-            </Pressable>
-            <Pressable onPress={() => saveToLibrary(edition)} style={styles.action}>
-              <Bookmark size={15} color={palette.textSecondary} />
-              <Text style={[styles.actionText, { color: palette.textSecondary }]}>收藏</Text>
-            </Pressable>
+        </View>
+      )}
+
+      <SurfaceBlock>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 14.5, fontWeight: '600', color: palette.textPrimary }}>
+              主动提醒配额
+            </Text>
+            <Text style={[Typography.caption, { color: palette.textSecondary, marginTop: 1 }]}>
+              今日已触达 {deliveredToday} 次
+            </Text>
           </View>
-        </Pressable>
-      ))}
-    </ScrollView>
+          <TextButton label="调整" onPress={() => router.push('/settings/proactivity' as never)} />
+        </View>
+      </SurfaceBlock>
+    </SpecPage>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1 },
-  content: { padding: Spacing.md, paddingBottom: 120 },
-  title: { ...Typography.pageTitle },
-  subtitle: { ...Typography.caption, marginTop: 4, marginBottom: Spacing.md },
-  emptyState: { alignItems: 'center', paddingVertical: 64, gap: 8 },
-  emptyTitle: { fontSize: 15, fontWeight: '600' },
-  emptyBody: { fontSize: 13 },
-  card: { borderWidth: 1, borderRadius: Radius.card, padding: Spacing.md, marginBottom: Spacing.md },
-  cardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  edition: { ...Typography.caption },
-  unread: { width: 8, height: 8, borderRadius: 4 },
-  cardTitle: { ...Typography.cardTitle, marginTop: Spacing.sm, marginBottom: Spacing.sm },
-  bulletRow: { flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.sm, marginBottom: 6 },
-  bullet: { width: 4, height: 4, borderRadius: 2, marginTop: 8 },
-  bulletText: { ...Typography.bodyChat, flex: 1 },
-  actions: { flexDirection: 'row', gap: Spacing.lg, marginTop: Spacing.md },
-  action: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  actionText: { ...Typography.caption, fontWeight: '600' },
-});

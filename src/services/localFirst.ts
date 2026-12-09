@@ -1,7 +1,7 @@
 import { AppState, type AppStateStatus } from 'react-native';
 
 import type { ChatMessage } from '@/src/types/muse';
-import { dedupeLegacyMessageMirrors } from '@/src/db/messages';
+import { dedupeLegacyMessageMirrors, finalizeInterruptedToolSteps } from '@/src/db/messages';
 import { listOutbox, markOutboxFailure, removeOutbox } from '@/src/db/outbox';
 import { pruneDeadContextEvents } from '@/src/db/contextQueue';
 import { hydrateStoreFromDisk } from '@/src/services/messagePersistence';
@@ -24,6 +24,15 @@ export function startLocalFirst(): () => void {
   // 1. Repair the pre-fix id split once, then warm from disk. The cleanup has
   //    to finish before hydration so the store never loads the redundant copy.
   void (async () => {
+    // A persisted running tool step means the last process died mid-call; it can
+    // never settle, so repair it before anything hydrates and draws a spinner.
+    try {
+      const finalized = await finalizeInterruptedToolSteps();
+      if (finalized > 0) console.log(`[localFirst] settled ${finalized} interrupted tool step(s)`);
+    } catch (error) {
+      console.warn('[localFirst] interrupted tool-step repair failed', error);
+    }
+
     try {
       const removed = await dedupeLegacyMessageMirrors();
       if (removed > 0) {

@@ -7,10 +7,18 @@ import { readHealthConnect } from '@/src/services/device/nativeAgent';
 import { resolveLocation } from '@/src/services/context/amapClient';
 import { useContextStore } from '@/src/store/useContextStore';
 
-/** How long a platform location read may take before we fall back. */
-const LOCATION_TIMEOUT_MS = 6_000;
-/** A last-known fix older than this is too stale to answer "right now". */
-const LAST_KNOWN_MAX_AGE_MS = 10 * 60_000;
+/** How long each live location attempt may take before falling through. */
+const LIVE_BALANCED_TIMEOUT_MS = 6_000;
+const LIVE_HIGH_TIMEOUT_MS = 9_000;
+/**
+ * A last-known fix this fresh may stand in for a live one when the active watch
+ * times out. Anything older is not an answer to "where am I now".
+ */
+const RECENT_CACHE_MS = 2 * 60_000;
+/** After a failed active read, a cache this old is still better than nothing. */
+const FALLBACK_CACHE_MS = 30 * 60_000;
+/** Diagnostics may show older cached fixes so the provider state is visible. */
+const DIAGNOSTIC_CACHE_MAX_AGE_MS = 24 * 60 * 60_000;
 
 /**
  * Races a promise against a hard deadline.
@@ -41,7 +49,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 /** Last known fix, used when a live read is too slow or unavailable. */
 async function getLastKnownPosition(): Promise<Location.LocationObject | null> {
   try {
-    return await Location.getLastKnownPositionAsync({ maxAge: LAST_KNOWN_MAX_AGE_MS });
+    return await Location.getLastKnownPositionAsync({ maxAge: DIAGNOSTIC_CACHE_MAX_AGE_MS });
   } catch {
     return null;
   }
@@ -50,19 +58,30 @@ async function getLastKnownPosition(): Promise<Location.LocationObject | null> {
 /**
  * Best available position reading.
  *
- * `Balanced` resolves through Wi-Fi/cell indoors; requesting `High` forced a
- * satellite cold start and routinely hung for the full device timeout inside
- * buildings. The cached fix covers the remaining gap (GPS off, no sky view).
+ * Three attempts, in order of cost:
+ *  1. `Balanced` for 6s — usually fast on Wi-Fi indoors;
+ *  2. `High` for 9s — some Samsung/Play-services stacks only fulfil a live
+ *     request at high accuracy, even when the caller only needs a street;
+ *  3. the last known fix up to 24h old, returned with its timestamp so callers
+ *     can label it as cached instead of pretending it is live.
  */
 export async function getBestAvailablePosition(): Promise<Location.LocationObject | null> {
   try {
-    return (
-      (await withTimeout(
-        Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
-        LOCATION_TIMEOUT_MS,
-        'location',
-      ).catch(() => null)) ?? (await getLastKnownPosition())
-    );
+    const balanced = await withTimeout(
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+      LIVE_BALANCED_TIMEOUT_MS,
+      'location_balanced',
+    ).catch(() => null);
+    if (balanced) return balanced;
+
+    const high = await withTimeout(
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }),
+      LIVE_HIGH_TIMEOUT_MS,
+      'location_high',
+    ).catch(() => null);
+    if (high) return high;
+
+    return await getLastKnownPosition();
   } catch (error) {
     console.warn('[device] position read failed', error);
     return null;
@@ -70,41 +89,192 @@ export async function getBestAvailablePosition(): Promise<Location.LocationObjec
 }
 
 /**
- * Live location read for agent tool calls.
+ * Location policy for an explicit "where am I" answer.
  *
- * The cached snapshot is stale by design (it is refreshed on a slow, power-aware
- * cadence), so a tool that promises "precise location right now" must ask the
- * platform directly. Falls back to the snapshot when permission is missing so
- * the agent still gets an answer instead of a hard failure.
+ * Active acquisition is the primary path. A cache is only a fallback:
+ *  - a cache under 2 minutes is fresh enough to answer immediately;
+ *  - otherwise a short live watch is attempted;
+ *  - if that fails, a cache under 30 minutes is returned with its age and an
+ *    `activeFailed` flag so the caller can say the live read did not land.
  */
+export type LocationAnswer = {
+  lat: number;
+  lng: number;
+  accuracyM?: number;
+  source: 'live' | 'cached';
+  ageMs: number;
+  activeFailed: boolean;
+};
+
+export async function getLocationForAnswer(): Promise<LocationAnswer | null> {
+  const permission = await Location.getForegroundPermissionsAsync().catch(() => null);
+  if (!permission?.granted) return null;
+
+  const recent = await Location.getLastKnownPositionAsync({ maxAge: RECENT_CACHE_MS }).catch(
+    () => null,
+  );
+  if (recent) {
+    return {
+      lat: recent.coords.latitude,
+      lng: recent.coords.longitude,
+      accuracyM: recent.coords.accuracy ?? undefined,
+      source: 'cached',
+      ageMs: Math.max(0, Date.now() - recent.timestamp),
+      activeFailed: false,
+    };
+  }
+
+  const fresh = await acquireFreshLocation(12_000);
+  if (fresh) {
+    return {
+      lat: fresh.position.coords.latitude,
+      lng: fresh.position.coords.longitude,
+      accuracyM: fresh.position.coords.accuracy ?? undefined,
+      source: fresh.live ? 'live' : 'cached',
+      ageMs: fresh.ageMs,
+      activeFailed: !fresh.live,
+    };
+  }
+
+  const fallback = await Location.getLastKnownPositionAsync({ maxAge: FALLBACK_CACHE_MS }).catch(
+    () => null,
+  );
+  if (fallback) {
+    return {
+      lat: fallback.coords.latitude,
+      lng: fallback.coords.longitude,
+      accuracyM: fallback.coords.accuracy ?? undefined,
+      source: 'cached',
+      ageMs: Math.max(0, Date.now() - fallback.timestamp),
+      activeFailed: true,
+    };
+  }
+
+  return null;
+}
+
+/** Agent-facing location read; uses the active-first policy above. */
 export async function getPreciseLocation(): Promise<{
   lat: number;
   lng: number;
   accuracyM?: number;
-  source: 'gps' | 'snapshot';
+  source: 'gps' | 'cached';
+  ageMs: number;
+  activeFailed: boolean;
 } | null> {
-  try {
-    const permission = await Location.getForegroundPermissionsAsync();
-    if (permission.granted) {
-      const position = await getBestAvailablePosition();
-      if (position) {
-        return {
-          lat: position.coords.latitude,
-          lng: position.coords.longitude,
-          accuracyM: position.coords.accuracy ?? undefined,
-          source: 'gps',
-        };
-      }
-    }
-  } catch (error) {
-    console.warn('[device] precise location failed', error);
+  const answer = await getLocationForAnswer();
+  if (!answer) return null;
+  return {
+    lat: answer.lat,
+    lng: answer.lng,
+    accuracyM: answer.accuracyM,
+    source: answer.source === 'live' ? 'gps' : 'cached',
+    ageMs: answer.ageMs,
+    activeFailed: answer.activeFailed,
+  };
+}
+
+/**
+ * Actively acquires a location fix.
+ *
+ * `getCurrentPositionAsync` returns whatever the provider has (often a stale
+ * cache) or times out; a short-lived `watchPositionAsync` actually subscribes to
+ * the provider and waits for a new fix. Only a fix stamped during this request
+ * counts as live; anything older is returned separately as a cached fallback so
+ * callers can label it.
+ */
+export async function acquireFreshLocation(timeoutMs = 18_000): Promise<{
+  position: Location.LocationObject;
+  live: boolean;
+  ageMs: number;
+} | null> {
+  const permission = await Location.getForegroundPermissionsAsync().catch(() => null);
+  if (!permission?.granted) return null;
+
+  const services = await Location.hasServicesEnabledAsync().catch(() => true);
+  if (!services) return null;
+
+  // If the network provider is not usable, Android can show its "提高定位精度"
+  // dialog. This is the one switch that makes indoor fixes possible.
+  const providers = await Location.getProviderStatusAsync().catch(() => null);
+  if (providers && providers.networkAvailable === false) {
+    await Location.enableNetworkProviderAsync().catch(() => undefined);
   }
 
-  const cached = useContextStore.getState().snapshot.location;
-  if (cached?.lat != null && cached?.lng != null) {
-    return { lat: cached.lat, lng: cached.lng, source: 'snapshot' };
-  }
-  return null;
+  const startedAt = Date.now();
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let subscription: Location.LocationSubscription | null = null;
+
+    const finish = (value: {
+      position: Location.LocationObject;
+      live: boolean;
+      ageMs: number;
+    } | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      subscription?.remove();
+      resolve(value);
+    };
+
+    timer = setTimeout(() => {
+      // The caller decides whether to fall back to a cache; the active attempt
+      // itself reports failure so "live" is never confused with "cached".
+      finish(null);
+    }, timeoutMs);
+
+    void Location.watchPositionAsync(
+      {
+        accuracy: Location.Accuracy.High,
+        timeInterval: 1000,
+        distanceInterval: 0,
+      },
+      (position) => {
+        const ageMs = Math.max(0, Date.now() - position.timestamp);
+        // A provider may replay its last fix on subscribe. Only a fix produced
+        // during this request proves that active acquisition worked.
+        if (position.timestamp >= startedAt - 5_000) {
+          finish({ position, live: true, ageMs });
+        }
+      },
+    )
+      .then((sub) => {
+        subscription = sub;
+        if (settled) sub.remove();
+      })
+      .catch(() => {
+        // The timeout still handles the cached fallback.
+      });
+  });
+}
+export async function diagnoseLocation(): Promise<string> {
+  const [permission, services, providers, last] = await Promise.all([
+    Location.getForegroundPermissionsAsync().catch(() => null),
+    Location.hasServicesEnabledAsync().catch(() => false),
+    Location.getProviderStatusAsync().catch(() => null),
+    Location.getLastKnownPositionAsync({ maxAge: DIAGNOSTIC_CACHE_MAX_AGE_MS }).catch(() => null),
+  ]);
+  const lastAge = last ? Math.round((Date.now() - last.timestamp) / 1000) : null;
+  const fresh = await acquireFreshLocation(12_000);
+  const liveLabel = fresh
+    ? `${fresh.position.coords.latitude.toFixed(5)}, ${fresh.position.coords.longitude.toFixed(5)}（${
+        fresh.live ? '本次实时' : '缓存'
+      }, ${Math.round(fresh.ageMs / 1000)}s 前）`
+    : '失败';
+
+  return [
+    `权限 ${permission?.granted ? '已授权' : '未授权'}`,
+    `定位总开关 ${services ? '开' : '关'}`,
+    `GPS ${providers?.gpsAvailable ? '可用' : '不可用'} · 网络 ${providers?.networkAvailable ? '可用' : '不可用'}`,
+    `最后缓存 ${
+      last
+        ? `${last.coords.latitude.toFixed(5)}, ${last.coords.longitude.toFixed(5)}（${lastAge}s 前）`
+        : '无'
+    }`,
+    `本次主动获取 ${liveLabel}`,
+  ].join(' · ');
 }
 
 /** Whole-device health snapshot as the tool layer can see it. */
@@ -199,14 +369,11 @@ export async function readCurrentCity(): Promise<{
   try {
     const permission = await Location.getForegroundPermissionsAsync();
     if (!permission.granted) return null;
-    // Same bounded read as `getPreciseLocation`: a cold GPS start indoors must
-    // not hang the device channel until its 25s timeout.
-    const position = await getBestAvailablePosition();
-    if (!position) return null;
-    const resolved = await resolveLocation({
-      lat: position.coords.latitude,
-      lng: position.coords.longitude,
-    });
+    // A "where am I" question uses the active-first policy (recent cache may
+    // short-circuit), never an arbitrary old snapshot.
+    const answer = await getLocationForAnswer();
+    if (!answer) return null;
+    const resolved = await resolveLocation({ lat: answer.lat, lng: answer.lng });
     if (!resolved?.found) return null;
     return {
       city: resolved.city,

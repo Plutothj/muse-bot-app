@@ -19,15 +19,15 @@ export default function DrawerLayout() {
           headerShown: false,
           drawerType: usePermanentDrawer ? 'permanent' : 'slide',
           swipeEdgeWidth: usePermanentDrawer ? 0 : 64,
-          overlayColor: 'rgba(11,12,15,0.32)',
+          overlayColor: 'rgba(11,12,15,0.44)',
           drawerStyle: usePermanentDrawer
-            ? { width: 300, backgroundColor: palette.surfaceAlt }
+            ? { width: 304, backgroundColor: palette.canvas }
             : {
-                width: '82%',
+                width: 304,
                 // Never wider than the phone can afford; a drawer that covers the
                 // whole screen is a page, not a drawer.
-                maxWidth: Math.min(320, width * 0.82),
-                backgroundColor: palette.surfaceAlt,
+                maxWidth: Math.min(320, width * 0.86),
+                backgroundColor: palette.canvas,
               },
         }}>
         <Drawer.Screen name="index" options={{ title: '主对话' }} />

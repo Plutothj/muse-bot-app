@@ -1,92 +1,115 @@
-import { Check } from 'lucide-react-native';
-import { ScrollView, View } from 'react-native';
+import { Text, TextInput, View } from 'react-native';
 
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Switch } from '@/components/ui/switch';
-import { Text } from '@/components/ui/text';
-import { useColorScheme } from '@/components/useColorScheme';
+import {
+  Segmented,
+  SpecPage,
+  SpecSwitch,
+  SurfaceBlock,
+  useSpecPalette,
+} from '@/src/components/ui/spec';
+import { Typography } from '@/src/theme/tokens';
 import { useContextStore } from '@/src/store/useContextStore';
 import type { ProactivityLevel } from '@/src/types/context';
 
-const options: Array<{ id: ProactivityLevel; label: string; description: string }> = [
-  { id: 'off', label: '关闭主动消息', description: '只在对话中回应' },
-  { id: 'urgent_only', label: '仅紧急与待审批', description: '只推送高优先级事件' },
-  { id: 'balanced', label: '平衡（默认）', description: '重要变化主动提醒，其余静默' },
-  { id: 'proactive', label: '积极建议', description: '更频繁地给出建议与简报' },
+/**
+ * 主动性与勿扰 — level segmented control, one premium block for the quiet-hours
+ * window, and a hairline switch row. The emergency carve-out is stated once.
+ */
+
+const LEVELS: ReadonlyArray<{ key: ProactivityLevel; label: string }> = [
+  { key: 'off', label: '关闭' },
+  { key: 'urgent_only', label: '仅紧急' },
+  { key: 'balanced', label: '适中' },
+  { key: 'proactive', label: '积极' },
 ];
 
 export default function ProactivityScreen() {
-  const scheme = useColorScheme();
-  const palette = scheme === 'dark' ? '#FAFAFA' : '#171717';
+  const palette = useSpecPalette();
   const proactivity = useContextStore((s) => s.proactivity);
   const setProactivity = useContextStore((s) => s.setProactivity);
   const quietHours = useContextStore((s) => s.quietHours);
   const setQuietHours = useContextStore((s) => s.setQuietHours);
 
   return (
-    <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-4 p-4">
-      <Card className="border-border bg-card">
-        <CardHeader>
-          <CardTitle>主动消息频率</CardTitle>
-        </CardHeader>
-        <CardContent className="gap-2">
-          {options.map((option) => {
-            const active = proactivity === option.id;
-            return (
-              <Text
-                key={option.id}
-                onPress={() => setProactivity(option.id)}
-                className={`rounded-lg border p-3 text-sm ${
-                  active ? 'border-primary bg-secondary text-foreground' : 'border-border text-muted-foreground'
-                }`}>
-                {active ? '✓ ' : ''}
-                {option.label} · {option.description}
-              </Text>
-            );
-          })}
-        </CardContent>
-      </Card>
+    <SpecPage header={{ left: 'back', title: '主动性与勿扰' }}>
+      <View style={{ gap: 6 }}>
+        <Text style={{ fontSize: 13, fontWeight: '600', color: palette.textSecondary }}>主动提醒风格</Text>
+        <Segmented items={LEVELS} value={proactivity} onChange={setProactivity} />
+        <Text style={[Typography.caption, { color: palette.textSecondary, marginTop: 2 }]}>
+          {proactivity === 'off'
+            ? '只在对话中回应，不做任何主动提醒。'
+            : proactivity === 'urgent_only'
+              ? '只推送航班取消、临近截止与待审批事项。'
+              : proactivity === 'balanced'
+                ? '重要变化主动提醒，其余静默写入简报。'
+                : '更频繁地给出建议与定时简报。'}
+        </Text>
+      </View>
 
-      <Card className="border-border bg-card">
-        <CardHeader>
-          <CardTitle>免打扰时段</CardTitle>
-        </CardHeader>
-        <CardContent className="gap-4">
-          <View className="flex-row items-center justify-between">
-            <Text className="text-sm text-muted-foreground">启用 Quiet Hours</Text>
-            <Switch
-              checked={quietHours.enabled}
-              onCheckedChange={(enabled) => setQuietHours({ enabled })}
-            />
-          </View>
-          <View className="flex-row gap-3">
-            <View className="flex-1 gap-2">
-              <Label>开始</Label>
-              <Input
-                value={quietHours.start}
-                onChangeText={(start) => setQuietHours({ start })}
-                placeholder="22:30"
-              />
-            </View>
-            <View className="flex-1 gap-2">
-              <Label>结束</Label>
-              <Input
-                value={quietHours.end}
-                onChangeText={(end) => setQuietHours({ end })}
-                placeholder="07:30"
-              />
-            </View>
-          </View>
-          <View className="flex-row items-center gap-2">
-            <Check size={14} color={palette} />
-            <Text className="text-xs text-muted-foreground">
-              紧急事件（航班取消、截止前 2 小时）仍会触达
+      <SurfaceBlock>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 14.5, fontWeight: '600', color: palette.textPrimary }}>夜间勿扰时段</Text>
+            <Text style={[Typography.caption, { color: palette.textSecondary, marginTop: 1 }]}>
+              期间非紧急提醒会延迟到次日早晨
             </Text>
           </View>
-        </CardContent>
-      </Card>
-    </ScrollView>
+          <SpecSwitch
+            value={quietHours.enabled}
+            accessibilityLabel="夜间勿扰"
+            onChange={(enabled) => setQuietHours({ enabled })}
+          />
+        </View>
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+            marginTop: 12,
+            borderTopWidth: 1,
+            borderTopColor: palette.borderSubtle,
+            paddingTop: 12,
+          }}>
+          <TimeField value={quietHours.start} onChange={(start) => setQuietHours({ start })} />
+          <Text style={[Typography.caption, { color: palette.textTertiary }]}>至</Text>
+          <TimeField value={quietHours.end} onChange={(end) => setQuietHours({ end })} />
+          <Text style={[Typography.caption, { color: palette.textTertiary, flex: 1, textAlign: 'right' }]}>
+            24 小时制
+          </Text>
+        </View>
+      </SurfaceBlock>
+
+      <Text style={[Typography.caption, { color: palette.textTertiary }]}>
+        紧急事件（航班取消、截止前 2 小时）仍会触达，不受勿扰时段限制。
+      </Text>
+    </SpecPage>
+  );
+}
+
+function TimeField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const palette = useSpecPalette();
+  return (
+    <TextInput
+      value={value}
+      onChangeText={onChange}
+      placeholder="22:30"
+      placeholderTextColor={palette.textTertiary}
+      keyboardType="numbers-and-punctuation"
+      maxLength={5}
+      style={{
+        minWidth: 76,
+        textAlign: 'center',
+        paddingVertical: 8,
+        paddingHorizontal: 10,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: palette.borderSubtle,
+        backgroundColor: palette.bgCanvas,
+        color: palette.textPrimary,
+        fontSize: 14.5,
+        fontWeight: '600',
+        includeFontPadding: false,
+      }}
+    />
   );
 }

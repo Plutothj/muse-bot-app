@@ -17,6 +17,7 @@ import { AuroraBackground } from '@/src/components/AuroraBackground';
 import { InAppBanner } from '@/src/components/notifications/InAppBanner';
 import { LaunchOverlay } from '@/src/components/LaunchOverlay';
 import { ComposerUiProvider } from '@/src/components/chat/composer/ComposerUi';
+import { GlobalSheetsProvider } from '@/src/components/sheets/GlobalSheets';
 import { FlatThemeProvider } from '@/src/theme/flat';
 import { setAuthTokenProvider } from '@/src/api/http';
 import { useAgentStatusPolling } from '@/src/services/agentStatus';
@@ -265,33 +266,35 @@ function AppShell({ colorScheme }: { colorScheme: 'light' | 'dark' }) {
         <FlatThemeProvider scheme={colorScheme}>
           <ComposerUiProvider>
             <AuroraBackground>
-              <Stack
-                screenOptions={{
-                  headerShown: false,
-                  contentStyle: { backgroundColor: 'transparent' },
-                }}>
-                {/* No `index` route exists at the app root: the initial screen is
-                    `(drawer)`, per `unstable_settings.anchor` above. Declaring a
-                    missing route here made expo-router warn
-                    "No route named index exists in nested children" on every
-                    navigation. */}
-                <Stack.Screen name="(drawer)" options={{ headerShown: false }} />
-                <Stack.Screen name="settings" options={{ headerShown: false }} />
-                <Stack.Screen name="(onboarding)" options={{ headerShown: false }} />
-                <Stack.Screen name="modal" options={{ presentation: 'modal' }} />
-                <Stack.Screen
-                  name="voice"
-                  options={{ headerShown: false, presentation: 'fullScreenModal' }}
-                />
-                <Stack.Screen
-                  name="browser-takeover"
-                  options={{ headerShown: false, presentation: 'fullScreenModal' }}
-                />
-                <Stack.Screen
-                  name="artifact/[id]"
-                  options={{ headerShown: false, presentation: 'modal' }}
-                />
-              </Stack>
+              <GlobalSheetsProvider>
+                <Stack
+                  screenOptions={{
+                    headerShown: false,
+                    contentStyle: { backgroundColor: 'transparent' },
+                  }}>
+                  {/* No `index` route exists at the app root: the initial screen is
+                      `(drawer)`, per `unstable_settings.anchor` above. Declaring a
+                      missing route here made expo-router warn
+                      "No route named index exists in nested children" on every
+                      navigation. */}
+                  <Stack.Screen name="(drawer)" options={{ headerShown: false }} />
+                  <Stack.Screen name="settings" options={{ headerShown: false }} />
+                  <Stack.Screen name="(onboarding)" options={{ headerShown: false }} />
+                  <Stack.Screen name="modal" options={{ presentation: 'modal' }} />
+                  <Stack.Screen
+                    name="voice"
+                    options={{ headerShown: false, presentation: 'fullScreenModal' }}
+                  />
+                  <Stack.Screen
+                    name="browser-takeover"
+                    options={{ headerShown: false, presentation: 'fullScreenModal' }}
+                  />
+                  <Stack.Screen
+                    name="artifact/[id]"
+                    options={{ headerShown: false, presentation: 'modal' }}
+                  />
+                </Stack>
+              </GlobalSheetsProvider>
             </AuroraBackground>
             <PortalHost />
             {/* Above every screen: system heads-ups are suppressed while the

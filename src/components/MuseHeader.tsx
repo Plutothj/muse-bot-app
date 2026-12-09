@@ -215,6 +215,7 @@ export function MuseHeader({
       ]}>
       <View style={[styles.content, { borderBottomColor: Hairline[scheme] }]}>
         <Pressable
+          testID="drawer-open-btn"
           accessibilityRole="button"
           accessibilityLabel="打开导航"
           onPress={() => {

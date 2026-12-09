@@ -105,11 +105,12 @@ export function ChoiceCard({ card, onChoose, onFreeText }: Props) {
 
       <AnimatePresence>
         <View style={styles.options}>
-          {card.options.map((option) => {
+          {card.options.map((option, index) => {
             const isSelected = selected.includes(option.id);
             return (
               <Pressable
                 key={option.id}
+                testID={`choice-option-${index}`}
                 onPress={() => pick(option)}
                 disabled={submitting}
                 style={({ pressed }) => [
@@ -156,6 +157,7 @@ export function ChoiceCard({ card, onChoose, onFreeText }: Props) {
 
       {card.mode === 'multi' ? (
         <Pressable
+          testID="choice-submit"
           onPress={confirmMulti}
           disabled={submitting || selected.length === 0}
           style={[

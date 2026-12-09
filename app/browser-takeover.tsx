@@ -1,26 +1,54 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import * as Haptics from 'expo-haptics';
-import { ArrowLeft, ShieldAlert } from 'lucide-react-native';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Shield } from 'lucide-react-native';
+import { Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 
-import { useColorScheme } from '@/components/useColorScheme';
-import { Colors } from '@/src/theme/tokens';
+import {
+  PageHeader,
+  PrimaryButton,
+  SecondaryButton,
+  TextButton,
+  Typography,
+  useSpecPalette,
+} from '@/src/components/ui/spec';
 
+/**
+ * 云端浏览器人工接管 — amber safety strip, the live page, and two explicit
+ * exits: hand back to Muse or cancel the task.
+ *
+ * The page itself stays a sandboxed WebView; only http(s) navigation is
+ * followed, so an intent:// link cannot leave the takeover.
+ */
 export default function BrowserTakeoverScreen() {
   const params = useLocalSearchParams<{ url?: string }>();
   const url = params.url ?? 'https://amctheatres.com';
-  const scheme = useColorScheme();
-  const palette = Colors[scheme];
+  const palette = useSpecPalette();
 
   return (
-    <View style={[styles.container, { backgroundColor: palette.bgCanvas }]}>
-      <View style={[styles.banner, { backgroundColor: palette.accentSoft, borderBottomColor: palette.borderSubtle }]}>
-        <ShieldAlert size={16} color={palette.statusWarning} />
-        <Text style={[styles.bannerText, { color: palette.textPrimary }]}>
-          你正在接管浏览器 · Muse 将在你交还后继续
+    <View style={{ flex: 1, backgroundColor: palette.bgCanvas }}>
+      <PageHeader
+        left="back"
+        title="人工接管浏览器"
+        bordered
+        right={<TextButton label="终止" tone="danger" onPress={() => router.back()} />}
+      />
+
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 8,
+          paddingVertical: 10,
+          paddingHorizontal: 16,
+          backgroundColor: palette.statusWarnSoft,
+        }}>
+        <Shield size={16} color={palette.statusWarning} />
+        <Text style={[Typography.caption, { flex: 1, color: palette.statusWarning, fontWeight: '500' }]}>
+          你正在直接操作云端浏览器，密码与验证码不会发给模型
         </Text>
       </View>
+
       <WebView
         source={{ uri: url }}
         startInLoadingState
@@ -29,62 +57,27 @@ export default function BrowserTakeoverScreen() {
         onShouldStartLoadWithRequest={(request) =>
           request.url.startsWith('https://') || request.url.startsWith('http://')
         }
-        style={styles.webview}
+        style={{ flex: 1 }}
       />
-      <View style={[styles.footer, { borderTopColor: palette.borderSubtle }]}>
-        <Pressable
-          style={[styles.secondary, { borderColor: palette.borderStrong }]}
-          onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            router.back();
-          }}>
-          <ArrowLeft size={16} color={palette.textPrimary} />
-          <Text style={[styles.secondaryText, { color: palette.textPrimary }]}>返回</Text>
-        </Pressable>
-        <Pressable
-          style={[styles.primary, { backgroundColor: palette.accentPrimary }]}
+
+      <View
+        style={{
+          paddingHorizontal: 18,
+          paddingTop: 12,
+          paddingBottom: 28,
+          gap: 10,
+          borderTopWidth: 1,
+          borderTopColor: palette.borderSubtle,
+        }}>
+        <PrimaryButton
+          label="我已完成，交回 Muse"
           onPress={() => {
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
             router.back();
-          }}>
-          <Text style={styles.primaryText}>交还给 Muse</Text>
-        </Pressable>
+          }}
+        />
+        <SecondaryButton label="暂不登录，取消本次任务" onPress={() => router.back()} />
       </View>
     </View>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1 },
-  banner: {
-    paddingTop: 56,
-    paddingHorizontal: 16,
-    paddingBottom: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  bannerText: { fontSize: 12, fontWeight: '600', flex: 1 },
-  webview: { flex: 1 },
-  footer: {
-    flexDirection: 'row',
-    gap: 12,
-    padding: 16,
-    paddingBottom: 32,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  secondary: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    borderRadius: 9999,
-    borderWidth: 1,
-    paddingVertical: 12,
-  },
-  secondaryText: { fontWeight: '600' },
-  primary: { flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 9999, paddingVertical: 12 },
-  primaryText: { color: '#FFFFFF', fontWeight: '700' },
-});

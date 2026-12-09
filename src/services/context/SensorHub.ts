@@ -6,6 +6,7 @@ import * as Network from 'expo-network';
 import { Platform } from 'react-native';
 
 import { mergeSnapshot } from '@/src/services/context/ContextEngine';
+import { pushContextSnapshot } from '@/src/services/context/ContextSync';
 import { getCallState } from '@/src/services/device/nativeAgent';
 import { getBestAvailablePosition, syncHealthSnapshot } from '@/src/services/device/liveSensors';
 import { syncMotionSnapshot } from '@/src/services/context/MotionTracker';
@@ -65,7 +66,9 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
 
   if (state.settings.locationPrecision !== 'off') {
     try {
-      const permission = await Location.requestForegroundPermissionsAsync();
+      // Read-only check: cold start must not raise a permission dialog. The
+      // onboarding/sensing switches are the only places that request a grant.
+      const permission = await Location.getForegroundPermissionsAsync();
       if (permission.granted) {
         // Bounded read with a last-known fallback: a cold GPS start indoors
         // used to stall this path until the platform gave up, so the snapshot
@@ -100,11 +103,25 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
     } catch {
       // Permission can be denied; keep the rest of the snapshot.
     }
+  } else {
+    // Turning location off must also drop what was already stored, otherwise the
+    // next snapshot push would keep uploading the last known coordinate.
+    patch.location = {
+      precision: 'off',
+      placeTag: 'unknown',
+      isMoving: false,
+      lat: undefined,
+      lng: undefined,
+      city: undefined,
+      district: undefined,
+      placeName: undefined,
+    };
   }
 
   if (state.settings.calendar) {
     try {
-      const permission = await Calendar.requestCalendarPermissionsAsync();
+      // Same rule as location: never request from a background sync.
+      const permission = await Calendar.getCalendarPermissionsAsync();
       if (permission.granted) {
         const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
         const now = new Date();
@@ -162,6 +179,11 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
     snapshot,
     sync: { online: true, pending: state.events.length, lastSyncedAt: new Date().toISOString() },
   });
+
+  // The cloud copy is what the agent reads when it calls resolve_location. A
+  // sensor sync used to stop at the local store, so the backend kept the last
+  // snapshot it had (often a city-only fix from before the user chose exact).
+  void pushContextSnapshot();
 
   return {
     ok: true,

@@ -7,50 +7,64 @@ import {
   useAudioRecorderState,
 } from 'expo-audio';
 import * as FileSystem from 'expo-file-system';
+import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
+import { Activity, ChevronLeft, Mic, MicOff, Square, X } from 'lucide-react-native';
 import { MotiView } from 'moti';
-import { Mic, MicOff, PhoneOff, Square } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { IconButton, Segmented, useSpecPalette } from '@/src/components/ui/spec';
+import { MuseBall } from '@/src/components/museBall/MuseBall';
+import { useSheetBus } from '@/src/components/sheets/sheetBus';
 import { fetchWithAuth } from '@/src/api/http';
 import { transcribeAudio } from '@/src/api/upload';
-import { MuseBall } from '@/src/components/museBall/MuseBall';
 import { useMuseChat } from '@/src/services/useMuseChat';
+import { showToast } from '@/src/services/toast';
+import { Typography } from '@/src/theme/tokens';
 
 /**
- * Voice mode.
+ * 实时语音对话 — the prototype's light immersive stage:
+ * status label, 152 orb, waveform, one quote, three-state indicator, mic/close.
  *
- * Real loop: hold the mic → record → POST /v1/asr for the transcript → send it
- * through the normal chat stream → POST /v1/tts for the reply audio → play it.
- *
- * Previously this screen only animated an orb and toggled a label, so it looked
- * like a voice assistant while doing nothing. Voice and text now share one
- * conversation, which is why the transcript goes through `useMuseChat` instead
- * of a separate voice endpoint.
+ * Voice and text share one conversation: the transcript goes through the normal
+ * chat stream, then the reply is spoken, so nothing said here is a dead end.
  */
-
-const modes = ['全屏形象', '伴随模式', '仅语音'] as const;
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error';
 
-const PHASE_CAPTIONS: Record<Phase, { title: string; sub: string }> = {
-  idle: { title: '轻点说话', sub: '我会把你的话转成文字再回答' },
-  listening: { title: '正在聆听…', sub: '再次轻点结束' },
-  thinking: { title: '正在思考…', sub: '马上就好' },
-  speaking: { title: '正在说话…', sub: '随时可以点麦克风打断' },
-  error: { title: '出了点问题', sub: '轻点重试或改用手动输入' },
+const PHASE_LABEL: Record<Phase, string> = {
+  idle: '轻点说话',
+  listening: '正在倾听',
+  thinking: '正在思考',
+  speaking: 'Muse 正在回复',
+  error: '出了点问题',
+};
+
+const PHASE_ITEMS = [
+  { key: 'listening' as const, label: '倾听' },
+  { key: 'thinking' as const, label: '思考' },
+  { key: 'speaking' as const, label: '回复' },
+];
+
+const BAR_HEIGHTS: Record<Phase, number[]> = {
+  idle: [10, 18, 12, 16, 10, 14, 8],
+  listening: [10, 26, 34, 18, 30, 14, 22],
+  thinking: [12, 16, 20, 16, 12, 16, 12],
+  speaking: [18, 32, 24, 36, 28, 30, 16],
+  error: [8, 10, 8, 10, 8, 10, 8],
 };
 
 export default function VoiceScreen() {
-  const [mode, setMode] = useState<(typeof modes)[number]>('全屏形象');
+  const palette = useSpecPalette();
+  const insets = useSafeAreaInsets();
+  const sheets = useSheetBus();
   const [phase, setPhase] = useState<Phase>('idle');
   const [transcript, setTranscript] = useState('');
   const [reply, setReply] = useState('');
   const [voiceEnabled, setVoiceEnabled] = useState<boolean | null>(null);
 
-  const pulse = useSharedValue(0.9);
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const recorderState = useAudioRecorderState(recorder);
   const { sendMessage, messages, status } = useMuseChat('main', 'voice');
@@ -59,8 +73,8 @@ export default function VoiceScreen() {
   const phaseRef = useRef<Phase>('idle');
   phaseRef.current = phase;
 
-  // Capability probe: hide the mic when the server has no DeepSeek key rather
-  // than recording a clip that can only fail.
+  // Capability probe: hide the mic when the server has no ASR/TTS rather than
+  // recording a clip that can only fail.
   useEffect(() => {
     let cancelled = false;
     void fetchWithAuth('/v1/capabilities')
@@ -77,18 +91,7 @@ export default function VoiceScreen() {
     };
   }, []);
 
-  useEffect(() => {
-    pulse.value = withRepeat(
-      withTiming(phase === 'listening' ? 1.14 : 1.05, {
-        duration: phase === 'listening' ? 900 : 1800,
-        easing: Easing.inOut(Easing.ease),
-      }),
-      -1,
-      true,
-    );
-  }, [phase, pulse]);
-
-  // Speaking the assistant's latest turn, once it finishes streaming.
+  // Speak the assistant's latest turn once it finishes streaming.
   useEffect(() => {
     const last = messages[messages.length - 1];
     if (!last || last.role !== 'assistant' || phaseRef.current !== 'thinking') return;
@@ -103,7 +106,6 @@ export default function VoiceScreen() {
       setPhase('idle');
       return;
     }
-
     setReply(text);
     void speak(text);
   }, [messages, status]);
@@ -111,7 +113,6 @@ export default function VoiceScreen() {
   const speak = useCallback(async (text: string) => {
     try {
       setPhase('speaking');
-      // Chunk plan first so long replies play in order without one huge request.
       const planResponse = await fetchWithAuth('/v1/tts?plan=1', {
         method: 'POST',
         body: JSON.stringify({ text }),
@@ -135,12 +136,15 @@ export default function VoiceScreen() {
         await new Promise<void>((resolve) => {
           const player = createAudioPlayer({ uri: target.uri });
           playerRef.current = player;
-          const subscription = player.addListener('playbackStatusUpdate', (update: { didJustFinish?: boolean }) => {
-            if (!update.didJustFinish) return;
-            subscription.remove();
-            player.remove();
-            resolve();
-          });
+          const subscription = player.addListener(
+            'playbackStatusUpdate',
+            (update: { didJustFinish?: boolean }) => {
+              if (!update.didJustFinish) return;
+              subscription.remove();
+              player.remove();
+              resolve();
+            },
+          );
           player.play();
         });
       }
@@ -153,18 +157,14 @@ export default function VoiceScreen() {
 
   const listen = useCallback(async () => {
     if (phaseRef.current === 'listening') {
-      // Stop → transcribe.
       try {
         setPhase('thinking');
         await recorder.stop();
         const uri = recorder.uri;
         if (!uri) throw new Error('没有录到音频');
 
-        // `RecordingPresets.HIGH_QUALITY` records AAC in an `.m4a` container.
-        // Building a FormData with `{ uri, name, type }` here used to fail inside
-        // expo/fetch's converter ("Unsupported FormDataPart implementation"),
-        // and the old `clip.wav` / `audio/wav` labels described a format the
-        // recorder never produced.
+        // HIGH_QUALITY records AAC in an .m4a container; sending it as wav was
+        // describing a format the recorder never produced.
         const { text: recognized } = await transcribeAudio({
           uri,
           name: 'clip.m4a',
@@ -175,7 +175,6 @@ export default function VoiceScreen() {
           setPhase('idle');
           return;
         }
-
         setTranscript(said);
         await sendMessage({ text: said });
       } catch (error) {
@@ -185,7 +184,6 @@ export default function VoiceScreen() {
       return;
     }
 
-    // Start a new turn: stop any playback so the mic does not pick it up.
     try {
       playerRef.current?.pause?.();
       setReply('');
@@ -206,174 +204,157 @@ export default function VoiceScreen() {
     }
   }, [recorder, sendMessage]);
 
-  const orbStyle = useAnimatedStyle(() => ({ transform: [{ scale: pulse.value }] }));
-  const caption = PHASE_CAPTIONS[phase];
-
-  /**
-   * Voice phases are real agent states, so they should not be a coloured disc:
-   * 35 listens, 30 thinks with the 3D halo, 39 speaks with the streaming face,
-   * 34 flags a failure. This is also the largest orb stage in the app.
-   */
   const voiceEmotion =
-    phase === 'listening'
-      ? '35'
-      : phase === 'thinking'
-        ? '30'
-        : phase === 'speaking'
-          ? '39'
-          : phase === 'error'
-            ? '34'
-            : '02';
-  const phaseGlow =
-    phase === 'listening'
-      ? '#0A6BFF'
-      : phase === 'thinking'
-        ? '#6B7280'
-        : phase === 'speaking'
-          ? '#10B981'
-          : phase === 'error'
-            ? '#EF4444'
-            : '#0A6BFF';
+    phase === 'listening' ? '35' : phase === 'thinking' ? '30' : phase === 'speaking' ? '39' : phase === 'error' ? '34' : '02';
 
-  /**
-   * The three modes are genuinely different layouts, not three labels.
-   *
-   *  - 全屏形象: big orb, orb occupies the centre
-   *  - 伴随模式: small orb pinned to the top third, transcript scrolls below it
-   *  - 仅语音: no orb at all, just a waveform bar and the captions
-   */
-  const orbSize = mode === '全屏形象' ? 220 : mode === '伴随模式' ? 112 : 0;
-  const showOrb = mode !== '仅语音';
-  const showTranscript = mode !== '仅语音';
+  const activePhase =
+    phase === 'thinking' || phase === 'speaking' || phase === 'listening' ? phase : null;
+
+  const quote =
+    phase === 'speaking'
+      ? reply || '正在回复…'
+      : phase === 'thinking'
+        ? '正在查询并整理…'
+        : phase === 'error'
+          ? '语音出了点问题，轻点麦克风重试'
+          : transcript
+            ? `「${transcript}」`
+            : '轻点麦克风开始说话';
 
   return (
-    <View style={styles.container}>
-      <View style={styles.modeRow}>
-        {modes.map((item) => (
-          <Pressable
-            key={item}
-            onPress={() => setMode(item)}
-            style={[styles.modePill, mode === item && styles.modePillActive]}>
-            <Text style={[styles.modeText, mode === item && styles.modeTextActive]}>{item}</Text>
-          </Pressable>
-        ))}
-      </View>
+    <View style={{ flex: 1, backgroundColor: palette.bgCanvas }}>
+      <LinearGradient
+        colors={[palette.accentSoft, palette.bgCanvas]}
+        locations={[0, 0.48]}
+        style={StyleSheet.absoluteFill}
+      />
 
-      <View style={[styles.orbWrap, mode === '伴随模式' && styles.orbWrapAlongside]}>
-        {showOrb ? (
-          <View style={styles.orbStack}>
-            {orbSize >= 200 ? (
-              <>
-                <View style={[styles.orbLayer, { width: 268, height: 268, opacity: 0.08, backgroundColor: phaseGlow }]} />
-                <View style={[styles.orbLayer, { width: 238, height: 238, opacity: 0.14, backgroundColor: phaseGlow }]} />
-              </>
-            ) : null}
-            <Animated.View
-              style={[styles.orb, { width: orbSize, height: orbSize }, orbStyle]}>
-              <MuseBall
-                emotion={voiceEmotion}
-                size={orbSize}
-                interactive={false}
-              />
-            </Animated.View>
-          </View>
-        ) : (
-          // 仅语音: a live level bar instead of a face, since the screen may be off
-          <View style={styles.audioBars}>
-            {[0, 1, 2, 3, 4, 5, 6].map((index) => (
+      <View style={{ flex: 1, paddingTop: insets.top + 8, paddingBottom: insets.bottom + 20 }}>
+        {/* Status bar */}
+        <View style={styles.topRow}>
+          <IconButton onPress={() => router.back()} accessibilityLabel="返回">
+            <ChevronLeft size={20} color={palette.textPrimary} />
+          </IconButton>
+          <Text style={{ fontSize: 14, fontWeight: '600', color: palette.textSecondary }}>
+            {PHASE_LABEL[phase]}
+          </Text>
+          <IconButton onPress={sheets.openActivity} accessibilityLabel="活动状态">
+            <Activity size={19} color={palette.textPrimary} />
+          </IconButton>
+        </View>
+
+        {/* Orb stage */}
+        <View style={styles.stage}>
+          <MuseBall emotion={voiceEmotion} size={152} interactive={false} />
+
+          <View style={styles.bars} aria-hidden>
+            {BAR_HEIGHTS[phase].map((height, index) => (
               <MotiView
                 key={index}
-                from={{ scaleY: 0.3 }}
-                animate={{ scaleY: phase === 'listening' ? 0.9 : phase === 'speaking' ? 0.7 : 0.25 }}
+                from={{ scaleY: 0.55 }}
+                animate={{
+                  scaleY:
+                    phase === 'listening' || phase === 'speaking'
+                      ? [0.6, 1.1, 0.7]
+                      : phase === 'thinking'
+                        ? [0.8, 1, 0.8]
+                        : 0.6,
+                }}
                 transition={{
-                  loop: phase === 'listening' || phase === 'speaking',
+                  loop: phase === 'listening' || phase === 'speaking' || phase === 'thinking',
                   type: 'timing',
-                  duration: 420 + index * 60,
+                  duration: 520 + index * 55,
                 } as never}
-                style={styles.audioBar}
+                style={{
+                  width: 4,
+                  height,
+                  borderRadius: 2,
+                  backgroundColor: palette.accentPrimary,
+                }}
               />
             ))}
           </View>
-        )}
 
-        <Text style={styles.caption}>{caption.title}</Text>
-        <Text style={styles.subCaption}>{caption.sub}</Text>
-
-        {showTranscript && transcript ? <Text style={styles.transcript}>「{transcript}」</Text> : null}
-        {showTranscript && reply ? (
-          <Text style={styles.reply} numberOfLines={mode === '伴随模式' ? 6 : 3}>
-            {reply}
+          <Text
+            style={[Typography.sectionTitle, styles.quote, { color: palette.textPrimary }]}
+            numberOfLines={4}>
+            {quote}
           </Text>
-        ) : null}
 
-        {phase === 'listening' ? (
-          <Text style={styles.timer}>{Math.floor(recorderState.durationMillis / 1000)}s</Text>
-        ) : null}
-
-        {voiceEnabled === false ? (
-          <Text style={styles.warning}>
-            服务端未配置语音能力（需要 DEEPSEEK_API_KEY），可用文字对话。
-          </Text>
-        ) : null}
-      </View>
-
-      <View style={styles.controls}>
-        <Pressable
-          disabled={voiceEnabled === false}
-          style={[styles.controlButton, phase === 'listening' && styles.controlButtonActive]}
-          onPress={listen}>
           {phase === 'listening' ? (
-            <Square size={20} color="#FFFFFF" fill="#FFFFFF" />
-          ) : phase === 'speaking' ? (
-            <MicOff size={22} color="#FFFFFF" />
-          ) : (
-            <Mic size={22} color="#FFFFFF" />
-          )}
-        </Pressable>
-        <Pressable style={[styles.controlButton, styles.hangup]} onPress={() => router.back()}>
-          <PhoneOff size={22} color="#FFFFFF" />
-        </Pressable>
+            <Text style={[Typography.caption, { color: palette.textTertiary }]}>
+              {Math.floor(recorderState.durationMillis / 1000)}s · 再次轻点结束
+            </Text>
+          ) : null}
+
+          {voiceEnabled === false ? (
+            <Text style={[Typography.caption, { color: palette.statusWarning, textAlign: 'center' }]}>
+              服务端未配置语音能力（需要 DEEPSEEK_API_KEY），可用文字对话。
+            </Text>
+          ) : null}
+        </View>
+
+        {/* Controls */}
+        <View style={{ paddingHorizontal: 18, gap: 18 }}>
+          <Segmented
+            items={PHASE_ITEMS}
+            value={activePhase}
+            onChange={() => showToast('语音状态会随对话自动切换')}
+          />
+
+          <View style={styles.controls}>
+            <Pressable
+              disabled={voiceEnabled === false}
+              accessibilityLabel={phase === 'listening' ? '结束录音' : '开始说话'}
+              onPress={listen}
+              style={[
+                styles.circle,
+                {
+                  backgroundColor: phase === 'listening' ? palette.accentPrimary : palette.bgSubtle,
+                  opacity: voiceEnabled === false ? 0.4 : 1,
+                },
+              ]}>
+              {phase === 'listening' ? (
+                <Square size={20} color="#FFFFFF" fill="#FFFFFF" />
+              ) : phase === 'speaking' ? (
+                <MicOff size={22} color={palette.textPrimary} />
+              ) : (
+                <Mic size={22} color={palette.textPrimary} />
+              )}
+            </Pressable>
+
+            <Pressable
+              accessibilityLabel="结束语音"
+              onPress={() => router.back()}
+              style={[styles.circle, { backgroundColor: palette.statusDanger }]}>
+              <X size={22} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        </View>
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0B0C0F', paddingTop: 64, paddingBottom: 48, alignItems: 'center' },
-  modeRow: { flexDirection: 'row', backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: 9999, padding: 4, gap: 2 },
-  modePill: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 9999 },
-  modePillActive: { backgroundColor: 'rgba(255,255,255,0.16)' },
-  modeText: { color: 'rgba(255,255,255,0.55)', fontSize: 12, fontWeight: '600' },
-  modeTextActive: { color: '#FFFFFF' },
-  orbWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 32 },
-  // Alongside mode pins the orb high so the transcript gets the space below.
-  orbWrapAlongside: { justifyContent: 'flex-start', paddingTop: 8 },
-  audioBars: {
+  topRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 10,
+  },
+  stage: {
+    flex: 1,
+    alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    height: 96,
+    gap: 20,
+    paddingHorizontal: 24,
   },
-  audioBar: {
-    width: 6,
-    height: 56,
-    borderRadius: 3,
-    backgroundColor: 'rgba(255,255,255,0.55)',
+  bars: { flexDirection: 'row', alignItems: 'center', gap: 5, height: 40 },
+  quote: {
+    textAlign: 'center',
+    maxWidth: 300,
   },
-  orbStack: { alignItems: 'center', justifyContent: 'center' },
-  orbLayer: { position: 'absolute', borderRadius: 9999 },
-  // No overflow clipping here: the orb's ribbons and confetti deliberately
-  // bleed past the sphere's bounding box.
-  orb: { alignItems: 'center', justifyContent: 'center' },
-  caption: { color: '#FFFFFF', fontSize: 18, fontWeight: '600', marginTop: 10 },
-  subCaption: { color: 'rgba(255,255,255,0.55)', fontSize: 13 },
-  transcript: { color: 'rgba(255,255,255,0.8)', fontSize: 14, textAlign: 'center', marginTop: 14 },
-  reply: { color: 'rgba(255,255,255,0.6)', fontSize: 13, textAlign: 'center', marginTop: 6 },
-  timer: { color: 'rgba(255,255,255,0.45)', fontSize: 12, marginTop: 4 },
-  warning: { color: '#FBBF24', fontSize: 12, textAlign: 'center', marginTop: 16 },
-  controls: { flexDirection: 'row', gap: 18 },
-  controlButton: { width: 56, height: 56, borderRadius: 28, backgroundColor: 'rgba(255,255,255,0.12)', alignItems: 'center', justifyContent: 'center' },
-  controlButtonActive: { backgroundColor: '#0A6BFF' },
-  hangup: { backgroundColor: '#EF4444' },
+  controls: { flexDirection: 'row', justifyContent: 'center', gap: 24, paddingTop: 2 },
+  circle: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
 });

@@ -38,9 +38,11 @@ import { A2UISurfaceRenderer } from '@/src/components/a2ui/A2UISurfaceRenderer';
 import { ConfirmationMark } from '@/src/components/animations/ConfirmationMark';
 import { MarkdownBody } from '@/src/components/chat/MarkdownBody';
 import { speakBriefing } from '@/src/services/device/deviceActions';
+import { humanizeToolLabel } from '@/src/services/toolLabels';
 import { ParallelPlanCard } from '@/src/components/chat/ParallelPlanCard';
 import { ChoiceCard } from '@/src/components/chat/ChoiceCard';
 import { InputCard } from '@/src/components/chat/InputCard';
+import { PermissionCard } from '@/src/components/chat/PermissionCard';
 import { TakeoverCard } from '@/src/components/chat/TakeoverCard';
 import {
   focusComposerForChoice,
@@ -62,6 +64,7 @@ import type {
   InputCardPayload,
   TakeoverCardPayload,
   ParallelPlanState,
+  PermissionCardPayload,
   WorkflowRecord,
 } from '@/src/types/muse';
 import { repairIncompleteSyntax } from '@/src/services/streamBlocks';
@@ -104,6 +107,7 @@ export type TranscriptItem =
   | { kind: 'choice'; id: string; choice: ChoiceCardPayload; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | { kind: 'input'; id: string; input: InputCardPayload; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | { kind: 'takeover'; id: string; takeover: TakeoverCardPayload; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
+  | { kind: 'permission'; id: string; permission: PermissionCardPayload; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | { kind: 'workflow'; id: string; workflow: WorkflowRecord; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | {
       kind: 'proactive';
@@ -215,6 +219,11 @@ export function buildTranscript(
       case 'takeover_card':
         if (message.takeover) items.push({ kind: 'takeover', id: message.id, takeover: message.takeover, createdAt });
         break;
+      case 'permission_card':
+        if (message.permission) {
+          items.push({ kind: 'permission', id: message.id, permission: message.permission, createdAt });
+        }
+        break;
       case 'workflow_proposal':
         if (message.workflow) items.push({ kind: 'workflow', id: message.id, workflow: message.workflow, createdAt });
         break;
@@ -262,7 +271,9 @@ export function buildTranscript(
     withDividers.push(item);
   }
 
-  return withGrouping(reconcileStaleToolRuns(coalesceToolItems(withDividers), isStreaming, live));
+  return withGrouping(
+    foldLongToolRuns(reconcileStaleToolRuns(coalesceToolItems(withDividers), isStreaming, live)),
+  );
 }
 
 /**
@@ -391,13 +402,64 @@ function coalesceToolItems(items: TranscriptItem[]): TranscriptItem[] {
   return out;
 }
 
+/** Beyond this many distinct pills in one uninterrupted run, fold the run. */
+const MAX_CONSECUTIVE_TOOL_PILLS = 4;
+
+type ToolItem = Extract<TranscriptItem, { kind: 'tool' }>;
+
+/**
+ * Folds a long run of different tool calls into one capsule.
+ *
+ * Coalescing only merges identical retries; a turn that touches ten different
+ * capabilities still painted ten capsules and pushed the answer down. The run
+ * becomes one pill whose expanded list keeps every step, while a short run (the
+ * common case) is left exactly as it was.
+ */
+function foldLongToolRuns(items: TranscriptItem[]): TranscriptItem[] {
+  const out: TranscriptItem[] = [];
+  let run: ToolItem[] = [];
+
+  const flush = () => {
+    if (run.length === 0) return;
+    if (run.length <= MAX_CONSECUTIVE_TOOL_PILLS) {
+      out.push(...run);
+    } else {
+      const first = run[0];
+      out.push({
+        ...first,
+        message: {
+          ...first.message,
+          content: '多个工具调用',
+          toolSteps: run.flatMap((item) => item.message.toolSteps ?? []),
+        },
+      });
+    }
+    run = [];
+  };
+
+  for (const item of items) {
+    if (item.kind === 'tool') {
+      run.push(item);
+    } else {
+      flush();
+      out.push(item);
+    }
+  }
+  flush();
+  return out;
+}
+
 /** The human label a tool pill would render, used as the merge key. */
 function toolLabel(message: ChatMessage): string {
-  return (
+  const raw =
     message.content?.trim() ||
     message.toolSteps?.[message.toolSteps.length - 1]?.label ||
-    '工具调用'
-  );
+    '工具调用';
+  const human = humanizeToolLabel(raw);
+  // Keep a raw identifier in the key: two different MCP tools can share one
+  // family label ("沙盒操作"), and merging them would hide the distinction even
+  // in the expanded step list.
+  return raw === human ? human : `${human}\u0000${raw}`;
 }
 
 /**
@@ -573,31 +635,44 @@ const PlainText = memo(function PlainText({
   );
 });
 
+/** Expanded pills stop at this many rows; the rest stay behind a toggle. */
+const MAX_VISIBLE_TOOL_STEPS = 6;
+
 function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatColorScheme }) {
   const [expanded, setExpanded] = useState(false);
+  // A long retry run (the agent can log dozens of attempts) must not push the
+  // reply off screen just because the user tapped the pill once.
+  const [showAllSteps, setShowAllSteps] = useState(false);
   const steps = message.toolSteps ?? [];
   const running = steps.some((step) => step.status === 'running');
+  const failedSteps = steps.filter((step) => step.status === 'error').length;
   const lastStep = steps[steps.length - 1];
+  const hiddenSteps = Math.max(0, steps.length - MAX_VISIBLE_TOOL_STEPS);
+  const visibleSteps = showAllSteps ? steps : steps.slice(0, MAX_VISIBLE_TOOL_STEPS);
 
   // Collapsed label priority: an explicit summary, else the step being run,
   // else the count. The old fallback chain still allowed an empty string to
   // reach the Text, and the Text was `flex: 1` inside a `flex-start` row whose
   // width is content-derived — so the label resolved to zero width and the pill
   // rendered as a dot and a chevron with nothing between them.
-  const summary =
+  const summary = humanizeToolLabel(
     message.content?.trim() ||
-    (lastStep ? lastStep.label : '') ||
-    (steps.length > 0 ? `${running ? '正在执行' : '已完成'} ${steps.length} 步` : '工具调用');
+      (lastStep ? lastStep.label : '') ||
+      (steps.length > 0 ? `${running ? '正在执行' : '已完成'} ${steps.length} 步` : '工具调用'),
+  );
   // After merging repeated calls the pill can stand for several attempts; show
   // that as a suffix so a collapsed run is not mistaken for a single call.
   const attemptSuffix = steps.length > 1 ? ` · ${steps.length} 次` : '';
+  // The status dot is the only signal left when the list is clamped, so a
+  // failure must colour it red even after later steps succeeded.
+  const statusColor = running
+    ? palette.warning
+    : failedSteps > 0
+      ? palette.danger
+      : palette.success;
 
   return (
-    <Pressable
-      onPress={() => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        setExpanded((value) => !value);
-      }}
+    <View
       style={[
         styles.pill,
         {
@@ -608,8 +683,15 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
           borderRadius: expanded ? 16 : FlatRadii.pill,
         },
       ]}>
-      <View style={styles.pillRow}>
-        <View style={[styles.statusDot, { backgroundColor: running ? palette.warning : palette.success }]} />
+      <Pressable
+        testID={running ? 'tool-pill-running' : 'tool-pill-done'}
+        onPress={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          if (expanded) setShowAllSteps(false);
+          setExpanded((value) => !value);
+        }}
+        style={styles.pillRow}>
+        <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
         <Text
           style={{ color: palette.textSecondary, fontSize: 12.5, flexShrink: 1 }}
           numberOfLines={expanded ? undefined : 1}
@@ -618,19 +700,31 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
           {attemptSuffix ? (
             <Text style={{ color: palette.textTertiary, fontSize: 11.5 }}>{attemptSuffix}</Text>
           ) : null}
+          {failedSteps > 0 ? (
+            <Text style={{ color: palette.danger, fontSize: 11.5 }}>{` · ${failedSteps} 步失败`}</Text>
+          ) : null}
         </Text>
         <MotiView animate={{ rotate: expanded ? '180deg' : '0deg' }} transition={MotionPresets.springSmooth}>
           <ChevronDown size={14} color={palette.textTertiary} />
         </MotiView>
-      </View>
+      </Pressable>
       {expanded
-        ? steps.map((step) => (
+        ? visibleSteps.map((step) => (
             <View key={step.id} style={styles.stepRow}>
-              <Text style={{ color: step.status === 'done' ? palette.success : palette.warning, fontSize: 11 }}>
+              <Text
+                style={{
+                  color:
+                    step.status === 'done'
+                      ? palette.success
+                      : step.status === 'error'
+                        ? palette.danger
+                        : palette.warning,
+                  fontSize: 11,
+                }}>
                 {step.status === 'done' ? '✓' : step.status === 'error' ? '✕' : '◌'}
               </Text>
               <Text style={{ color: palette.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
-                {step.label}
+                {humanizeToolLabel(step.label)}
               </Text>
               {step.durationMs !== undefined ? (
                 <Text style={{ color: palette.textTertiary, fontSize: 11 }}>
@@ -642,7 +736,24 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
             </View>
           ))
         : null}
-    </Pressable>
+      {expanded && hiddenSteps > 0 ? (
+        <Pressable
+          testID="tool-steps-toggle"
+          hitSlop={6}
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            setShowAllSteps((value) => !value);
+          }}
+          style={styles.stepToggleRow}>
+          <Text style={{ color: palette.primary, fontSize: 12, fontWeight: '600' }}>
+            {showAllSteps ? '收起步骤' : `展开其余 ${hiddenSteps} 步`}
+            {failedSteps > 0 ? (
+              <Text style={{ color: palette.danger }}>{` · ${failedSteps} 步失败`}</Text>
+            ) : null}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
@@ -705,10 +816,6 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
   // Drives the whole visual tiering. The server enforces the same rule, so this
   // is presentation only — it cannot be trusted to be the guard.
   const highRisk = isHighRiskApproval(approval);
-  // The palette carries no soft danger tint, and adding one just for two badges
-  // would touch every theme consumer. A translucent wash of the same hue keeps
-  // the badge readable in both modes.
-  const highRiskTint = highRisk ? `${palette.danger}1A` : palette.warningSoft;
 
   function resolve(next: 'approved' | 'rejected') {
     // Optimistic lock: the first tap wins, so a double tap can never fire twice.
@@ -762,27 +869,27 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
       </MotiView>
     ) : (
     <View
+      testID={highRisk ? 'approval-card-high' : 'approval-card-medium'}
       style={[
         styles.railCard,
         {
           backgroundColor: palette.surface,
-          // High risk gets the danger colour, medium the amber one. The border
-          // is the only thing visible before the card is read, so it has to
-          // carry the difference.
-          borderColor: highRisk ? palette.danger : palette.warning,
+          // Amber marks an external communication that needs a human; a neutral
+          // hairline is enough for a reversible, in-app change.
+          borderColor: highRisk ? palette.warning : palette.border,
         },
       ]}>
       <View style={styles.cardHeaderRow}>
-        <ShieldAlert size={16} color={highRisk ? palette.danger : palette.warning} />
+        <ShieldAlert size={16} color={highRisk ? palette.warning : palette.textSecondary} />
         <Text style={{ color: palette.text, fontSize: 15, fontWeight: '700', flex: 1 }}>{approval.title}</Text>
         <View
           style={[
             styles.tinyTag,
-            { backgroundColor: highRisk ? highRiskTint : palette.warningSoft },
+            { backgroundColor: highRisk ? palette.warningSoft : palette.surfaceAlt },
           ]}>
           <Text
             style={{
-              color: highRisk ? palette.danger : palette.warning,
+              color: highRisk ? palette.warning : palette.textSecondary,
               fontSize: 10.5,
               fontWeight: '600',
             }}>
@@ -794,14 +901,14 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
 
       {highRisk ? (
         // Says out loud why this one is different, before the details table.
-        <View style={[styles.tinyTag, { backgroundColor: highRiskTint, alignSelf: 'flex-start', marginTop: 6 }]}>
-          <Text style={{ color: palette.danger, fontSize: 11, fontWeight: '600' }}>
+        <View style={[styles.tinyTag, { backgroundColor: palette.warningSoft, alignSelf: 'flex-start', marginTop: 6 }]}>
+          <Text style={{ color: palette.warning, fontSize: 11, fontWeight: '600' }}>
             将对外触达他人 · 发出后无法撤回
           </Text>
         </View>
       ) : null}
 
-      <View style={[styles.insetBlock, { backgroundColor: palette.surfaceAlt }]}>
+      <View style={[styles.insetBlock, { backgroundColor: highRisk ? palette.warningSoft : palette.surfaceAlt }]}>
         {/* Full values, never truncated: a phone number cut with an ellipsis is
             exactly the detail the user needs in order to say no. */}
         {approval.details.map((detail) => (
@@ -837,6 +944,7 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
               return (
                 <Pressable
                   key={scope}
+                  testID={scope === 'always' ? 'approval-scope-always' : `approval-scope-${scope}`}
                   onPress={() => {
                     if (scope === approval.selectedScope) return;
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -872,11 +980,12 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
               </Text>
             </Pressable>
             <Pressable
+              testID="approval-confirm-once"
               disabled={submitting !== null}
               onPress={() => resolve('approved')}
               style={[
                 styles.approveButton,
-                { backgroundColor: palette.primary, opacity: submitting ? 0.7 : 1 },
+                { backgroundColor: highRisk ? palette.warning : palette.primary, opacity: submitting ? 0.7 : 1 },
               ]}>
               {submitting === 'approve' ? (
                 <MotiView
@@ -1129,6 +1238,8 @@ export function TranscriptRow({
           onResumed={() => void resolveTakeoverCard({ messageId: item.id, card: item.takeover, resumed: true })}
           onCancelled={() => void resolveTakeoverCard({ messageId: item.id, card: item.takeover, resumed: false })}
         />
+      ) : item.kind === 'permission' ? (
+        <PermissionCard payload={item.permission} />
       ) : item.kind === 'plan' ? (
         <ParallelPlanCard plan={item.plan} />
       ) : item.kind === 'workflow' ? (
@@ -1161,6 +1272,7 @@ const styles = StyleSheet.create({
   pillRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   statusDot: { width: 7, height: 7, borderRadius: 4 },
   stepRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
+  stepToggleRow: { alignSelf: 'flex-start', marginTop: 7, paddingVertical: 1 },
   railCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 20, padding: 14 },
   cardHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   tinyTag: { borderRadius: FlatRadii.pill, paddingHorizontal: 7, paddingVertical: 2 },

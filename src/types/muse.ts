@@ -23,7 +23,10 @@ export type MessageKind =
   | 'choice_card'
   | 'input_card'
   | 'takeover_card'
-  | 'undo_receipt';
+  | 'undo_receipt'
+  // A local guidance card shown when a device tool needs a permission grant.
+  // Never sent by the server; the app appends it when a tool fails.
+  | 'permission_card';
 
 /**
  * Lifecycle shared by every interactive card.
@@ -196,6 +199,29 @@ export interface ArtifactRef {
   goalId?: string;
 }
 
+export type PermissionCardPayload = {
+  permission:
+    | 'location'
+    | 'calendar'
+    | 'health'
+    | 'notifications'
+    | 'accessibility'
+    | 'usage'
+    | 'battery'
+    | 'comms'
+    | 'call_log'
+    | 'photos';
+  title: string;
+  reason: string;
+  status: 'pending' | 'granted' | 'dismissed';
+  /**
+   * The exact call that failed on a missing grant. Only read-only tools are
+   * replayed: a write would skip the approval the original turn never got.
+   */
+  retry?: { tool: string; args: Record<string, unknown>; requiresUserConfirm?: boolean };
+  createdAt: string;
+};
+
 export interface ChatMessage {
   id: string;
   threadId: string;
@@ -241,6 +267,7 @@ export interface ChatMessage {
   choice?: ChoiceCardPayload;
   input?: InputCardPayload;
   takeover?: TakeoverCardPayload;
+  permission?: PermissionCardPayload;
 }
 
 export interface IdeaCard {
@@ -251,6 +278,8 @@ export interface IdeaCard {
   isDaily?: boolean;
   contextHint: string;
   promptToRun: string;
+  /** Set for ideas captured on this device; server ideas may not carry one. */
+  createdAt?: string;
 }
 
 export interface GoalItem {

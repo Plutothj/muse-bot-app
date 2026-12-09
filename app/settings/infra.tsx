@@ -1,0 +1,356 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import * as FileSystem from 'expo-file-system';
+import * as Haptics from 'expo-haptics';
+import * as Sharing from 'expo-sharing';
+import { useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, Text, View } from 'react-native';
+
+import { apiFetch, API_BASE_URL } from '@/src/api/http';
+import {
+  FieldInput,
+  ListRow,
+  PrimaryButton,
+  Segmented,
+  SpecPage,
+  SpecSwitch,
+  SurfaceBlock,
+  TextButton,
+  hairline,
+  useSpecPalette,
+} from '@/src/components/ui/spec';
+import { Typography } from '@/src/theme/tokens';
+import { clearAuthToken, hasAuthToken, loadAuthToken, saveAuthToken } from '@/src/services/authToken';
+import { diagnostics, type DiagnosticEvent } from '@/src/services/diagnostics';
+import { useMuseStore } from '@/src/store/useMuseStore';
+
+/**
+ * 连接器、服务器与诊断 — the three low-frequency engineering panels share one
+ * segmented screen and one form/list vocabulary.
+ */
+
+type Tab = 'connectors' | 'server' | 'diagnostics';
+
+const TABS: ReadonlyArray<{ key: Tab; label: string }> = [
+  { key: 'connectors', label: '连接器' },
+  { key: 'server', label: '服务器' },
+  { key: 'diagnostics', label: '诊断' },
+];
+
+type ConnectorSwitch = { read: boolean; write: boolean };
+type ConnectorMap = Record<string, ConnectorSwitch>;
+
+const CONNECTORS = [
+  { id: 'gmail', name: 'Gmail', group: '沟通与日程' },
+  { id: 'calendar', name: 'Calendar', group: '沟通与日程' },
+  { id: 'notion', name: 'Notion', group: '效率' },
+  { id: 'drive', name: 'Google Drive', group: '效率' },
+  { id: 'health', name: 'Health Connect', group: '健康' },
+] as const;
+
+const LEVEL_LABEL = { debug: 'DEBUG', info: 'INFO', warn: 'WARN', error: 'ERROR' } as const;
+
+export default function InfraScreen() {
+  const palette = useSpecPalette();
+  const params = useLocalSearchParams<{ tab?: Tab }>();
+  const [tab, setTab] = useState<Tab>(
+    params.tab === 'server' || params.tab === 'diagnostics' ? params.tab : 'connectors',
+  );
+
+  return (
+    <SpecPage header={{ left: 'back', title: '系统与诊断' }}>
+      <Segmented items={TABS} value={tab} onChange={setTab} />
+      {tab === 'connectors' ? <ConnectorsPanel /> : tab === 'server' ? <ServerPanel /> : <DiagnosticsPanel />}
+    </SpecPage>
+  );
+}
+
+function ConnectorsPanel() {
+  const palette = useSpecPalette();
+  const client = useQueryClient();
+
+  const { data: connectors = {} } = useQuery({
+    queryKey: ['connectors'],
+    queryFn: async () => {
+      const payload = await apiFetch<{ connectors?: ConnectorMap }>('/v1/connectors');
+      return payload.connectors ?? {};
+    },
+    staleTime: 15_000,
+    retry: 1,
+  });
+
+  const update = useMutation({
+    mutationFn: (input: { id: string; patch: Partial<ConnectorSwitch> }) =>
+      apiFetch<{ connectors: ConnectorMap }>(`/v1/connectors/${input.id}`, {
+        method: 'POST',
+        body: input.patch,
+      }),
+    onMutate: async (input) => {
+      await client.cancelQueries({ queryKey: ['connectors'] });
+      const previous = client.getQueryData<ConnectorMap>(['connectors']) ?? {};
+      const current = previous[input.id] ?? { read: false, write: false };
+      const next: ConnectorSwitch = {
+        read: input.patch.read ?? current.read,
+        write: input.patch.write ?? current.write,
+      };
+      if (next.write) next.read = true;
+      client.setQueryData<ConnectorMap>(['connectors'], { ...previous, [input.id]: next });
+      return { previous };
+    },
+    onError: (error, _input, context) => {
+      if (context?.previous) client.setQueryData(['connectors'], context.previous);
+      Alert.alert('保存失败', error instanceof Error ? error.message : '请稍后再试');
+    },
+    onSuccess: (result) => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      client.setQueryData(['connectors'], result.connectors);
+    },
+  });
+
+  const groups = [...new Set(CONNECTORS.map((item) => item.group))];
+
+  return (
+    <>
+      <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+        读写权限分开控制。允许写入会自动开启读取；敏感内容（验证码、重置密码链接）会被自动过滤。
+      </Text>
+      {groups.map((group) => (
+        <View key={group}>
+          <Text style={{ fontSize: 13, fontWeight: '600', color: palette.textSecondary, marginBottom: 2 }}>
+            {group}
+          </Text>
+          {CONNECTORS.filter((item) => item.group === group).map((item) => {
+            const state = connectors[item.id] ?? { read: false, write: false };
+            return (
+              <View key={item.id}>
+                <ListRow
+                  title={item.name}
+                  description={state.read || state.write ? '已连接' : '未连接'}
+                />
+                <ListRow
+                  title="允许读取"
+                  description="读取邮件、日程与文档内容"
+                  right={
+                    <SpecSwitch
+                      value={state.read}
+                      accessibilityLabel={`${item.name} 读取`}
+                      onChange={(value) => update.mutate({ id: item.id, patch: { read: value } })}
+                    />
+                  }
+                />
+                <ListRow
+                  title="允许写入 / 发送"
+                  description="关闭时只能读取，不能代你发送"
+                  right={
+                    <SpecSwitch
+                      value={state.write}
+                      accessibilityLabel={`${item.name} 写入`}
+                      onChange={(value) => update.mutate({ id: item.id, patch: { write: value } })}
+                    />
+                  }
+                />
+              </View>
+            );
+          })}
+        </View>
+      ))}
+    </>
+  );
+}
+
+function ServerPanel() {
+  const palette = useSpecPalette();
+  const [token, setToken] = useState('');
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    void loadAuthToken().then((value) => setSaved(Boolean(value)));
+  }, []);
+
+  return (
+    <>
+      <SurfaceBlock>
+        <Text style={{ fontSize: 13, fontWeight: '600', color: palette.textSecondary }}>私有服务地址</Text>
+        <Text style={[Typography.rowTitle, { color: palette.textPrimary, marginTop: 2 }]}>
+          {API_BASE_URL.replace(/^https?:\/\//, '')}
+        </Text>
+        <Text style={[Typography.caption, { color: palette.textTertiary, marginTop: 2 }]}>
+          编译时通过 EXPO_PUBLIC_API_URL 指定，运行时不可修改。
+        </Text>
+      </SurfaceBlock>
+
+      <View>
+        <ListRow
+          title="设备配对状态"
+          description="WebSocket 通道与访问令牌"
+          right={
+            <Text style={[Typography.caption, { color: saved ? palette.statusRunning : palette.textTertiary }]}>
+              {saved ? '已设置 Token' : '未设置 Token'}
+            </Text>
+          }
+        />
+        <View style={{ paddingVertical: 12, gap: 8 }}>
+          {hasAuthToken() || saved ? (
+            <TextButton
+              label="清除已保存的 Token"
+              tone="danger"
+              onPress={async () => {
+                await clearAuthToken();
+                setSaved(false);
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+              }}
+            />
+          ) : null}
+          <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+            如果服务端配置了 BOT_API_TOKEN，这里必须填入同样的值，否则所有请求都会返回 401。令牌保存在 Android Keystore。
+          </Text>
+          <FieldInput
+            value={token}
+            onChangeText={setToken}
+            placeholder="粘贴服务端 Token"
+            autoCapitalize="none"
+            autoCorrect={false}
+            secureTextEntry
+          />
+          <PrimaryButton
+            label="保存 Token"
+            disabled={!token.trim()}
+            onPress={async () => {
+              await saveAuthToken(token);
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+              setSaved(true);
+              setToken('');
+              Alert.alert('已保存', '之后的请求都会带上这个 Token。');
+            }}
+          />
+        </View>
+      </View>
+    </>
+  );
+}
+
+function DiagnosticsPanel() {
+  const palette = useSpecPalette();
+  const [events, setEvents] = useState<DiagnosticEvent[]>([]);
+  const [busy, setBusy] = useState(false);
+  const status = useMuseStore((s) => s.status);
+  const messageCount = useMuseStore((s) => s.messages.length);
+  const sideChatCount = useMuseStore((s) => s.sideChats.length);
+
+  const refresh = useCallback(() => setEvents(diagnostics.all().slice().reverse()), []);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  async function exportJson() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const snapshot = {
+        exportedAt: new Date().toISOString(),
+        apiBaseUrl: API_BASE_URL,
+        agentStatus: status,
+        counts: { messages: messageCount, sideChats: sideChatCount, events: events.length },
+        events,
+      };
+      const file = new FileSystem.File(FileSystem.Paths.cache, `muse-diagnostics-${Date.now()}.json`);
+      if (file.exists) file.delete();
+      file.create();
+      file.write(JSON.stringify(snapshot, null, 2));
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(file.uri, { mimeType: 'application/json', dialogTitle: '导出诊断日志' });
+      } else {
+        Alert.alert('已保存', file.uri);
+      }
+    } catch (error) {
+      Alert.alert('导出失败', error instanceof Error ? error.message : '请稍后再试');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <SurfaceBlock>
+        <Text style={{ fontSize: 13, fontWeight: '600', color: palette.textSecondary }}>本机快照</Text>
+        <Text style={[Typography.caption, { color: palette.textSecondary, marginTop: 4 }]}>
+          消息 {messageCount} 条 · 对话 {sideChatCount} 个 · 事件 {events.length} 条
+        </Text>
+        <Text style={[Typography.caption, { color: palette.textTertiary, marginTop: 2 }]}>
+          仅保存在本机，导出后可发给开发者排查问题。
+        </Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16, marginTop: 10 }}>
+          <TextButton label={busy ? '导出中…' : '导出 JSON'} onPress={() => void exportJson()} />
+          <TextButton
+            label="清空"
+            tone="danger"
+            onPress={() =>
+              Alert.alert('清空诊断日志？', '只删除本机记录，不影响云端。', [
+                { text: '取消', style: 'cancel' },
+                {
+                  text: '清空',
+                  style: 'destructive',
+                  onPress: () => {
+                    diagnostics.clear();
+                    refresh();
+                  },
+                },
+              ])
+            }
+          />
+        </View>
+      </SurfaceBlock>
+
+      {events.length === 0 ? (
+        <View style={{ paddingVertical: 40, gap: 4 }}>
+          <Text style={[Typography.rowTitle, { color: palette.textPrimary }]}>还没有记录到事件</Text>
+          <Text style={[Typography.caption, { color: palette.textSecondary }]}>正常使用一会儿再回来查看</Text>
+        </View>
+      ) : (
+        <View>
+          {events.slice(0, 60).map((event, index) => {
+            const tone =
+              event.level === 'error'
+                ? palette.statusDanger
+                : event.level === 'warn'
+                  ? palette.statusWarning
+                  : palette.textTertiary;
+            return (
+              <View
+                key={`${event.at}-${index}`}
+                style={{
+                  paddingVertical: 10,
+                  borderBottomWidth: index === Math.min(events.length, 60) - 1 ? 0 : hairline,
+                  borderBottomColor: palette.borderSubtle,
+                }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={{ fontSize: 10.5, fontWeight: '700', color: tone }}>
+                    {LEVEL_LABEL[event.level]}
+                  </Text>
+                  <Text style={[Typography.caption, { color: palette.textTertiary }]}>{event.scope}</Text>
+                  <Text style={[Typography.caption, { color: palette.textTertiary, marginLeft: 'auto' }]}>
+                    {event.at.slice(11, 19)}
+                  </Text>
+                </View>
+                <Text
+                  selectable
+                  style={[Typography.caption, { color: palette.textPrimary, marginTop: 3 }]}>
+                  {event.message}
+                </Text>
+                {event.data !== undefined ? (
+                  <Text
+                    selectable
+                    numberOfLines={2}
+                    style={{ fontSize: 11, color: palette.textTertiary, marginTop: 2 }}>
+                    {JSON.stringify(event.data).slice(0, 400)}
+                  </Text>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+      )}
+    </>
+  );
+}

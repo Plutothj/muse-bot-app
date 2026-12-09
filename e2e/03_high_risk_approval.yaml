@@ -1,0 +1,25 @@
+appId: com.anonymous.museapp
+---
+# High-risk approval: the card must offer only "once"; "always" must not exist
+# anywhere on the surface, and approving resolves the card.
+- openLink: "museapp://"
+- tapOn:
+    id: "composer-input"
+- inputText: "给测试联系人发短信说 E2E 验证通过"
+- tapOn:
+    id: "composer-send"
+
+- extendedWaitUntil:
+    visible:
+      id: "approval-card-high"
+    timeout: 20000
+
+- assertNotVisible:
+    id: "approval-scope-always"
+
+- tapOn:
+    id: "approval-confirm-once"
+
+- extendedWaitUntil:
+    visible: "已批准"
+    timeout: 10000
