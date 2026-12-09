@@ -14,7 +14,7 @@ class MuseAgentModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("MuseAndroidAgent")
 
-    Events("onNativeLocationUpdate")
+    Events("onNativeLocationUpdate", "onNativeMotionUpdate")
 
     AsyncFunction("hasNotificationAccess") {
       MuseNotificationListener.isEnabled(appContext.reactContext)
@@ -244,6 +244,38 @@ class MuseAgentModule : Module() {
       true
     }
 
+    // --- Hardware Sensor Hub motion & posture sensing ---------------------
+    AsyncFunction("startNativeMotionMonitor") {
+      NativeMotionSensor.startMotionMonitor(appContext.reactContext) { update ->
+        try {
+          sendEvent("onNativeMotionUpdate", update)
+        } catch (_: Throwable) {
+        }
+      }
+    }
+
+    AsyncFunction("stopNativeMotionMonitor") {
+      NativeMotionSensor.stopMotionMonitor()
+      true
+    }
+
+    AsyncFunction("getNativeMotionSnapshot") {
+      NativeMotionSensor.getMotionSnapshot(appContext.reactContext)
+    }
+
+    AsyncFunction("sampleForegroundPosture") { promise: Promise ->
+      NativeMotionSensor.sampleForegroundPosture(appContext.reactContext, promise)
+    }
+
+    // --- Device compute health & streaming SHA-256 (On-Device AI) ---------
+    AsyncFunction("getDeviceComputeHealth") {
+      DeviceComputeHealth.getComputeHealth(appContext.reactContext)
+    }
+
+    AsyncFunction("sha256File") { rawPath: String ->
+      DeviceComputeHealth.sha256File(rawPath)
+    }
+
     AsyncFunction("openHealthConnect") {
       HealthConnectBridge.openInstallPage(appContext.reactContext)
     }
@@ -380,6 +412,7 @@ class MuseAgentModule : Module() {
 
     OnDestroy {
       AndroidLocationProvider.stopWatch()
+      NativeMotionSensor.stopMotionMonitor()
       CallStateObserver.stop(appContext.reactContext)
     }
   }

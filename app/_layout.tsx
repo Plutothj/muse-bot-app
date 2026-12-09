@@ -4,10 +4,11 @@ import { BottomSheetModalProvider } from '@gorhom/bottom-sheet';
 import { PortalHost } from '@rn-primitives/portal';
 import { ThemeProvider } from '@react-navigation/native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Stack, usePathname } from 'expo-router';
+import { Stack, router, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useMemo, useState } from 'react';
+import { AppState } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 
@@ -19,7 +20,7 @@ import { LaunchOverlay } from '@/src/components/LaunchOverlay';
 import { ComposerUiProvider } from '@/src/components/chat/composer/ComposerUi';
 import { GlobalSheetsProvider } from '@/src/components/sheets/GlobalSheets';
 import { FlatThemeProvider } from '@/src/theme/flat';
-import { setAuthTokenProvider } from '@/src/api/http';
+import { apiFetch, setAuthTokenProvider } from '@/src/api/http';
 import { useAgentStatusPolling } from '@/src/services/agentStatus';
 import { getCachedToken, loadAuthToken } from '@/src/services/authToken';
 import { diagnostics } from '@/src/services/diagnostics';
@@ -40,13 +41,21 @@ import { connectDeviceChannel } from '@/src/services/context/DeviceChannel';
 import { startContextSync } from '@/src/services/context/ContextSync';
 import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher';
 import { dropPendingCall, takePendingCall } from '@/src/services/context/pendingDeviceCalls';
-import { onApprovalAction, onChatReplyTap, registerApprovalCategory } from '@/src/notifications';
+import {
+  registerApprovalCategory,
+  subscribeNotificationResponses,
+} from '@/src/notifications';
+import { dismissNotification } from '@/src/services/notifications/present';
+import { showToast } from '@/src/services/toast';
 import {
   resumeMessage,
   startResumeOnForeground,
   stopResumeOnForeground,
 } from '@/src/services/chatResume';
-import { resolveCloudApproval } from '@/src/services/context/resolveCloudApproval';
+import {
+  resolveCloudApproval,
+  syncPendingApprovalsFromServer,
+} from '@/src/services/context/resolveCloudApproval';
 import { registerApprovalOutcomeHandler, useMuseStore } from '@/src/store/useMuseStore';
 import { loadOnboarding } from '@/src/store/useOnboardingStore';
 
@@ -129,7 +138,20 @@ export default function RootLayout() {
           // Non-fatal.
         }
         await refreshLocationIfMoved(true);
+        await syncPendingApprovalsFromServer();
       })();
+    });
+
+    // Re-sync pending approvals whenever returning to foreground so any
+    // approvals created while backgrounded or offline surface immediately.
+    let lastAppState = AppState.currentState;
+    const approvalSyncSub = AppState.addEventListener('change', (nextState) => {
+      const cameActive =
+        (lastAppState === 'background' || lastAppState === 'inactive') && nextState === 'active';
+      lastAppState = nextState;
+      if (cameActive) {
+        void syncPendingApprovalsFromServer();
+      }
     });
 
     // Global JS error capture. Without this the diagnostics console only ever
@@ -173,36 +195,57 @@ export default function RootLayout() {
       void dispatchDeviceTool({ ...call, requiresUserConfirm: true });
     });
 
-    // Lock-screen approval: resolve the card the notification actually came
-    // from. Without an id there is nothing to resolve — previously this was
-    // hardcoded to 'a1', so the button silently did nothing for real cards.
-    const subscription = onApprovalAction((action, approvalId) => {
-      if (!approvalId) {
-        console.warn('[approval] notification action had no approvalId');
-        return;
-      }
-      useMuseStore.getState().setApprovalStatus(
-        approvalId,
-        action === 'approve' ? 'approved' : 'rejected',
-      );
+    // Unified notification-tray interaction handler (live + cold-start):
+    // - approve / reject: resolves card & notifies cloud;
+    // - review (high-risk tap): opens chat & focuses thread so user sees full details;
+    // - chat_reply tap: opens thread & resumes the reply;
+    // - snooze_30m / mute_type: tunes the cloud Silence Gate directly from the shade.
+    const notificationSub = subscribeNotificationResponses({
+      onApproval: ({ action, approvalId, threadId }) => {
+        if (action === 'review') {
+          if (threadId) useMuseStore.getState().setActiveThread(threadId);
+          void syncPendingApprovalsFromServer();
+          router.push('/' as never);
+          return;
+        }
+        useMuseStore
+          .getState()
+          .setApprovalStatus(approvalId, action === 'approve' ? 'approved' : 'rejected');
+      },
+      onChatReply: ({ threadId, messageId }) => {
+        if (threadId) useMuseStore.getState().setActiveThread(threadId);
+        router.push('/' as never);
+        if (messageId) {
+          void resumeMessage(messageId).catch(() => undefined);
+        }
+      },
+      onProactive: ({ action, eventType, title, body, threadId, notificationId }) => {
+        if (action === 'open') {
+          if (threadId) useMuseStore.getState().setActiveThread(threadId);
+          router.push('/' as never);
+          return;
+        }
+        if (notificationId) void dismissNotification(notificationId);
+        void authReady
+          .finally(() =>
+            apiFetch('/v1/proactive/feedback', {
+              method: 'POST',
+              body: { action, eventType, title, body },
+              timeoutMs: 8_000,
+            }),
+          )
+          .then(() => {
+            showToast(action === 'snooze_30m' ? '已延后 30 分钟提醒' : '已减少此类主动提醒');
+          })
+          .catch(() => undefined);
+      },
     });
 
-    // A reply that finished while we were backgrounded is announced by
-    // `chat_reply_ready` and queued by the socket handler. This drains the queue
-    // when the user returns, so tapping the banner leads to the actual message
-    // rather than a thread that looks unanswered.
     startResumeOnForeground();
 
-    // Tapping the banner is the other path in: the AppState listener above only
-    // fires on a foreground transition, which a cold start from the notification
-    // tray never produces.
-    const chatReplySubscription = onChatReplyTap((_threadId, messageId) => {
-      void resumeMessage(messageId).catch(() => undefined);
-    });
-
     return () => {
-      subscription.remove();
-      chatReplySubscription.remove();
+      notificationSub.remove();
+      approvalSyncSub.remove();
       stopResumeOnForeground();
       stopContextSync();
     };

@@ -2,6 +2,8 @@ import { useShareIntent } from 'expo-share-intent';
 import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 
+import { localAIEngine, type IdeaTriageResult } from '@/src/ai/local/localAIEngine';
+import { useLocalModelStore } from '@/src/ai/local/modelManager';
 import { recognizeTextFromUri } from '@/src/services/device/nativeAgent';
 import { analyzeShared, type SharedAnalysis } from './shareAnalysis';
 import { useContextStore } from '@/src/store/useContextStore';
@@ -136,12 +138,41 @@ export async function enrichIntakeWithOcr(intake: SharedIntake): Promise<SharedI
 
   // Reclassify with the OCR text: an image that arrived as `image` may actually
   // be a receipt, boarding pass or delivery notice.
-  const analysis = analyzeShared({
+  let analysis = analyzeShared({
     text,
     fileName: image.name,
     mimeType: image.mimeType,
     type: 'media',
   });
+
+  // If deterministic patterns didn't specialize the image and the user enabled
+  // local OCR preprocessing with an installed SLM, run fast local triage.
+  if (
+    (analysis.kind === 'image' || analysis.kind === 'text') &&
+    useLocalModelStore.getState().preprocess.enableShareOcrPreprocess
+  ) {
+    try {
+      const gate = await localAIEngine.canRunLocalSLM();
+      if (gate.ok) {
+        const triaged = await localAIEngine.runStructuredTask<IdeaTriageResult>(
+          'idea_triage',
+          text.slice(0, 600),
+          { preferLocal: true, allowCloudFallback: false, timeoutMs: 4_500 },
+        );
+        if (triaged.engine === 'slm' && triaged.data?.title) {
+          analysis = {
+            ...analysis,
+            label: triaged.data.title,
+            suggestedPrompt: `帮我处理截图里的「${triaged.data.title}」${
+              triaged.data.dueHint ? `（时间：${triaged.data.dueHint}）` : ''
+            }`,
+          };
+        }
+      }
+    } catch {
+      // Keep deterministic analysis on any failure.
+    }
+  }
   const route: 'text' | 'image' =
     text.length >= OCR_TEXT_DENSE_MIN_CHARS || TEXT_DENSE_KINDS.has(analysis.kind)
       ? 'text'

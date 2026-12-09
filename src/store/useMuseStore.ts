@@ -110,7 +110,12 @@ type MuseState = {
   setWorkflowEnabledLocal: (id: string, enabled: boolean) => void;
   setApprovalStatus: (approvalId: string, status: 'approved' | 'rejected') => void;
   /** Applies a decision that another surface (e.g. the cloud) already made. */
-  applyRemoteApprovalStatus: (approvalId: string, status: 'approved' | 'rejected') => void;
+  applyRemoteApprovalStatus: (
+    approvalId: string,
+    status: 'approved' | 'rejected' | 'expired',
+  ) => void;
+  /** Reverts an optimistic decision if the cloud resolve request failed. */
+  revertApprovalPending: (approvalId: string) => void;
   setApprovalScope: (approvalId: string, scope: ApprovalPayload['selectedScope']) => void;
   updatePermissionCard: (messageId: string, patch: Partial<PermissionCardPayload>) => void;
   revokePermission: (id: string) => void;
@@ -288,16 +293,17 @@ export const useMuseStore = create<MuseState>()(
           workflows: state.workflows.map((item) => (item.id === id ? { ...item, enabled } : item)),
         })),
       setApprovalStatus: (approvalId, approvalStatus) => {
+        let updated: ChatMessage | null = null;
         set((state) => {
           const wasPending = state.messages.some(
             (message) =>
               message.approval?.approvalId === approvalId && message.approval.status === 'pending',
           );
-          const messages = state.messages.map((message) =>
-            message.approval?.approvalId === approvalId
-              ? { ...message, approval: { ...message.approval, status: approvalStatus } }
-              : message,
-          );
+          const messages = state.messages.map((message) => {
+            if (message.approval?.approvalId !== approvalId) return message;
+            updated = { ...message, approval: { ...message.approval, status: approvalStatus } };
+            return updated;
+          });
           const pendingApprovalCount = wasPending
             ? Math.max(0, state.status.pendingApprovalCount - 1)
             : state.status.pendingApprovalCount;
@@ -306,8 +312,6 @@ export const useMuseStore = create<MuseState>()(
             status: {
               ...state.status,
               pendingApprovalCount,
-              // Another card may still be waiting; only the last one falls back
-              // to the run's own state.
               state:
                 pendingApprovalCount > 0
                   ? 'waiting_approval'
@@ -323,20 +327,22 @@ export const useMuseStore = create<MuseState>()(
             },
           };
         });
+        if (updated) persistMessage(updated);
         // Fire after state is committed so the handler can read the new status.
         approvalOutcomeHandler?.(approvalId, approvalStatus);
       },
       applyRemoteApprovalStatus: (approvalId, approvalStatus) => {
+        let updated: ChatMessage | null = null;
         set((state) => {
           const wasPending = state.messages.some(
             (message) =>
               message.approval?.approvalId === approvalId && message.approval.status === 'pending',
           );
-          const messages = state.messages.map((message) =>
-            message.approval?.approvalId === approvalId
-              ? { ...message, approval: { ...message.approval, status: approvalStatus } }
-              : message,
-          );
+          const messages = state.messages.map((message) => {
+            if (message.approval?.approvalId !== approvalId) return message;
+            updated = { ...message, approval: { ...message.approval, status: approvalStatus } };
+            return updated;
+          });
           const pendingApprovalCount = wasPending
             ? Math.max(0, state.status.pendingApprovalCount - 1)
             : state.status.pendingApprovalCount;
@@ -348,12 +354,45 @@ export const useMuseStore = create<MuseState>()(
               ...(state.status.state === 'waiting_approval' && pendingApprovalCount === 0
                 ? {
                     state: approvalStatus === 'approved' ? ('working' as const) : ('idle' as const),
-                    statusText: approvalStatus === 'approved' ? '已批准，继续执行' : '操作已取消',
+                    statusText:
+                      approvalStatus === 'approved'
+                        ? '已批准，继续执行'
+                        : approvalStatus === 'expired'
+                          ? '审批已过期'
+                          : '操作已取消',
                   }
                 : {}),
             },
           };
         });
+        if (updated) persistMessage(updated);
+      },
+      revertApprovalPending: (approvalId) => {
+        let updated: ChatMessage | null = null;
+        set((state) => {
+          const exists = state.messages.some(
+            (message) => message.approval?.approvalId === approvalId,
+          );
+          if (!exists) return state;
+          const messages = state.messages.map((message) => {
+            if (message.approval?.approvalId !== approvalId) return message;
+            updated = { ...message, approval: { ...message.approval, status: 'pending' } };
+            return updated;
+          });
+          const pendingApprovalCount = messages.filter(
+            (m) => m.approval?.status === 'pending',
+          ).length;
+          return {
+            messages,
+            status: {
+              ...state.status,
+              pendingApprovalCount,
+              state: pendingApprovalCount > 0 ? 'waiting_approval' : state.status.state,
+              statusText: pendingApprovalCount > 0 ? '等待你的批准' : state.status.statusText,
+            },
+          };
+        });
+        if (updated) persistMessage(updated);
       },
       setApprovalScope: (approvalId, scope) =>
         set((state) => ({

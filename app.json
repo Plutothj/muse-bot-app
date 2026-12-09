@@ -82,6 +82,12 @@
       "expo-audio",
       "expo-speech-recognition",
       "./modules/muse-android-agent/app.plugin.js",
+      [
+        "llama.rn",
+        {
+          "enableOpenCLAndHexagon": true
+        }
+      ],
       "./plugins/withWindowsCmakeFix.js",
       [
         "expo-build-properties",

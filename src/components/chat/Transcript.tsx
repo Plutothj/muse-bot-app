@@ -18,7 +18,7 @@ import {
 } from 'lucide-react-native';
 import { AnimatePresence, MotiView } from 'moti';
 import Animated, { LinearTransition } from 'react-native-reanimated';
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Image,
@@ -39,6 +39,8 @@ import { ConfirmationMark } from '@/src/components/animations/ConfirmationMark';
 import { MarkdownBody } from '@/src/components/chat/MarkdownBody';
 import { speakBriefing } from '@/src/services/device/deviceActions';
 import { humanizeToolLabel } from '@/src/services/toolLabels';
+import { apiFetch } from '@/src/api/http';
+import { showToast } from '@/src/services/toast';
 import { restorePII } from '@/src/ai/local/piiRedaction';
 import { ParallelPlanCard } from '@/src/components/chat/ParallelPlanCard';
 import { ChoiceCard } from '@/src/components/chat/ChoiceCard';
@@ -818,6 +820,13 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
   const setApprovalScope = useMuseStore((s) => s.setApprovalScope);
   const [submitting, setSubmitting] = useState<'approve' | 'reject' | null>(null);
   const resolved = approval.status !== 'pending';
+  // If a failed network resolve reverted the card back to `pending`, clear the
+  // local button lock so the user can retry cleanly.
+  useEffect(() => {
+    if (approval.status === 'pending' && submitting !== null) {
+      setSubmitting(null);
+    }
+  }, [approval.status, submitting]);
   // Drives the whole visual tiering. The server enforces the same rule, so this
   // is presentation only — it cannot be trusted to be the guard.
   const highRisk = isHighRiskApproval(approval);
@@ -864,7 +873,13 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
         <ConfirmationMark
           kind={approval.status === 'approved' ? 'success' : 'error'}
           size={22}
-          color={approval.status === 'approved' ? palette.success : palette.danger}
+          color={
+            approval.status === 'approved'
+              ? palette.success
+              : approval.status === 'expired'
+                ? palette.warning
+                : palette.danger
+          }
         />
         <Text
           numberOfLines={1}
@@ -873,11 +888,20 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
         </Text>
         <Text
           style={{
-            color: approval.status === 'approved' ? palette.success : palette.danger,
+            color:
+              approval.status === 'approved'
+                ? palette.success
+                : approval.status === 'expired'
+                  ? palette.warning
+                  : palette.danger,
             fontSize: 12,
             fontWeight: '600',
           }}>
-          {approval.status === 'approved' ? '已批准' : '已拒绝'}
+          {approval.status === 'approved'
+            ? '已批准'
+            : approval.status === 'expired'
+              ? '已过期'
+              : '已拒绝'}
         </Text>
       </MotiView>
     ) : (
@@ -1138,6 +1162,85 @@ function MessageMenu({
   );
 }
 
+function ProactiveBubble({
+  text,
+  source,
+  palette,
+}: {
+  text: string;
+  source?: string;
+  palette: FlatColorScheme;
+}) {
+  const [feedback, setFeedback] = useState<'helpful' | 'mute_type' | null>(null);
+
+  function sendFeedback(action: 'helpful' | 'mute_type') {
+    if (feedback) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setFeedback(action);
+    void apiFetch('/v1/proactive/feedback', {
+      method: 'POST',
+      body: { action, eventType: source, body: text },
+      timeoutMs: 8_000,
+    }).catch(() => undefined);
+    showToast(action === 'helpful' ? '已记住：这类提醒对你有帮助' : '已调低此类主动提醒频率');
+  }
+
+  return (
+    <AgentRow>
+      <Text style={{ color: palette.primary, fontSize: 10.5, fontWeight: '700', marginBottom: 4 }}>
+        ✨ 主动提醒{source ? ` · ${source}` : ''}
+      </Text>
+      <View style={[styles.bubble, { backgroundColor: palette.bubbleAgent }]}>
+        <Text
+          style={{
+            color: palette.bubbleAgentText,
+            fontSize: 15.5,
+            lineHeight: 23.5,
+            includeFontPadding: false,
+          }}>
+          {restorePII(text)}
+        </Text>
+      </View>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 6 }}>
+        {feedback ? (
+          <Text style={{ color: palette.textTertiary, fontSize: 11.5 }}>
+            {feedback === 'helpful' ? '已记录偏好 · 保持此类提醒' : '已记住 · 后续减少打扰'}
+          </Text>
+        ) : (
+          <>
+            <Pressable
+              hitSlop={6}
+              onPress={() => sendFeedback('helpful')}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+                backgroundColor: palette.surfaceAlt,
+              }}>
+              <Text style={{ color: palette.textSecondary, fontSize: 11.5, fontWeight: '500' }}>
+                有用
+              </Text>
+            </Pressable>
+            <Pressable
+              hitSlop={6}
+              onPress={() => sendFeedback('mute_type')}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+                backgroundColor: palette.surfaceAlt,
+              }}>
+              <Text style={{ color: palette.textTertiary, fontSize: 11.5, fontWeight: '500' }}>
+                少提醒这类
+              </Text>
+            </Pressable>
+          </>
+        )}
+      </View>
+    </AgentRow>
+  );
+}
+
 export function TranscriptRow({
   item,
   palette,
@@ -1195,16 +1298,7 @@ export function TranscriptRow({
   }
 
   if (item.kind === 'proactive') {
-    return (
-      <AgentRow>
-        <Text style={{ color: palette.primary, fontSize: 10.5, fontWeight: '700', marginBottom: 4 }}>
-          ✨ 主动提醒{item.source ? ` · ${item.source}` : ''}
-        </Text>
-        <View style={[styles.bubble, { backgroundColor: palette.bubbleAgent }]}>
-          <Text style={{ color: palette.bubbleAgentText, fontSize: 15.5, lineHeight: 23.5, includeFontPadding: false }}>{restorePII(item.text)}</Text>
-        </View>
-      </AgentRow>
-    );
+    return <ProactiveBubble text={item.text} source={item.source} palette={palette} />;
   }
 
   return (

@@ -13,6 +13,8 @@ import {
 } from '@/src/components/ui/spec';
 import { apiFetch } from '@/src/api/http';
 import { displayNameOf, useMemoryFacts } from '@/src/hooks/useDisplayName';
+import { useLocalModelStore } from '@/src/ai/local/modelManager';
+import { getModelSpec } from '@/src/ai/local/modelCatalog';
 import { useContextStore } from '@/src/store/useContextStore';
 import { loadOnboarding } from '@/src/store/useOnboardingStore';
 import { Typography } from '@/src/theme/tokens';
@@ -46,6 +48,8 @@ export default function SettingsScreen() {
   const device = Device.modelName ?? 'Android';
   const precision = useContextStore((s) => s.settings.locationPrecision);
   const proactivity = useContextStore((s) => s.proactivity);
+  const activeSlmId = useLocalModelStore((s) => s.activeSlmId);
+  const activeSlmLabel = activeSlmId ? (getModelSpec(activeSlmId)?.shortName ?? '已安装') : '仅 L0 规则';
 
   const { data: usage } = useQuery({
     queryKey: ['usage'],
@@ -155,6 +159,19 @@ export default function SettingsScreen() {
             </View>
           }
           onPress={() => router.push('/settings/places' as never)}
+        />
+        <ListRow
+          title="端侧隐私 AI 中心"
+          description="下载与管理本机预处理小模型（Qwen3 / 向量 / OCR）"
+          right={
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+                {activeSlmLabel}
+              </Text>
+              <ChevronRight size={16} color={palette.textTertiary} />
+            </View>
+          }
+          onPress={() => router.push('/settings/local-ai' as never)}
         />
         <ListRow
           title="系统权限中心"

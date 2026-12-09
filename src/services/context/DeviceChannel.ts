@@ -47,6 +47,10 @@ class DeviceChannel {
     this.listeners.forEach((listener) => listener(next));
   }
 
+  getState(): ChannelState {
+    return this.state;
+  }
+
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
     listener(this.state);
@@ -278,6 +282,10 @@ export function connectDeviceChannel(): void {
 
 export function disconnectDeviceChannel(): void {
   deviceChannel.disconnect();
+}
+
+export function isDeviceChannelConnected(): boolean {
+  return deviceChannel.getState() === 'open';
 }
 
 /** Dev helper: run a device tool locally to verify the dispatcher wiring. */

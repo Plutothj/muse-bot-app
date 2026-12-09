@@ -18,6 +18,7 @@ import {
 import { apiFetch } from '@/src/api/http';
 import { Typography } from '@/src/theme/tokens';
 import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher';
+import { probeCurrentPosture, syncMotionSnapshot } from '@/src/services/context/MotionTracker';
 import { wgs84ToGcj02 } from '@/src/services/context/geo';
 import { refreshLocationIfMoved } from '@/src/services/context/locationRefresher';
 import { diagnoseLocation } from '@/src/services/device/liveSensors';
@@ -93,6 +94,8 @@ export default function SensingScreen() {
   const [nativeLocState, setNativeLocState] = useState<NativeLocationProvidersState | null>(null);
   const [locTesting, setLocTesting] = useState(false);
   const [locDiag, setLocDiag] = useState<string | null>(null);
+  const [postureText, setPostureText] = useState<string | null>(null);
+  const [postureTesting, setPostureTesting] = useState(false);
 
   const refreshLocStatus = useCallback(async () => {
     const [perm, providers] = await Promise.all([
@@ -375,6 +378,49 @@ export default function SensingScreen() {
             />
           ) : null}
         </View>
+      </SurfaceBlock>
+
+      {/* Low-Power Motion, Audio & Foreground Posture Card */}
+      <SurfaceBlock style={{ gap: 6 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <StatusDot tone={settings.motion ? 'ok' : 'muted'} />
+            <Text style={{ fontSize: 13.5, fontWeight: '600', color: palette.textPrimary }}>
+              状态感知：{snapshot.motion?.currentActivity ?? 'unknown'} · {snapshot.motion?.todaySteps ?? 0} 步
+            </Text>
+          </View>
+          <TextButton
+            label={postureTesting ? '采样中…' : '实测姿态'}
+            disabled={postureTesting}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setPostureTesting(true);
+              void Promise.all([syncMotionSnapshot(), probeCurrentPosture()])
+                .then(([motion, posture]) => {
+                  const map: Record<string, string> = {
+                    desk_still: '桌面平放静止',
+                    handheld_still: '手持静止',
+                    handheld_active: '手持微动/使用中',
+                    moving_rhythmic: '行进或乘车震动中',
+                    screen_off: '息屏保护未采样',
+                    unavailable: '设备不支持加速度计',
+                  };
+                  const label = map[posture.posture] ?? posture.posture;
+                  setPostureText(
+                    `${motion.message} · 姿态=${label}${posture.stdDev !== undefined ? `（抖动 ${posture.stdDev}）` : ''}`,
+                  );
+                })
+                .finally(() => setPostureTesting(false));
+            }}
+          />
+        </View>
+        <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+          硬件协处理器计步 + 显著运动触发（后台绝不轮询加速度计省电）；音频路由：
+          {snapshot.device.audioOutput} · 久坐 {snapshot.motion?.sedentaryMinutes ?? 0} 分钟
+        </Text>
+        {postureText ? (
+          <Text style={[Typography.caption, { color: palette.textTertiary }]}>{postureText}</Text>
+        ) : null}
       </SurfaceBlock>
 
       <View>

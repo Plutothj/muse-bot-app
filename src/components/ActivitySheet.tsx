@@ -5,11 +5,15 @@ import {
 } from '@gorhom/bottom-sheet';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
-import { forwardRef, useState } from 'react';
-import { Alert, Text, View } from 'react-native';
+import { router } from 'expo-router';
+import { forwardRef, useEffect, useState } from 'react';
+import { Alert, Pressable, Text, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
+import { restorePII } from '@/src/ai/local/piiRedaction';
+import { syncPendingApprovalsFromServer } from '@/src/services/context/resolveCloudApproval';
 import { showToast } from '@/src/services/toast';
+import { useMuseStore } from '@/src/store/useMuseStore';
 import {
   Segmented,
   StatusDot,
@@ -54,6 +58,16 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
   const [tab, setTab] = useState<Tab>('activity');
   const [revoking, setRevoking] = useState<string | null>(null);
   const client = useQueryClient();
+  const messages = useMuseStore((s) => s.messages);
+  const setApprovalStatus = useMuseStore((s) => s.setApprovalStatus);
+  const setActiveThread = useMuseStore((s) => s.setActiveThread);
+  const pendingApprovals = messages.filter(
+    (m) => m.kind === 'approval_request' && m.approval?.status === 'pending',
+  );
+
+  useEffect(() => {
+    void syncPendingApprovalsFromServer();
+  }, [tab]);
 
   const { data: permissions = [] } = useQuery({
     queryKey: ['standing-permissions'],
@@ -167,6 +181,90 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
 
         {tab === 'activity' ? (
           <View>
+            {pendingApprovals.length > 0 ? (
+              <View style={{ marginTop: 8, marginBottom: 12 }}>
+                <Text
+                  style={{
+                    fontSize: 13,
+                    fontWeight: '600',
+                    color: palette.statusWarning,
+                    marginBottom: 4,
+                  }}>
+                  待你批准（{pendingApprovals.length}）
+                </Text>
+                {pendingApprovals.map((msg) => {
+                  const approval = msg.approval!;
+                  const highRisk =
+                    approval.riskLevel === 'high' || String(approval.actionType) === 'payment';
+                  return (
+                    <View
+                      key={approval.approvalId}
+                      style={{
+                        paddingVertical: 12,
+                        borderBottomWidth: hairline,
+                        borderBottomColor: palette.borderSubtle,
+                        gap: 6,
+                      }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <StatusDot tone={highRisk ? 'warn' : 'accent'} />
+                        <Text
+                          style={{
+                            flex: 1,
+                            fontSize: 14.5,
+                            fontWeight: '600',
+                            color: palette.textPrimary,
+                          }}
+                          numberOfLines={1}>
+                          {restorePII(approval.title)}
+                        </Text>
+                        <Text style={[Typography.caption, { color: highRisk ? palette.statusWarning : palette.textTertiary }]}>
+                          {highRisk ? '高风险' : '需审批'}
+                        </Text>
+                      </View>
+                      <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+                        {restorePII(approval.serviceName)}
+                        {approval.details[0]
+                          ? ` · ${restorePII(approval.details[0].label)}：${restorePII(approval.details[0].value)}`
+                          : ''}
+                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 2 }}>
+                        <TextButton
+                          label="拒绝"
+                          tone="danger"
+                          onPress={() => {
+                            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                            setApprovalStatus(approval.approvalId, 'rejected');
+                          }}
+                        />
+                        {highRisk ? (
+                          <Pressable
+                            onPress={() => {
+                              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                              setActiveThread(msg.threadId);
+                              if (ref && typeof ref !== 'function') ref.current?.dismiss();
+                              router.push('/' as never);
+                            }}>
+                            <Text style={{ fontSize: 13.5, fontWeight: '600', color: palette.statusWarning }}>
+                              去对话核对详情
+                            </Text>
+                          </Pressable>
+                        ) : (
+                          <TextButton
+                            label="批准执行"
+                            tone="accent"
+                            onPress={() => {
+                              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                              setApprovalStatus(approval.approvalId, 'approved');
+                            }}
+                          />
+                        )}
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
+
             {runs.length === 0 ? (
               <Text style={{ fontSize: 13, color: palette.textTertiary, paddingVertical: 16 }}>
                 当前没有运行中的任务

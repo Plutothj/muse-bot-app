@@ -241,7 +241,12 @@ export async function syncDeviceSnapshot(
   if (state.settings.motion && !state.settings.hiddenMode) {
     try {
       const motion = await syncMotionSnapshot();
-      if (motion.ok) Object.assign(patch, motion.patch);
+      if (motion.ok) {
+        if (motion.patch.motion) patch.motion = motion.patch.motion;
+        if (motion.patch.device?.audioOutput && patch.device) {
+          patch.device = { ...patch.device, audioOutput: motion.patch.device.audioOutput };
+        }
+      }
     } catch (error) {
       console.warn('[sensorHub] motion sync failed', error);
     }

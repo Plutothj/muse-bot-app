@@ -2,19 +2,22 @@ import { useEffect } from 'react';
 import { AppState, Platform } from 'react-native';
 
 import { extractL0, type L0Extraction } from '@/src/ai/local/l0Extractors';
+import { localAIEngine } from '@/src/ai/local/localAIEngine';
 import { upsertLocalNotifications, type LocalNotificationRecord } from '@/src/db/localNotifications';
 import { hasNotificationAccess, listRecentNotifications } from '@/src/services/device/nativeAgent';
 
 /**
- * Foreground L0 ingestion for the notification shade.
+ * Foreground L0 + L2 on-device ingestion for the notification shade.
  *
  * The native listener keeps a short in-memory window of recent notifications;
- * this hook drains it while the app is alive and writes only the extracted
- * fields to local SQLite. Raw text is never queued for cloud sync.
+ * this hook drains it while the app is alive and routes each item through:
+ *   1. L0 regex (< 2ms): OTP, standard parcel codes, bills, flights, promo filter.
+ *   2. L2 local SLM (`Qwen3 0.6B`, when installed & enabled): extracts
+ *      non-standard notifications ("明天十点评审改到 302 会议室", non-standard
+ *      pickup notices) locally with zero raw text ever leaving the phone.
  *
- * Background delivery is intentionally not attempted in Phase 1: the listener
- * caches, and the next foreground drains it. Phase 3 can move this into a
- * WorkManager job together with the local model.
+ * Extracted rows land in local SQLite (`local_notifications`), where geofence
+ * arrival rules read real pickup codes locally without uploading notification text.
  */
 
 const POLL_MS = 30_000;
@@ -34,6 +37,7 @@ export function useLocalNotificationL0(): void {
         if (!(await hasNotificationAccess())) return;
         const items = await listRecentNotifications();
         const records: LocalNotificationRecord[] = [];
+        let slmCallsThisTick = 0;
 
         for (const item of items) {
           const postedAt = Number.isFinite(item.postedAt) ? item.postedAt : Date.now();
@@ -41,18 +45,46 @@ export function useLocalNotificationL0(): void {
           if (seen.has(id)) continue;
           seen.add(id);
 
-          const extracted = extractL0({
+          let extracted = extractL0({
             text: item.text,
             title: item.title,
             app: item.app,
           });
-          if (!KEEP_CATEGORIES.has(extracted.category)) continue;
+
+          // For non-standard, non-promo notifications that L0 didn't classify,
+          // let the on-device SLM try structured extraction (capped per tick for battery).
+          if (
+            extracted.category === 'other' &&
+            !extracted.promotional &&
+            slmCallsThisTick < 2
+          ) {
+            const combined = [item.title, item.text].filter(Boolean).join('\n').trim();
+            if (combined.length >= 10) {
+              slmCallsThisTick += 1;
+              try {
+                const res = await localAIEngine.runStructuredTask<L0Extraction>(
+                  'notification_extract',
+                  combined,
+                  { preferLocal: true, allowCloudFallback: false, timeoutMs: 4_500 },
+                );
+                if (res.data) extracted = res.data;
+              } catch {
+                // Keep L0 result cleanly.
+              }
+            }
+          }
+
+          // Keep transactional categories OR high-importance non-promo notices found by SLM.
+          const shouldKeep =
+            KEEP_CATEGORIES.has(extracted.category) ||
+            (!extracted.promotional && extracted.importance === 'high');
+          if (!shouldKeep) continue;
 
           records.push({
             id,
             notificationKey: item.key,
             app: item.app,
-            title: item.title || undefined,
+            title: extracted.title || item.title || undefined,
             text: item.text,
             category: extracted.category,
             importance: extracted.importance,
@@ -66,8 +98,6 @@ export function useLocalNotificationL0(): void {
           console.log(`[localL0] stored ${records.length} notification(s)`);
         }
 
-        // A long-lived process sees hundreds of notifications; keeping every id
-        // forever would leak. The DB stays the source of truth after a restart.
         if (seen.size > 600) seen.clear();
       } catch (error) {
         console.warn('[localL0] notification sync failed', error);

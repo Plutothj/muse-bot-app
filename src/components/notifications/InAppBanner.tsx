@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useColorScheme } from '@/components/useColorScheme';
 import { useFlatPalette } from '@/src/theme/flat';
 
 /**
@@ -13,12 +14,8 @@ import { useFlatPalette } from '@/src/theme/flat';
  *
  * The spec's rule is that a notification should become a banner *inside* the app
  * rather than a system heads-up while the user is already looking at it. This is
- * that surface: frosted, top-anchored, auto-dismissing, with an optional action.
- *
- * Kept intentionally imperative (`showBanner(...)`) instead of context-based:
- * callers are event handlers and service code, and threading a provider through
- * every one of them for a transient toast would be worse than a module-level
- * queue.
+ * that surface: frosted, top-anchored, auto-dismissing, with primary/secondary
+ * actions and full Light/Dark adaptive tint.
  */
 export type BannerTone = 'info' | 'success' | 'warning';
 
@@ -26,20 +23,24 @@ export type BannerRequest = {
   title: string;
   body?: string;
   tone?: BannerTone;
-  /** Primary action, e.g. 撤销. */
+  /** Optional tap handler on the banner body (e.g. jump to chat / approval). */
+  onPress?: () => void;
+  /** Primary action, e.g. 批准 / 查看 / 撤销. */
   action?: { label: string; onPress: () => void };
+  /** Secondary action, e.g. 拒绝. */
+  secondaryAction?: { label: string; onPress: () => void };
   /** Milliseconds; approvals stay longer than a confirmation. */
   durationMs?: number;
 };
 
 type Queued = BannerRequest & { id: string };
 
-let listeners = new Set<(request: Queued | null) => void>();
+const listeners = new Set<(request: Queued | null) => void>();
 let current: Queued | null = null;
 
 /** Shows a banner, replacing any visible one. */
 export function showBanner(request: BannerRequest): void {
-  const next: Queued = { ...request, id: `banner-${Date.now()}` };
+  const next: Queued = { ...request, id: `banner-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` };
   current = next;
   for (const listener of listeners) listener(next);
 }
@@ -57,6 +58,7 @@ export function hideBanner(): void {
 export function InAppBanner() {
   const insets = useSafeAreaInsets();
   const palette = useFlatPalette();
+  const scheme = useColorScheme();
   const [request, setRequest] = useState<Queued | null>(current);
 
   const dismiss = useCallback(() => {
@@ -74,7 +76,7 @@ export function InAppBanner() {
 
   useEffect(() => {
     if (!request) return;
-    const duration = request.durationMs ?? 3800;
+    const duration = request.durationMs ?? 4200;
     const timer = setTimeout(dismiss, duration);
     return () => clearTimeout(timer);
   }, [request, dismiss]);
@@ -98,38 +100,69 @@ export function InAppBanner() {
             transition={{ type: 'timing', duration: 180 } as never}
             style={styles.wrap}>
             <BlurView
-              intensity={60}
-              tint="light"
+              intensity={65}
+              tint={scheme === 'dark' ? 'dark' : 'light'}
               style={[
                 styles.banner,
                 { borderColor: palette.border, backgroundColor: palette.glassFill },
               ]}>
               <View style={[styles.accent, { backgroundColor: toneColor }]} />
-              <View style={styles.body}>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.title, { color: palette.text }]}>
+              <Pressable
+                style={styles.body}
+                onPress={() => {
+                  if (!request.onPress) return;
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  request.onPress();
+                  dismiss();
+                }}>
+                <Text numberOfLines={1} style={[styles.title, { color: palette.text }]}>
                   {request.title}
                 </Text>
                 {request.body ? (
-                  <Text
-                    numberOfLines={2}
-                    style={[styles.bodyText, { color: palette.textSecondary }]}>
+                  <Text numberOfLines={2} style={[styles.bodyText, { color: palette.textSecondary }]}>
                     {request.body}
                   </Text>
                 ) : null}
-              </View>
+              </Pressable>
+              {request.secondaryAction ? (
+                <Pressable
+                  hitSlop={6}
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                    request.secondaryAction?.onPress();
+                    dismiss();
+                  }}
+                  style={[styles.secondaryAction, { backgroundColor: palette.surfaceAlt }]}>
+                  <Text style={{ color: palette.textSecondary, fontSize: 12, fontWeight: '600' }}>
+                    {request.secondaryAction.label}
+                  </Text>
+                </Pressable>
+              ) : null}
               {request.action ? (
                 <Pressable
-                  hitSlop={8}
+                  hitSlop={6}
                   onPress={() => {
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                     request.action?.onPress();
                     dismiss();
                   }}
-                  style={[styles.action, { backgroundColor: palette.primarySoft }]}>
-                  <Check size={12} color={palette.primary} />
-                  <Text style={{ color: palette.primary, fontSize: 12, fontWeight: '600' }}>
+                  style={[
+                    styles.action,
+                    {
+                      backgroundColor:
+                        request.tone === 'warning' ? palette.warningSoft : palette.primarySoft,
+                    },
+                  ]}>
+                  <Check
+                    size={12}
+                    color={request.tone === 'warning' ? palette.warning : palette.primary}
+                  />
+                  <Text
+                    style={{
+                      color: request.tone === 'warning' ? palette.warning : palette.primary,
+                      fontSize: 12,
+                      fontWeight: '600',
+                    }}>
                     {request.action.label}
                   </Text>
                 </Pressable>
@@ -150,7 +183,7 @@ const styles = StyleSheet.create({
   banner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
     borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     paddingVertical: 10,
@@ -161,6 +194,11 @@ const styles = StyleSheet.create({
   body: { flex: 1, gap: 2 },
   title: { fontSize: 13.5, fontWeight: '600' },
   bodyText: { fontSize: 12, lineHeight: 16 },
+  secondaryAction: {
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+  },
   action: {
     flexDirection: 'row',
     alignItems: 'center',

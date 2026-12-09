@@ -2,7 +2,7 @@ import { restorePIIValue } from '@/src/ai/local/piiRedaction';
 import type { DeviceToolCallRequest } from '@/src/types/deviceTools';
 import type { ApprovalPayload } from '@/src/types/muse';
 import { useMuseStore } from '@/src/store/useMuseStore';
-import { presentLocalNotification } from './deliverProactive';
+import { presentApprovalNotification } from './deliverProactive';
 import { rememberPendingCall } from './pendingDeviceCalls';
 
 /**
@@ -105,23 +105,25 @@ export async function requestDeviceToolApproval(
     .messages.find((message) => message.approval?.approvalId === approvalId);
   if (existing) return approvalId;
 
+  const approval: ApprovalPayload = {
+    approvalId,
+    actionType: presentation.actionType,
+    serviceName: presentation.serviceName,
+    title: presentation.title,
+    riskLevel: presentation.riskLevel,
+    details: presentation.details,
+    allowedScopes: presentation.riskLevel === 'high' ? ['once'] : ['once', 'task', 'always'],
+    selectedScope: 'once',
+    status: 'pending',
+  };
+
   useMuseStore.getState().addMessage({
     id: `approval-msg-${call.callId}`,
     threadId,
     role: 'agent',
     kind: 'approval_request',
     createdAt: new Date().toISOString(),
-    approval: {
-      approvalId,
-      actionType: presentation.actionType,
-      serviceName: presentation.serviceName,
-      title: presentation.title,
-      riskLevel: presentation.riskLevel,
-      details: presentation.details,
-      allowedScopes: ['once', 'task', 'always'],
-      selectedScope: 'once',
-      status: 'pending',
-    },
+    approval,
   });
 
   useMuseStore.setState((state) => ({
@@ -133,7 +135,7 @@ export async function requestDeviceToolApproval(
     },
   }));
 
-  await presentLocalNotification('Muse 等待你的批准', presentation.title, approvalId);
+  await presentApprovalNotification(approval, threadId);
 
   return approvalId;
 }

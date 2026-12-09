@@ -1,15 +1,16 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
+import { restorePII } from '@/src/ai/local/piiRedaction';
 import type { ApprovalPayload } from '@/src/types/muse';
 import { CHANNELS, channelIdFor, type SoundMode } from './channels';
 
 /**
  * Notification payloads for the seven types the spec defines.
  *
- * Every notification in the app goes through this module so the channel, the
- * action buttons and the in-place update semantics stay consistent. Callers pass
- * a *type*, never a raw channel id.
+ * Every notification in the app goes through this module so the Android channel,
+ * interactive action category, PII restoration, and in-place update semantics stay
+ * consistent. Callers pass a *type*, never a raw channel id.
  */
 export type MuseNotificationType =
   | 'approval_request'
@@ -20,19 +21,26 @@ export type MuseNotificationType =
   | 'undo_receipt'
   | 'daemon';
 
+export const CATEGORY_APPROVAL_QUICK = 'APPROVAL_CATEGORY';
+export const CATEGORY_APPROVAL_HIGH_RISK = 'APPROVAL_HIGH_RISK';
+export const CATEGORY_PROACTIVE = 'PROACTIVE_CATEGORY';
+
 type BaseInput = {
   title: string;
   body: string;
   soundMode?: SoundMode;
   /** Lets a follow-up call replace this notification instead of stacking. */
   identifier?: string;
+  /** Extra payload merged into `content.data` for tap routing. */
+  data?: Record<string, unknown>;
 };
 
-/** Approval notifications carry the id the action buttons resolve. */
+/** Approval notifications carry the id & risk level the tray buttons depend on. */
 export type ApprovalNotificationInput = BaseInput & {
   type: 'approval_request';
   approval: Pick<ApprovalPayload, 'approvalId' | 'serviceName' | 'riskLevel'> & {
     detailLines?: string[];
+    threadId?: string;
   };
 };
 
@@ -68,8 +76,8 @@ const TYPE_CHANNEL: Record<MuseNotificationType, keyof typeof CHANNELS> = {
  * Grouping key.
  *
  * Live progress and undo receipts collapse into one slot: a second progress
- * update should replace the first, not appear beneath it. Approvals stay
- * separate because two pending approvals are two decisions.
+ * update replaces the first instead of stacking. Approvals stay separate because
+ * two pending approvals are two independent decisions.
  */
 function identifierFor(input: MuseNotificationInput): string {
   if (input.identifier) return input.identifier;
@@ -93,38 +101,60 @@ export async function presentMuseNotification(input: MuseNotificationInput): Pro
 
     const channelKey = TYPE_CHANNEL[input.type];
     const soundMode = input.soundMode ?? (channelKey === 'daemon' ? 'silent' : 'system');
+    const channelId = channelIdFor(channelKey, soundMode);
+
+    const safeTitle = restorePII(input.title);
+    const safeBody = restorePII(input.body);
 
     const content: Notifications.NotificationContentInput = {
-      title: input.title,
-      body: input.body,
-      data: { kind: input.type },
+      title: safeTitle,
+      body: safeBody,
+      data: { ...(input.data ?? {}), kind: input.type },
     };
 
     if (input.type === 'approval_request') {
-      // BigTextStyle plus the two action buttons, which run without opening the
-      // app. The category (registered in registerApprovalCategory) supplies the
-      // buttons on the lock screen.
+      const highRisk = input.approval.riskLevel === 'high';
+      const serviceName = restorePII(input.approval.serviceName || 'Muse');
+      const detailLines = (input.approval.detailLines ?? [])
+        .map((line) => restorePII(line))
+        .filter(Boolean)
+        .slice(0, 4);
       const lines = [
-        `目标应用：${input.approval.serviceName}`,
-        ...(input.approval.detailLines ?? []),
-        input.approval.riskLevel === 'high' ? '风险：高（不可逆）' : '',
+        `涉及应用：${serviceName}`,
+        ...detailLines,
+        highRisk ? '高风险不可逆操作 · 建议打开核对后确认' : '',
       ].filter(Boolean);
-      content.body = [input.body, ...lines].join('\n');
+
+      content.body = [safeBody, ...lines].filter(Boolean).join('\n');
       content.data = {
+        ...(input.data ?? {}),
         kind: 'approval',
         approvalId: input.approval.approvalId,
+        riskLevel: input.approval.riskLevel,
+        threadId: input.approval.threadId ?? 'main',
       };
-      content.categoryIdentifier = 'APPROVAL_CATEGORY';
+      // High-risk approvals never allow blind 1-tap approval from the lock screen:
+      // they offer "核对并批准" (opens app) + "直接拒绝" (background).
+      content.categoryIdentifier = highRisk
+        ? CATEGORY_APPROVAL_HIGH_RISK
+        : CATEGORY_APPROVAL_QUICK;
       content.sound = soundMode === 'silent' ? undefined : true;
     } else if (input.type === 'live_task_progress') {
-      content.data = { kind: 'progress', done: Boolean(input.done), milestone: input.milestone };
-      // The first frame alerts; later frames are silent updates in the same slot.
+      content.data = {
+        ...(input.data ?? {}),
+        kind: 'progress',
+        done: Boolean(input.done),
+        milestone: input.milestone,
+      };
       content.sound = false;
       content.sticky = !input.done;
       if (input.progress !== undefined) {
         content.data.progress = input.progress;
       }
-      if (input.done) content.title = `✓ ${input.title}`;
+      if (input.done) content.title = `✓ ${safeTitle}`;
+    } else if (input.type === 'proactive_notice') {
+      content.categoryIdentifier = CATEGORY_PROACTIVE;
+      content.sound = soundMode === 'silent' ? undefined : true;
     } else if (input.type === 'daemon') {
       content.sticky = true;
       content.sound = undefined;
@@ -132,21 +162,37 @@ export async function presentMuseNotification(input: MuseNotificationInput): Pro
       content.sound = true;
     }
 
+    // ChannelAwareTriggerInput (`{ channelId }`) delivers immediately into the
+    // exact Android notification channel configured by `channels.ts`. Passing
+    // `trigger: null` previously dropped every notification into Expo's generic
+    // fallback channel, breaking importance/sound/mute separation.
+    const trigger: Notifications.NotificationTriggerInput =
+      Platform.OS === 'android' ? { channelId } : null;
+
     await Notifications.scheduleNotificationAsync({
       identifier: identifierFor(input),
       content,
-      trigger: null,
+      trigger,
     });
   } catch {
     // Notifications are additive: the in-chat bubble already landed.
   }
 }
 
+/** Dismisses a specific approval notification once decided or expired. */
+export async function dismissApprovalNotification(approvalId: string): Promise<void> {
+  if (Platform.OS === 'web' || !approvalId) return;
+  await Notifications.dismissNotificationAsync(`approval-${approvalId}`).catch(() => undefined);
+}
+
+/** Dismisses any notification by identifier safely. */
+export async function dismissNotification(identifier: string): Promise<void> {
+  if (Platform.OS === 'web' || !identifier) return;
+  await Notifications.dismissNotificationAsync(identifier).catch(() => undefined);
+}
+
 /**
- * Updates an already-presented live-task notification.
- *
- * Uses the same identifier so Android replaces in place — this is what makes the
- * progress bar move instead of stacking a dozen notifications.
+ * Updates an already-presented live-task notification in place.
  */
 export async function updateProgressNotification(input: {
   title: string;

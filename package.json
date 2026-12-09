@@ -79,6 +79,7 @@
     "expo-symbols": "~58.0.5",
     "expo-task-manager": "~58.0.15",
     "expo-web-browser": "~58.1.0",
+    "llama.rn": "0.13.0-rc.12",
     "lottie-react-native": "~7.5.1",
     "lucide-react-native": "^1.88.0",
     "moti": "^0.30.0",

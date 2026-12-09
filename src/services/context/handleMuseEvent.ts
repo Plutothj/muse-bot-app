@@ -1,6 +1,10 @@
+import { router } from 'expo-router';
+import { AppState } from 'react-native';
+
 import { useA2UIStore } from '@/src/components/a2ui/useA2UIStore';
 import type { A2UIMessage } from '@/src/components/a2ui/types';
 import { restorePII } from '@/src/ai/local/piiRedaction';
+import { showBanner } from '@/src/components/notifications/InAppBanner';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import type {
   AgentStatus,
@@ -9,10 +13,15 @@ import type {
   ParallelPlanState,
   WorkflowRecord,
 } from '@/src/types/muse';
-import { presentMuseNotification } from '@/src/services/notifications/present';
+import {
+  dismissApprovalNotification,
+  presentMuseNotification,
+} from '@/src/services/notifications/present';
 import { resumeMessage, queueMissedReply } from '@/src/services/chatResume';
-import { presentLocalNotification } from './deliverProactive';
-import { AppState } from 'react-native';
+import {
+  presentApprovalNotification,
+  presentProactiveAlert,
+} from './deliverProactive';
 
 /**
  * Handles `muse_event` frames pushed by the cloud over the device socket.
@@ -34,29 +43,34 @@ function textOfParts(parts: unknown): string {
     .join('');
 }
 
-function applyApproval(data: Record<string, unknown>): void {
+function applyApproval(data: Record<string, unknown>, fallbackThreadId = 'main'): void {
   const approvalId = String(data.approvalId ?? '');
   if (!approvalId) return;
   const store = useMuseStore.getState();
   if (store.messages.some((message) => message.approval?.approvalId === approvalId)) return;
 
+  const riskLevel = (data.riskLevel as ApprovalPayload['riskLevel']) ?? 'medium';
+  const threadId = String(data.threadId ?? fallbackThreadId);
   const approval: ApprovalPayload = {
     approvalId,
     actionType: (data.actionType as ApprovalPayload['actionType']) ?? 'other',
     serviceName: String(data.serviceName ?? 'Muse'),
     title: String(data.title ?? '需要你的批准'),
-    riskLevel: (data.riskLevel as ApprovalPayload['riskLevel']) ?? 'medium',
+    riskLevel,
     details: Array.isArray(data.details) ? (data.details as ApprovalPayload['details']) : [],
-    allowedScopes: Array.isArray(data.allowedScopes)
-      ? (data.allowedScopes as ApprovalPayload['allowedScopes'])
-      : ['once', 'task', 'always'],
+    allowedScopes:
+      riskLevel === 'high'
+        ? ['once']
+        : Array.isArray(data.allowedScopes) && data.allowedScopes.length > 0
+          ? (data.allowedScopes as ApprovalPayload['allowedScopes'])
+          : ['once', 'task', 'always'],
     selectedScope: (data.selectedScope as ApprovalPayload['selectedScope']) ?? 'once',
     status: 'pending',
   };
 
   store.addMessage({
     id: `approval-msg-${approvalId}`,
-    threadId: String(data.threadId ?? 'main'),
+    threadId,
     role: 'agent',
     kind: 'approval_request',
     createdAt: new Date().toISOString(),
@@ -70,7 +84,7 @@ function applyApproval(data: Record<string, unknown>): void {
       pendingApprovalCount: state.status.pendingApprovalCount + 1,
     },
   }));
-  void presentLocalNotification('Muse 等待你的批准', approval.title, approvalId);
+  void presentApprovalNotification(approval, threadId);
 }
 
 export function handleMuseEvent(event: Record<string, unknown>): void {
@@ -89,20 +103,33 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
         const data = asRecord(record.data);
 
         if (partType === 'data-approval-request') {
-          applyApproval(data);
+          applyApproval(data, threadId);
         } else if (partType === 'data-proactive-notice') {
           const body = String(data.text ?? text);
+          const source = data.source ? String(data.source) : undefined;
+          const title = String(data.title ?? 'Muse');
           if (body) {
-            useMuseStore.getState().addMessage({
-              id: `proactive-${messageId}`,
+            const existing = useMuseStore
+              .getState()
+              .messages.some((m) => m.id === `proactive-${messageId}`);
+            if (!existing) {
+              useMuseStore.getState().addMessage({
+                id: `proactive-${messageId}`,
+                threadId,
+                role: 'agent',
+                kind: 'proactive_notice',
+                content: body,
+                isProactive: true,
+                proactiveSource: source,
+                createdAt: String(event.createdAt ?? new Date().toISOString()),
+              });
+            }
+            void presentProactiveAlert({
+              title,
+              body,
+              eventType: source,
               threadId,
-              role: 'agent',
-              kind: 'proactive_notice',
-              content: body,
-              proactiveSource: data.source ? String(data.source) : undefined,
-              createdAt: String(event.createdAt ?? new Date().toISOString()),
             });
-            void presentLocalNotification(String(data.title ?? 'Muse'), body);
           }
         } else if (partType === 'data-artifact-card') {
           const artifact = data as unknown as ArtifactRef;
@@ -157,55 +184,69 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
         }
       }
 
-      // Plain-text server messages (workflow results) still need a bubble.
+      // Plain-text server messages (workflow / resumed approval results) still need a bubble.
       const hasDataPart = parts.some((part) => {
         const partType = asRecord(part).type;
         return typeof partType === 'string' && partType.startsWith('data-');
       });
       if (text && parts.length > 0 && !hasDataPart) {
-        useMuseStore.getState().addMessage({
-          id: messageId,
-          threadId,
-          role: 'agent',
-          kind: 'text',
-          content: text,
-          createdAt: String(event.createdAt ?? new Date().toISOString()),
-        });
+        const exists = useMuseStore.getState().messages.some((m) => m.id === messageId);
+        if (!exists) {
+          useMuseStore.getState().addMessage({
+            id: messageId,
+            threadId,
+            role: 'agent',
+            kind: 'text',
+            content: text,
+            createdAt: String(event.createdAt ?? new Date().toISOString()),
+          });
+        }
       }
       break;
     }
 
     case 'approval_request': {
-      applyApproval(asRecord(event.payload));
+      const threadId = String(event.threadId ?? 'main');
+      applyApproval(asRecord(event.payload), threadId);
       break;
     }
 
     case 'chat_reply_ready': {
-      // The turn finished while this app was in the background (or the SSE
-      // stream had already died). The server is telling us the answer exists so
-      // we can raise a `muse_chat` heads-up instead of the user finding an
-      // unanswered message when they come back.
       const threadId = String(event.threadId ?? 'main');
       const messageId = String(event.messageId ?? '');
       const preview = restorePII(String(event.previewText ?? ''));
       const title = restorePII(String(event.title ?? 'Muse'));
       if (!preview) break;
 
-      // A notification is not a transcript. If the app is in the foreground the
-      // transcript is what matters, so pull the message straight away; if it is
-      // in the background, queue the id and let the AppState handler fill it in
-      // when the user comes back (or taps the banner).
       if (AppState.currentState === 'active') {
         void resumeMessage(messageId).catch(() => undefined);
+        const activeThread = useMuseStore.getState().activeThreadId;
+        if (activeThread !== threadId) {
+          showBanner({
+            title,
+            body: preview,
+            tone: 'info',
+            action: {
+              label: '去看看',
+              onPress: () => {
+                useMuseStore.getState().setActiveThread(threadId);
+                router.push('/' as never);
+              },
+            },
+          });
+        }
       } else {
         queueMissedReply(threadId, messageId);
         void presentMuseNotification({
           type: 'chat_reply',
           title,
           body: preview,
-          // One slot per thread: a second reply in the same conversation
-          // replaces the first instead of stacking.
           identifier: `muse-chat-${threadId}`,
+          // Essential: `onChatReplyTap` reads `threadId` + `messageId` from `data`!
+          data: {
+            threadId,
+            messageId,
+          },
         });
       }
       break;
@@ -214,13 +255,23 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
     case 'approval_resolved': {
       const approvalId = String(event.approvalId ?? '');
       const status = event.status === 'approved' ? 'approved' : 'rejected';
-      if (approvalId) useMuseStore.getState().applyRemoteApprovalStatus(approvalId, status);
+      if (approvalId) {
+        useMuseStore.getState().applyRemoteApprovalStatus(approvalId, status);
+        void dismissApprovalNotification(approvalId);
+      }
+      break;
+    }
+
+    case 'approval_expired': {
+      const approvalId = String(event.approvalId ?? '');
+      if (approvalId) {
+        useMuseStore.getState().applyRemoteApprovalStatus(approvalId, 'expired');
+        void dismissApprovalNotification(approvalId);
+      }
       break;
     }
 
     case 'agent_status': {
-      // Pushed on every server-side state change, so cron/workflow work shows
-      // up in the header without waiting for the next poll.
       const next = asRecord(event.status);
       const state = String(next.state ?? '');
       if (!['idle', 'thinking', 'working', 'waiting_approval'].includes(state)) break;
@@ -236,7 +287,6 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
     }
 
     case 'context_snapshot': {
-      // Snapshot deltas are already applied by ContextSync; nothing to render.
       break;
     }
 

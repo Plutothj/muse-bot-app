@@ -1,24 +1,18 @@
 import * as Device from 'expo-notifications';
-import { Platform } from 'react-native';
+import * as TaskManager from 'expo-task-manager';
+import { AppState, Platform } from 'react-native';
 
-import { apiFetch } from './api/http';
+import { apiFetch, setAuthTokenProvider } from './api/http';
+import { getCachedToken, loadAuthToken } from './services/authToken';
+import {
+  CATEGORY_APPROVAL_HIGH_RISK,
+  CATEGORY_APPROVAL_QUICK,
+  CATEGORY_PROACTIVE,
+  dismissApprovalNotification,
+} from './services/notifications/present';
 
-/**
- * Enables local notifications and, when possible, cloud push.
- *
- * These are two different capabilities and must not be coupled:
- *
- *  - **Local notifications** only need POST_NOTIFICATIONS. Everything the agent
- *    schedules on-device (approvals, reminders, live-task progress) works with
- *    just that grant.
- *  - **Cloud push** additionally needs an FCM setup (google-services.json or an
- *    EAS project). `getDevicePushTokenAsync` *throws* when that is missing.
- *
- * The old version treated the second as part of the first: a missing FCM config
- * made the whole call throw, the caller's catch swallowed it, and the onboarding
- * switch snapped back to off even though the user had just granted permission.
- * Now the token is best-effort and the result says which half succeeded.
- */
+const BACKGROUND_NOTIFICATION_TASK = 'MUSE_BACKGROUND_NOTIFICATION_TASK';
+
 export type EnableNotificationsResult = {
   /** POST_NOTIFICATIONS is granted; local notifications will work. */
   granted: boolean;
@@ -27,6 +21,148 @@ export type EnableNotificationsResult = {
   /** Why the token is missing, for the settings row. */
   pushError?: string;
 };
+
+export type ApprovalNotificationActionEvent = {
+  action: 'approve' | 'reject' | 'review';
+  approvalId: string;
+  threadId?: string;
+};
+
+export type ProactiveNotificationActionEvent = {
+  action: 'snooze_30m' | 'mute_type' | 'open';
+  eventType?: string;
+  title?: string;
+  body?: string;
+  threadId?: string;
+  notificationId?: string;
+};
+
+export type ChatReplyTapEvent = {
+  threadId: string;
+  messageId: string;
+};
+
+// Configure foreground notification behavior once at module load.
+// While the app is active, InAppBanner renders foreground alerts cleanly so
+// system heads-ups don't cover our header; approvals stay in the shade list
+// until decided (`shouldShowList: true`).
+try {
+  Device.setNotificationHandler({
+    handleNotification: async (notification) => {
+      const data = notification.request.content.data as { kind?: unknown } | undefined;
+      const isForeground = AppState.currentState === 'active';
+      const isApproval = data?.kind === 'approval';
+      if (isForeground) {
+        return {
+          shouldShowBanner: false,
+          shouldShowList: isApproval,
+          shouldPlaySound: isApproval,
+          shouldSetBadge: false,
+        };
+      }
+      return {
+        shouldShowBanner: true,
+        shouldShowList: true,
+        shouldPlaySound: data?.kind !== 'progress' && data?.kind !== 'daemon',
+        shouldSetBadge: false,
+      };
+    },
+  });
+} catch {
+  // Safe no-op in tests or environments without native notifications module.
+}
+
+/** Tracks response IDs already handled so cold-start + live listeners never double-fire. */
+const handledResponseKeys = new Set<string>();
+
+function responseDedupKey(response: Device.NotificationResponse): string {
+  return `${response.notification.request.identifier}:${response.actionIdentifier}:${response.notification.date}`;
+}
+
+function claimResponse(response: Device.NotificationResponse): boolean {
+  const key = responseDedupKey(response);
+  if (handledResponseKeys.has(key)) return false;
+  handledResponseKeys.add(key);
+  if (handledResponseKeys.size > 100) {
+    const first = handledResponseKeys.values().next().value;
+    if (first) handledResponseKeys.delete(first);
+  }
+  return true;
+}
+
+/**
+ * Resolves a notification-tray action directly against the cloud when the app is
+ * backgrounded or terminated (Android headless background notification task).
+ */
+async function handleBackgroundResponse(response: Device.NotificationResponse): Promise<void> {
+  const action = response.actionIdentifier;
+  const data = (response.notification.request.content.data ?? {}) as Record<string, unknown>;
+
+  // Ensure auth token is hydrated before posting to the server.
+  setAuthTokenProvider(() => getCachedToken());
+  await loadAuthToken().catch(() => undefined);
+
+  if (action === 'approve' || action === 'reject') {
+    const approvalId = typeof data.approvalId === 'string' ? data.approvalId : null;
+    if (!approvalId) return;
+    const status = action === 'approve' ? 'approved' : 'rejected';
+    await dismissApprovalNotification(approvalId);
+    try {
+      await apiFetch(`/v1/approvals/${encodeURIComponent(approvalId)}/resolve`, {
+        method: 'POST',
+        body: { status, scope: 'once' },
+        timeoutMs: 12_000,
+      });
+    } catch (error) {
+      console.warn('[notification-bg] failed to resolve approval in background', error);
+    }
+    return;
+  }
+
+  if (action === 'snooze_30m' || action === 'mute_type') {
+    const eventType = typeof data.eventType === 'string' ? data.eventType : undefined;
+    const notifId = response.notification.request.identifier;
+    if (notifId) {
+      await Device.dismissNotificationAsync(notifId).catch(() => undefined);
+    }
+    try {
+      await apiFetch('/v1/proactive/feedback', {
+        method: 'POST',
+        body: {
+          action,
+          eventType,
+          title: response.notification.request.content.title ?? undefined,
+          body: response.notification.request.content.body ?? undefined,
+        },
+        timeoutMs: 8_000,
+      });
+    } catch (error) {
+      console.warn('[notification-bg] failed to send proactive feedback', error);
+    }
+  }
+}
+
+// Register the headless Android background notification action handler at module scope.
+if (Platform.OS === 'android') {
+  try {
+    if (!TaskManager.isTaskDefined(BACKGROUND_NOTIFICATION_TASK)) {
+      TaskManager.defineTask<Device.NotificationTaskPayload>(
+        BACKGROUND_NOTIFICATION_TASK,
+        async ({ data }) => {
+          if (data && typeof data === 'object' && 'actionIdentifier' in data) {
+            const response = data as unknown as Device.NotificationResponse;
+            if (claimResponse(response)) {
+              await handleBackgroundResponse(response);
+            }
+          }
+          return Device.BackgroundNotificationTaskResult.NewData;
+        },
+      );
+    }
+  } catch {
+    // Non-fatal in environments without TaskManager native support.
+  }
+}
 
 export async function enableNotifications(): Promise<EnableNotificationsResult> {
   try {
@@ -42,8 +178,6 @@ export async function enableNotifications(): Promise<EnableNotificationsResult> 
   }
 
   if (Platform.OS === 'android') {
-    // The channel matrix is created elsewhere; this legacy channel stays so any
-    // older scheduled notification still has somewhere to land.
     await Device.setNotificationChannelAsync('default', {
       name: 'Muse',
       importance: Device.AndroidImportance.MAX,
@@ -53,12 +187,6 @@ export async function enableNotifications(): Promise<EnableNotificationsResult> 
   return { granted: true, ...(await registerPushToken()) };
 }
 
-/**
- * Best-effort token registration.
- *
- * Never throws: a missing FCM config is a deployment gap, not a reason to claim
- * notifications are unavailable.
- */
 async function registerPushToken(): Promise<{ token: string | null; pushError?: string }> {
   let token: string | null = null;
   try {
@@ -85,8 +213,6 @@ async function registerPushToken(): Promise<{ token: string | null; pushError?: 
       timeoutMs: 8000,
     });
   } catch (error) {
-    // The token exists but the server did not accept it; keep it so a later
-    // retry can resend without asking the OS again.
     return {
       token,
       pushError: error instanceof Error ? error.message : '无法把设备注册到云端',
@@ -106,63 +232,161 @@ export async function hasNotificationPermission(): Promise<boolean> {
   }
 }
 
+/**
+ * Registers interactive notification categories and Android's headless background
+ * response task so tray buttons ("批准" / "拒绝" / "30分钟后" / "少提醒这类") work
+ * both foregrounded and backgrounded.
+ */
 export async function registerApprovalCategory(): Promise<void> {
-  await Device.setNotificationCategoryAsync('APPROVAL_CATEGORY', [
-    { identifier: 'approve', buttonTitle: '批准', options: { opensAppToForeground: true } },
-    { identifier: 'reject', buttonTitle: '拒绝', options: { opensAppToForeground: false } },
+  await Promise.all([
+    // Medium-risk approvals: allow direct approve or reject from the notification tray.
+    Device.setNotificationCategoryAsync(CATEGORY_APPROVAL_QUICK, [
+      { identifier: 'approve', buttonTitle: '批准', options: { opensAppToForeground: false } },
+      { identifier: 'reject', buttonTitle: '拒绝', options: { opensAppToForeground: false } },
+    ]),
+    // High-risk irreversible approvals (SMS, call, delete, payment): force opening the
+    // app to review full details before confirming, while allowing fast reject from shade.
+    Device.setNotificationCategoryAsync(CATEGORY_APPROVAL_HIGH_RISK, [
+      {
+        identifier: 'review_approve',
+        buttonTitle: '核对并批准',
+        options: { opensAppToForeground: true },
+      },
+      { identifier: 'reject', buttonTitle: '直接拒绝', options: { opensAppToForeground: false } },
+    ]),
+    // Proactive notices: 1-tap snooze or negative feedback straight from the shade.
+    Device.setNotificationCategoryAsync(CATEGORY_PROACTIVE, [
+      {
+        identifier: 'snooze_30m',
+        buttonTitle: '30分钟后再提醒',
+        options: { opensAppToForeground: false },
+      },
+      {
+        identifier: 'mute_type',
+        buttonTitle: '少提醒这类',
+        options: { opensAppToForeground: false },
+      },
+    ]),
   ]);
+
+  if (Platform.OS === 'android') {
+    await Device.registerTaskAsync(BACKGROUND_NOTIFICATION_TASK).catch(() => undefined);
+  }
+}
+
+function dispatchResponse(
+  response: Device.NotificationResponse,
+  callbacks: {
+    onApproval?: (event: ApprovalNotificationActionEvent) => void;
+    onChatReply?: (event: ChatReplyTapEvent) => void;
+    onProactive?: (event: ProactiveNotificationActionEvent) => void;
+  },
+): void {
+  if (!claimResponse(response)) return;
+  const action = response.actionIdentifier;
+  const data = (response.notification.request.content.data ?? {}) as Record<string, unknown>;
+  const kind = typeof data.kind === 'string' ? data.kind : '';
+  const approvalId = typeof data.approvalId === 'string' ? data.approvalId : null;
+  const threadId = typeof data.threadId === 'string' ? data.threadId : 'main';
+
+  // 1. Approval tray actions & plain tap on approval notification
+  if (action === 'approve' || action === 'reject') {
+    if (approvalId) {
+      callbacks.onApproval?.({ action, approvalId, threadId });
+    }
+    return;
+  }
+  if (
+    action === 'review_approve' ||
+    (action === Device.DEFAULT_ACTION_IDENTIFIER && kind === 'approval' && approvalId)
+  ) {
+    if (approvalId) {
+      callbacks.onApproval?.({ action: 'review', approvalId, threadId });
+    }
+    return;
+  }
+
+  // 2. Proactive tray actions & plain tap
+  if (action === 'snooze_30m' || action === 'mute_type') {
+    callbacks.onProactive?.({
+      action,
+      eventType: typeof data.eventType === 'string' ? data.eventType : undefined,
+      title: response.notification.request.content.title ?? undefined,
+      body: response.notification.request.content.body ?? undefined,
+      threadId,
+      notificationId: response.notification.request.identifier,
+    });
+    return;
+  }
+  if (action === Device.DEFAULT_ACTION_IDENTIFIER && kind === 'proactive_notice') {
+    callbacks.onProactive?.({
+      action: 'open',
+      eventType: typeof data.eventType === 'string' ? data.eventType : undefined,
+      threadId,
+      notificationId: response.notification.request.identifier,
+    });
+    return;
+  }
+
+  // 3. Plain tap on `chat_reply` banner
+  if (action === Device.DEFAULT_ACTION_IDENTIFIER && kind === 'chat_reply') {
+    const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+    callbacks.onChatReply?.({ threadId, messageId });
+  }
 }
 
 /**
- * Delivers the tapped approval action together with the approval id the
- * notification carried. The id used to be dropped, which is why the caller
- * hardcoded `'a1'` and every real approval card ignored the button.
+ * Subscribes to ALL notification tray interactions (live + cold-start initial response)
+ * with deduplication so tapping a notification from a killed state never drops.
  */
+export function subscribeNotificationResponses(callbacks: {
+  onApproval?: (event: ApprovalNotificationActionEvent) => void;
+  onChatReply?: (event: ChatReplyTapEvent) => void;
+  onProactive?: (event: ProactiveNotificationActionEvent) => void;
+}): { remove: () => void } {
+  // Cold-start catch-up: if the user launched the app by tapping a notification or
+  // one of its action buttons, `getLastNotificationResponseAsync` delivers it once.
+  void Device.getLastNotificationResponseAsync()
+    .then((initial) => {
+      if (initial) dispatchResponse(initial, callbacks);
+    })
+    .catch(() => undefined);
+
+  return Device.addNotificationResponseReceivedListener((response) => {
+    dispatchResponse(response, callbacks);
+  });
+}
+
+/** Legacy convenience wrapper kept for compatibility. */
 export function onApprovalAction(
   handler: (action: 'approve' | 'reject', approvalId: string | null) => void,
 ) {
-  return Device.addNotificationResponseReceivedListener((response) => {
-    const action = response.actionIdentifier;
-    if (action !== 'approve' && action !== 'reject') return;
-    const data = response.notification.request.content.data as
-      | { approvalId?: unknown }
-      | undefined;
-    const approvalId = typeof data?.approvalId === 'string' ? data.approvalId : null;
-    handler(action, approvalId);
+  return subscribeNotificationResponses({
+    onApproval: (event) => {
+      if (event.action === 'approve' || event.action === 'reject') {
+        handler(event.action, event.approvalId);
+      }
+    },
   });
 }
 
-/**
- * Handles a tap on a `chat_reply` banner.
- *
- * The banner is raised while the app is in the background, and by the time the
- * user taps it the message may already be persisted. This reports the ids the
- * banner carried so the caller can resume that exact turn instead of leaving the
- * user on a thread whose newest answer is missing.
- */
-export function onChatReplyTap(
-  handler: (threadId: string, messageId: string) => void,
+/** Legacy convenience wrapper kept for compatibility. */
+export function onChatReplyTap(handler: (threadId: string, messageId: string) => void) {
+  return subscribeNotificationResponses({
+    onChatReply: (event) => {
+      if (event.messageId) handler(event.threadId, event.messageId);
+    },
+  });
+}
+
+export function onNotification(
+  handler: (title: string, body: string, data?: Record<string, unknown>) => void,
 ) {
-  return Device.addNotificationResponseReceivedListener((response) => {
-    // Only a plain tap counts: the action-identifier check keeps approval
-    // buttons from also being treated as "open the chat".
-    if (response.actionIdentifier !== Device.DEFAULT_ACTION_IDENTIFIER) return;
-    const data = response.notification.request.content.data as
-      | { kind?: unknown; threadId?: unknown; messageId?: unknown }
-      | undefined;
-    if (data?.kind !== 'chat_reply') return;
-    const threadId = typeof data.threadId === 'string' ? data.threadId : 'main';
-    const messageId = typeof data.messageId === 'string' ? data.messageId : '';
-    if (!messageId) return;
-    handler(threadId, messageId);
-  });
-}
-
-export function onNotification(handler: (title: string, body: string) => void) {
   return Device.addNotificationReceivedListener((notification) => {
     handler(
       notification.request.content.title ?? 'Muse',
       notification.request.content.body ?? '',
+      (notification.request.content.data ?? {}) as Record<string, unknown>,
     );
   });
 }

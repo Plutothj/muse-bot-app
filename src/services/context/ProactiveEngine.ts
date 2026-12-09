@@ -12,8 +12,8 @@ const COOLDOWN_MINUTES: Partial<Record<ContextEventEnvelope['type'], number>> = 
   'activity.ended': 120,
   'health.sedentary_alert': 120,
   'device.battery_low': 360,
-  'geofence.enter': 30,
-  'geofence.exit': 30,
+  'geofence.enter': 45,
+  'geofence.exit': 45,
   'input.clipboard_detected': 5,
   'input.screenshot_shared': 5,
   'heartbeat.periodic': 30,
@@ -22,40 +22,74 @@ const COOLDOWN_MINUTES: Partial<Record<ContextEventEnvelope['type'], number>> = 
 const URGENT_TYPES: ContextEventEnvelope['type'][] = [
   'location.city_changed',
   'device.battery_low',
-  'geofence.enter',
   'parking.detected',
 ];
 
-function describe(event: ContextEventEnvelope): { title: string; body: string } {
+function describe(
+  event: ContextEventEnvelope,
+  snapshot: LiveContextSnapshot,
+): { title: string; body: string } {
   switch (event.type) {
-    case 'geofence.exit':
-      return { title: '出门提醒', body: '刚出门，预计 1 小时后有中雨，记得带伞。' };
-    case 'geofence.enter':
+    case 'geofence.exit': {
+      const place = String(event.payload.label ?? '家');
+      const rain = typeof event.payload.rainSummary === 'string' ? event.payload.rainSummary : '';
+      if (rain) return { title: `离开${place}`, body: rain };
+      const battery = snapshot.device?.batteryLevel;
+      if (typeof battery === 'number' && battery <= 30 && !snapshot.device?.isCharging) {
+        return {
+          title: `离开${place}`,
+          body: `刚离开${place}，当前电量 ${Math.round(battery)}%，出门记得带充电宝。`,
+        };
+      }
+      return { title: `离开${place}`, body: `已离开${place}。` };
+    }
+    case 'geofence.enter': {
+      const place = String(event.payload.label ?? '常去的地点');
+      const parcels = Number(event.payload.parcels ?? 0);
       return {
-        title: '顺路提醒',
-        body: event.payload.parcels
-          ? `快到家了，驿站有 ${event.payload.parcels} 个快递待取（取件码 ${event.payload.pickupCode ?? '—'}）。`
-          : '你到常去的地点了，需要我列一份顺路清单吗？',
+        title: parcels > 0 ? `到${place}顺路取件` : `到达${place}`,
+        body:
+          parcels > 0
+            ? `快到${place}了，本地记录到 ${parcels} 个待取快递${
+                event.payload.pickupCode ? `（取件码 ${String(event.payload.pickupCode)}）` : ''
+              }。`
+            : `已到达「${place}」。`,
       };
+    }
     case 'location.city_changed':
       return {
-        title: '跨城提醒',
-        body: `刚到${event.payload.to ?? '新城市'}。要我把酒店、车程和附近联系人都整理出来吗？`,
+        title: '跨城抵达',
+        body: `刚到${String(event.payload.to ?? '新城市')}。需要我整理天气、酒店和接下来的行程吗？`,
       };
     case 'parking.detected':
-      return { title: '停车位已记录', body: `已记住停车点${event.payload.note ? `：${event.payload.note}` : ''}。` };
+      return {
+        title: '停车位已记录',
+        body: `检测到下车步行，已记住停车点${event.payload.note ? `：${String(event.payload.note)}` : ''}。`,
+      };
     case 'activity.ended':
-      return { title: '运动完成', body: `本次${event.payload.activity ?? '运动'} ${event.payload.durationMinutes ?? 0} 分钟，已更新目标进度。` };
+      return {
+        title: '运动完成',
+        body: `本次${String(event.payload.activity ?? '运动')} ${String(event.payload.durationMinutes ?? 0)} 分钟，已更新记录。`,
+      };
     case 'health.sleep_synced':
-      return { title: '睡眠提醒', body: `昨晚只睡了 ${event.payload.sleepHours ?? '—'} 小时，今天建议降低训练强度。` };
+      return {
+        title: '睡眠建议',
+        body: `昨晚睡了 ${String(event.payload.sleepHours ?? '—')} 小时，今天建议适当放缓强度。`,
+      };
     case 'health.sedentary_alert':
-      return { title: '久坐提醒', body: `已连续静止 ${event.payload.minutes ?? 0} 分钟，起来喝口水吧。` };
+      return {
+        title: '久坐提醒',
+        body: `已连续静止 ${String(event.payload.minutes ?? 0)} 分钟，起来活动 2 分钟喝口水吧。`,
+      };
     case 'device.battery_low':
       return { title: '电量预警', body: '电量低于 18%，附近没有充电器，建议现在充电。' };
     case 'input.screenshot_shared':
-      return { title: '截屏已识别', body: '识别到餐厅/收据内容，要加入清单或写入日历吗？' };
+      return { title: '截屏已识别', body: '已本地识别分享内容，随时可在对话中继续处理。' };
     case 'input.clipboard_detected':
-      return { title: '识别到单号', body: `剪贴板里是 ${event.payload.match ?? '一个单号'}，要开始盯动态吗？` };
+      return {
+        title: '识别到单号',
+        body: `剪贴板里是 ${String(event.payload.match ?? '一个单号')}，要开始盯动态吗？`,
+      };
     case 'nfc.tag_scanned':
       return { title: '晚安流程', body: '已切换晚安模式：核对闹钟、生成明日简报。' };
     default:
@@ -77,12 +111,32 @@ export function decideProactive(input: {
   const base: ProactiveDecision = { eventId: event.eventId, tier: 0, suppressed: true };
 
   if (settings.hiddenMode) return { ...base, reason: '隐身模式已开启' };
-  if (proactivity === 'off' && !URGENT_TYPES.includes(event.type)) {
+
+  const hasParcels = event.type === 'geofence.enter' && Number(event.payload.parcels ?? 0) > 0;
+  const hasLowExitBattery =
+    event.type === 'geofence.exit' &&
+    typeof snapshot.device?.batteryLevel === 'number' &&
+    snapshot.device.batteryLevel <= 30 &&
+    !snapshot.device?.isCharging;
+  const hasRealRain =
+    event.type === 'geofence.exit' && typeof event.payload.rainSummary === 'string' && event.payload.rainSummary.length > 0;
+  const isUrgent = URGENT_TYPES.includes(event.type) || hasParcels;
+
+  if (proactivity === 'off' && !isUrgent) {
     return { ...base, reason: '主动消息已关闭' };
   }
   if (event.type === 'heartbeat.periodic') return { ...base, reason: '心跳仅静默更新' };
   if (event.type === 'input.clipboard_detected' || event.type === 'input.screenshot_shared') {
     if (!settings.clipboard && !settings.shareIntent) return { ...base, reason: '入口未授权' };
+  }
+
+  // Composite check: don't buzz on plain fence enter/exit without a real signal
+  // unless user explicitly turned on "proactive" mode.
+  if (event.type === 'geofence.exit' && !hasRealRain && !hasLowExitBattery && proactivity !== 'proactive') {
+    return { ...base, tier: 0, reason: '无降雨/低电等风险，静默记录' };
+  }
+  if (event.type === 'geofence.enter' && !hasParcels && proactivity !== 'proactive') {
+    return { ...base, tier: 0, reason: '无待取件/顺路事项，静默记录' };
   }
 
   const cooldown = COOLDOWN_MINUTES[event.type] ?? 0;
@@ -94,10 +148,7 @@ export function decideProactive(input: {
   const inQuiet = isQuietHours(quietHours);
   const inMeeting = snapshot.calendarHint?.isInMeetingNow === true;
   const driving = snapshot.motion?.currentActivity === 'automotive';
-  // A call is the strongest "do not interrupt" signal there is: the user is
-  // mid-sentence with someone else, so even Tier 2 waits.
-  const contextBlocked =
-    (inQuiet || inMeeting || driving || onCall) && !URGENT_TYPES.includes(event.type);
+  const contextBlocked = (inQuiet || inMeeting || driving || onCall) && !isUrgent;
   if (contextBlocked) {
     return {
       ...base,
@@ -108,16 +159,16 @@ export function decideProactive(input: {
 
   const tier =
     proactivity === 'urgent_only'
-      ? URGENT_TYPES.includes(event.type)
+      ? isUrgent
         ? 2
         : 1
       : proactivity === 'proactive'
         ? 2
-        : URGENT_TYPES.includes(event.type)
+        : isUrgent || hasRealRain || hasLowExitBattery
           ? 2
           : 1;
 
-  const message = describe(event);
+  const message = describe(event, snapshot);
   return {
     eventId: event.eventId,
     tier,

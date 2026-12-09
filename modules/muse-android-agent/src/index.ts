@@ -92,6 +92,45 @@ declare class MuseAndroidAgentModule extends NativeModule<MuseAndroidAgentEvents
   } | null>;
   startNativeLocationWatch(minDistanceMeters?: number, minTimeMs?: number): Promise<boolean>;
   stopNativeLocationWatch(): Promise<boolean>;
+  startNativeMotionMonitor(): Promise<boolean>;
+  stopNativeMotionMonitor(): Promise<boolean>;
+  getNativeMotionSnapshot(): Promise<{
+    hasStepCounter: boolean;
+    hasSignificantMotion: boolean;
+    hasAccelerometer: boolean;
+    permissionGranted: boolean;
+    monitoring: boolean;
+    totalStepsSinceBoot: number | null;
+    uptimeMs: number;
+    cadencePerMin: number;
+    inferredActivity: 'stationary' | 'walking' | 'running';
+    lastStepAt: number | null;
+    lastSignificantMotionAt: number | null;
+    audioOutput: 'speaker' | 'headphones' | 'bluetooth' | 'car_bluetooth';
+    screenInteractive: boolean;
+  }>;
+  sampleForegroundPosture(): Promise<{
+    ok: boolean;
+    posture: 'desk_still' | 'handheld_still' | 'handheld_active' | 'moving_rhythmic' | 'screen_off' | 'unavailable' | 'insufficient_samples' | 'unknown';
+    stdDev?: number;
+    flatOnSurface?: boolean;
+    sampleCount?: number;
+  }>;
+  getDeviceComputeHealth(): Promise<{
+    totalRamMb: number;
+    availableRamMb: number;
+    lowMemory: boolean;
+    batteryLevel: number;
+    isCharging: boolean;
+    batteryTempC: number | null;
+    freeStorageMb: number;
+  }>;
+  sha256File(rawPath: string): Promise<{
+    ok: boolean;
+    sha256?: string;
+    sizeBytes?: number;
+    error?: string;
+  }>;
 }
 
 const MuseAndroidAgent = requireOptionalNativeModule<MuseAndroidAgentModule>('MuseAndroidAgent');

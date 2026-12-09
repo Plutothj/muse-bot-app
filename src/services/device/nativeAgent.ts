@@ -886,3 +886,148 @@ export async function recognizeTextFromUri(uri: string): Promise<{
     };
   }
 }
+
+// ---------------------------------------------------------------------------
+// Hardware Sensor Hub motion & posture sensing
+// ---------------------------------------------------------------------------
+
+export type NativeMotionSnapshot = {
+  hasStepCounter: boolean;
+  hasSignificantMotion: boolean;
+  hasAccelerometer: boolean;
+  permissionGranted: boolean;
+  monitoring: boolean;
+  totalStepsSinceBoot: number | null;
+  uptimeMs: number;
+  cadencePerMin: number;
+  inferredActivity: 'stationary' | 'walking' | 'running';
+  lastStepAt: number | null;
+  lastSignificantMotionAt: number | null;
+  audioOutput: 'speaker' | 'headphones' | 'bluetooth' | 'car_bluetooth';
+  screenInteractive: boolean;
+};
+
+export type ForegroundPostureSample = {
+  ok: boolean;
+  posture:
+    | 'desk_still'
+    | 'handheld_still'
+    | 'handheld_active'
+    | 'moving_rhythmic'
+    | 'screen_off'
+    | 'unavailable'
+    | 'insufficient_samples'
+    | 'unknown';
+  stdDev?: number;
+  flatOnSurface?: boolean;
+  sampleCount?: number;
+};
+
+export async function startNativeMotionMonitor(): Promise<boolean> {
+  const agent = loadNativeAgent() as {
+    startNativeMotionMonitor?: () => Promise<boolean>;
+  } | null;
+  if (!agent?.startNativeMotionMonitor) return false;
+  try {
+    return Boolean(await agent.startNativeMotionMonitor());
+  } catch {
+    return false;
+  }
+}
+
+export async function stopNativeMotionMonitor(): Promise<boolean> {
+  const agent = loadNativeAgent() as {
+    stopNativeMotionMonitor?: () => Promise<boolean>;
+  } | null;
+  if (!agent?.stopNativeMotionMonitor) return false;
+  try {
+    return Boolean(await agent.stopNativeMotionMonitor());
+  } catch {
+    return false;
+  }
+}
+
+export async function getNativeMotionSnapshot(): Promise<NativeMotionSnapshot | null> {
+  const agent = loadNativeAgent() as {
+    getNativeMotionSnapshot?: () => Promise<NativeMotionSnapshot>;
+  } | null;
+  if (!agent?.getNativeMotionSnapshot) return null;
+  try {
+    return await agent.getNativeMotionSnapshot();
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeNativeMotionUpdates(
+  listener: (snapshot: NativeMotionSnapshot) => void,
+): { remove: () => void } {
+  const agent = loadNativeAgent() as {
+    addListener?: (
+      eventName: string,
+      cb: (payload: NativeMotionSnapshot) => void,
+    ) => { remove: () => void };
+  } | null;
+  if (!agent?.addListener) return { remove: () => undefined };
+  try {
+    return agent.addListener('onNativeMotionUpdate', listener);
+  } catch {
+    return { remove: () => undefined };
+  }
+}
+
+export async function sampleForegroundPosture(): Promise<ForegroundPostureSample> {
+  const agent = loadNativeAgent() as {
+    sampleForegroundPosture?: () => Promise<ForegroundPostureSample>;
+  } | null;
+  if (!agent?.sampleForegroundPosture) return { ok: false, posture: 'unavailable' };
+  try {
+    return await agent.sampleForegroundPosture();
+  } catch {
+    return { ok: false, posture: 'unknown' };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Device compute health & streaming SHA-256 (On-Device AI)
+// ---------------------------------------------------------------------------
+
+export type DeviceComputeHealth = {
+  totalRamMb: number;
+  availableRamMb: number;
+  lowMemory: boolean;
+  batteryLevel: number;
+  isCharging: boolean;
+  batteryTempC: number | null;
+  freeStorageMb: number;
+};
+
+export async function getDeviceComputeHealth(): Promise<DeviceComputeHealth | null> {
+  const agent = loadNativeAgent() as {
+    getDeviceComputeHealth?: () => Promise<DeviceComputeHealth>;
+  } | null;
+  if (!agent?.getDeviceComputeHealth) return null;
+  try {
+    return await agent.getDeviceComputeHealth();
+  } catch {
+    return null;
+  }
+}
+
+export async function sha256FileNative(
+  rawPath: string,
+): Promise<{ ok: boolean; sha256?: string; sizeBytes?: number; error?: string }> {
+  const agent = loadNativeAgent() as {
+    sha256File?: (
+      p: string,
+    ) => Promise<{ ok: boolean; sha256?: string; sizeBytes?: number; error?: string }>;
+  } | null;
+  if (!agent?.sha256File) {
+    return { ok: false, error: '当前原生构建不支持原生 SHA-256 校验' };
+  }
+  try {
+    return await agent.sha256File(rawPath);
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : '校验失败' };
+  }
+}

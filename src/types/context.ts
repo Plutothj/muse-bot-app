@@ -52,7 +52,7 @@ export interface LiveContextSnapshot {
     lowPowerMode: boolean;
     networkType: 'wifi' | 'cellular' | 'offline';
     appState: 'active' | 'background' | 'inactive';
-    audioOutput: 'speaker' | 'headphones' | 'carplay' | 'unknown';
+    audioOutput: 'speaker' | 'headphones' | 'bluetooth' | 'car_bluetooth' | 'carplay' | 'unknown';
     /** Live telephony state; absent where the platform does not expose it. */
     call?: {
       inCall: boolean;

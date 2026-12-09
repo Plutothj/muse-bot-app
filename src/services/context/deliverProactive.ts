@@ -1,9 +1,13 @@
 import * as Notifications from 'expo-notifications';
-import { Platform } from 'react-native';
+import { router } from 'expo-router';
+import { AppState } from 'react-native';
 
+import { restorePII } from '@/src/ai/local/piiRedaction';
+import { showBanner } from '@/src/components/notifications/InAppBanner';
 import { presentMuseNotification } from '@/src/services/notifications/present';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import type { ProactiveDecision } from '@/src/types/context';
+import type { ApprovalPayload } from '@/src/types/muse';
 
 type DeliverArgs = {
   decision: ProactiveDecision;
@@ -11,6 +15,8 @@ type DeliverArgs = {
   body?: string;
   /** e.g. "地理围栏" / "目标：半马备赛" */
   source?: string;
+  /** Semantic event type so notification feedback actions know what to tune. */
+  eventType?: string;
   threadId?: string;
 };
 
@@ -18,13 +24,14 @@ type DeliverArgs = {
  * Single delivery path for proactive messages.
  *
  * The ProactiveEngine only decides *whether* to speak; this module performs
- * the actual Tier 2 side effects: an in-chat bubble plus (optionally) a local
- * notification. Tier 0/1 stay silent in chat and are handled by the caller.
+ * the actual Tier 2 side effects: an in-chat bubble plus a foreground banner
+ * or system notification. Tier 0/1 stay silent in chat and are handled by the caller.
  */
 export async function deliverProactiveMessage({
   decision,
   body,
   source,
+  eventType,
   threadId = 'main',
 }: DeliverArgs): Promise<boolean> {
   if (decision.suppressed || decision.tier < 2) return false;
@@ -33,52 +40,153 @@ export async function deliverProactiveMessage({
   const text = body ?? decision.body ?? '';
   if (!text) return false;
 
-  useMuseStore.getState().addMessage({
-    id: `proactive-${decision.eventId}`,
-    threadId,
-    role: 'agent',
-    kind: 'proactive_notice',
-    content: text,
-    isProactive: true,
-    proactiveSource: source,
-    createdAt: new Date().toISOString(),
-  });
+  const messageId = `proactive-${decision.eventId}`;
+  const existing = useMuseStore.getState().messages.some((m) => m.id === messageId);
+  if (!existing) {
+    useMuseStore.getState().addMessage({
+      id: messageId,
+      threadId,
+      role: 'agent',
+      kind: 'proactive_notice',
+      content: text,
+      isProactive: true,
+      proactiveSource: source ?? eventType,
+      createdAt: new Date().toISOString(),
+    });
+  }
 
-  // Tier 2 is the "standard push" tier per the delivery spec: chat bubble plus
-  // a system notification. Tier 3 only adds interactive/voice handling on top.
-  await presentLocalNotification(title, text);
-
+  await presentProactiveAlert({ title, body: text, eventType, threadId });
   return true;
 }
 
-/** Best-effort local notification; never throws into the caller. */
-export async function presentLocalNotification(
-  title: string,
-  body: string,
-  /**
-   * Approval notifications pass their id so the lock-screen buttons can resolve
-   * the right card. Without it the native action had nothing to act on.
-   */
-  approvalId?: string,
+/** Shows a Liquid Glass foreground banner when active, or a channel-routed OS notification. */
+export async function presentProactiveAlert(input: {
+  title: string;
+  body: string;
+  eventType?: string;
+  threadId?: string;
+}): Promise<void> {
+  const safeTitle = restorePII(input.title);
+  const safeBody = restorePII(input.body);
+  if (AppState.currentState === 'active') {
+    showBanner({
+      title: safeTitle,
+      body: safeBody,
+      tone: 'info',
+      durationMs: 4500,
+      onPress: () => {
+        if (input.threadId) useMuseStore.getState().setActiveThread(input.threadId);
+        router.push('/' as never);
+      },
+      action: {
+        label: '查看',
+        onPress: () => {
+          if (input.threadId) useMuseStore.getState().setActiveThread(input.threadId);
+          router.push('/' as never);
+        },
+      },
+    });
+    return;
+  }
+
+  await presentMuseNotification({
+    type: 'proactive_notice',
+    title: safeTitle,
+    body: safeBody,
+    data: {
+      eventType: input.eventType,
+      threadId: input.threadId ?? 'main',
+    },
+  });
+}
+
+/**
+ * Presents a rich approval alert:
+ *  - Foreground: Liquid Glass banner with fast actions (high-risk opens details;
+ *    medium-risk supports inline approve/reject).
+ *  - Background: channel-routed Android notification with full restored details
+ *    and risk-appropriate tray buttons (`APPROVAL_HIGH_RISK` vs `APPROVAL_CATEGORY`).
+ */
+export async function presentApprovalNotification(
+  approval: ApprovalPayload,
+  threadId = 'main',
 ): Promise<void> {
+  const safeTitle = restorePII(approval.title);
+  const safeService = restorePII(approval.serviceName || 'Muse');
+  const detailLines = (approval.details ?? [])
+    .map((d) => `${restorePII(d.label)}：${restorePII(d.value)}`)
+    .filter(Boolean);
+  const highRisk = approval.riskLevel === 'high';
+
+  if (AppState.currentState === 'active') {
+    const preview = detailLines[0] ? `${safeService} · ${detailLines[0]}` : safeService;
+    showBanner({
+      title: highRisk ? `高风险审批 · ${safeTitle}` : `需你批准 · ${safeTitle}`,
+      body: preview,
+      tone: highRisk ? 'warning' : 'info',
+      durationMs: 8000,
+      onPress: () => {
+        useMuseStore.getState().setActiveThread(threadId);
+        router.push('/' as never);
+      },
+      secondaryAction: {
+        label: '拒绝',
+        onPress: () => {
+          useMuseStore.getState().setApprovalStatus(approval.approvalId, 'rejected');
+        },
+      },
+      action: highRisk
+        ? {
+            label: '去核对',
+            onPress: () => {
+              useMuseStore.getState().setActiveThread(threadId);
+              router.push('/' as never);
+            },
+          }
+        : {
+            label: '批准',
+            onPress: () => {
+              useMuseStore.getState().setApprovalStatus(approval.approvalId, 'approved');
+            },
+          },
+    });
+  }
+
   try {
     const permission = await Notifications.getPermissionsAsync();
     if (!permission.granted) return;
 
-    // Route through the channel matrix so proactive messages land on
-    // muse_proactive and approvals on muse_approval, instead of one shared
-    // channel that made approvals indistinguishable from routine updates.
-    if (approvalId) {
-      await presentMuseNotification({
-        type: 'approval_request',
-        title,
-        body,
-        approval: { approvalId, serviceName: 'Muse', riskLevel: 'medium' },
-      });
-      return;
-    }
-    await presentMuseNotification({ type: 'proactive_notice', title, body });
+    await presentMuseNotification({
+      type: 'approval_request',
+      title: highRisk ? `高风险审批：${safeTitle}` : `Muse 等待你的批准`,
+      body: safeTitle,
+      approval: {
+        approvalId: approval.approvalId,
+        serviceName: safeService,
+        riskLevel: approval.riskLevel,
+        detailLines,
+        threadId,
+      },
+    });
   } catch {
-    // Notifications are a bonus; the in-chat bubble already landed.
+    // Additive: the card is already in the transcript.
   }
+}
+
+/** Legacy compatibility wrapper. */
+export async function presentLocalNotification(
+  title: string,
+  body: string,
+  approvalId?: string,
+): Promise<void> {
+  if (approvalId) {
+    await presentMuseNotification({
+      type: 'approval_request',
+      title,
+      body,
+      approval: { approvalId, serviceName: 'Muse', riskLevel: 'medium' },
+    });
+    return;
+  }
+  await presentProactiveAlert({ title, body });
 }

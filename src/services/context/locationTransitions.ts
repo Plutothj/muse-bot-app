@@ -1,7 +1,9 @@
 import { createMMKV } from 'react-native-mmkv';
 
+import { listLocalNotifications } from '@/src/db/localNotifications';
 import { envelope } from '@/src/services/context/ContextEngine';
 import { recordContextEvent } from '@/src/services/context/ContextSync';
+import { isDeviceChannelConnected } from '@/src/services/context/DeviceChannel';
 import { listGeofences, type Geofence } from '@/src/services/context/Geofencing';
 import { decideProactive } from '@/src/services/context/ProactiveEngine';
 import { deliverProactiveMessage } from '@/src/services/context/deliverProactive';
@@ -93,6 +95,29 @@ export type TransitionEvaluation = {
   isMoving: boolean;
 };
 
+/** Reads local-only SQLite parcel pickup codes extracted from notifications in the last 48h. */
+async function readRecentLocalParcels(): Promise<{ count: number; codes: string[] }> {
+  try {
+    const recent = await listLocalNotifications(40);
+    const cutoff = Date.now() - 48 * 3600_000;
+    const seenCodes = new Set<string>();
+    let count = 0;
+    for (const item of recent) {
+      if (item.category !== 'parcel') continue;
+      const postedMs = Date.parse(item.postedAt);
+      if (Number.isFinite(postedMs) && postedMs < cutoff) continue;
+      count += 1;
+      const payload = (item.payload ?? {}) as { code?: unknown };
+      if (typeof payload.code === 'string' && payload.code.trim()) {
+        seenCodes.add(payload.code.trim());
+      }
+    }
+    return { count, codes: [...seenCodes].slice(0, 3) };
+  } catch {
+    return { count: 0, codes: [] };
+  }
+}
+
 /**
  * Evaluates a real location fix against previous state & user geofences.
  * Emits enter/exit/city-change/significant-move events cleanly without jitter.
@@ -155,9 +180,10 @@ export async function evaluateLocationTransition(input: {
     !store.settings.hiddenMode && store.settings.locationPrecision !== 'off';
 
   if (prev && canEmitProactive) {
-    // 1. Geofence ENTER transitions
+    // 1. Geofence ENTER transitions (enrich home arrival with local parcel codes)
     for (const fence of nextActiveFences) {
       if (prevActiveSet.has(fence.id) || !fence.notifyOnEnter) continue;
+      const parcels = fence.tag === 'home' ? await readRecentLocalParcels() : { count: 0, codes: [] };
       emitted.push(
         envelope(
           'geofence.enter',
@@ -168,6 +194,12 @@ export async function evaluateLocationTransition(input: {
             lat: input.lat,
             lng: input.lng,
             city: effectiveCity,
+            ...(parcels.count > 0
+              ? {
+                  parcels: parcels.count,
+                  pickupCode: parcels.codes.length > 0 ? parcels.codes.join('、') : undefined,
+                }
+              : {}),
           },
           {
             location: {
@@ -302,31 +334,36 @@ export async function evaluateLocationTransition(input: {
     // rain outlook / calendar / goals) and user workflows also react!
     recordContextEvent(emitted);
 
-    // Local immediate proactive feedback for offline / instant responsiveness
-    const freshStore = useContextStore.getState();
-    for (const event of emitted) {
-      if (event.type === 'location.significant_move') continue;
-      const decision = decideProactive({
-        event,
-        snapshot: freshStore.snapshot,
-        settings: freshStore.settings,
-        proactivity: freshStore.proactivity,
-        quietHours: freshStore.quietHours,
-        lastDelivered: freshStore.lastDelivered,
-        onCall: freshStore.snapshot.device?.call?.inCall === true,
-      });
-      if (!decision.suppressed && decision.tier >= 2) {
-        useContextStore.setState((s) => ({
-          decisions: [decision, ...s.decisions].slice(0, 50),
-          lastDelivered: { ...s.lastDelivered, [event.type]: Date.now() },
-        }));
-        const label =
-          event.type === 'geofence.exit'
-            ? '离家感知'
-            : event.type === 'geofence.enter'
-              ? '到点感知'
-              : '位置感知';
-        void deliverProactiveMessage({ decision, source: label });
+    // Single narrator rule: when the cloud device socket is connected, let the
+    // cloud Silence Gate arbitrate & deliver (with real weather & daily budget)
+    // so the user never gets duplicate local + cloud notifications. Only fall
+    // back to local delivery when offline.
+    if (!isDeviceChannelConnected()) {
+      const freshStore = useContextStore.getState();
+      for (const event of emitted) {
+        if (event.type === 'location.significant_move') continue;
+        const decision = decideProactive({
+          event,
+          snapshot: freshStore.snapshot,
+          settings: freshStore.settings,
+          proactivity: freshStore.proactivity,
+          quietHours: freshStore.quietHours,
+          lastDelivered: freshStore.lastDelivered,
+          onCall: freshStore.snapshot.device?.call?.inCall === true,
+        });
+        if (!decision.suppressed && decision.tier >= 2) {
+          useContextStore.setState((s) => ({
+            decisions: [decision, ...s.decisions].slice(0, 50),
+            lastDelivered: { ...s.lastDelivered, [event.type]: Date.now() },
+          }));
+          const label =
+            event.type === 'geofence.exit'
+              ? '离家感知'
+              : event.type === 'geofence.enter'
+                ? '到点感知'
+                : '位置感知';
+          void deliverProactiveMessage({ decision, source: label, eventType: event.type });
+        }
       }
     }
   }
