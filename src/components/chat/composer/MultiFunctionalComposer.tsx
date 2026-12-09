@@ -4,6 +4,8 @@ import {
   ExpoSpeechRecognitionModule,
   useSpeechRecognitionEvent,
 } from 'expo-speech-recognition';
+
+import { DictationWaveform, useDictationVolume } from './DictationWaveform';
 import {
   AudioLines,
   ArrowUp,
@@ -141,13 +143,6 @@ export function MultiFunctionalComposer({
   const ui = useComposerUi();
   const [focused, setFocused] = useState(false);
   const [transcript, setTranscript] = useState('');
-  /**
-   * Input level from the recognizer, normalised to 0..1.
-   *
-   * The event reports -2..10 dB-ish units where anything below 0 is inaudible,
-   * so it is clamped and scaled rather than used raw.
-   */
-  const [micLevel, setMicLevel] = useState(0);
   const [userSkills, setUserSkills] = useState<
     Array<{ id: string; label: string; prompt: string }>
   >([]);
@@ -156,14 +151,10 @@ export function MultiFunctionalComposer({
   useSpeechRecognitionEvent('result', (event) => {
     setTranscript(event.results?.[0]?.transcript ?? '');
   });
-  useSpeechRecognitionEvent('volumechange', (event) => {
-    const raw = event.value ?? -2;
-    setMicLevel(Math.max(0, Math.min(1, (raw + 2) / 12)));
-  });
   useSpeechRecognitionEvent('end', () => {
     ui.setDictating(false);
-    setMicLevel(0);
   });
+
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -178,6 +169,10 @@ export function MultiFunctionalComposer({
 
   const hasText = value.trim().length > 0;
   const hasAttachments = attachments.length > 0;
+
+  // Level lives in a SharedValue, not state: the recognizer emits every 60ms and
+  // re-rendering the composer that often made typing lag while dictating.
+  const dictationVolume = useDictationVolume(ui.dictating);
 
   const mode: ComposerMode = ui.dictating
     ? 'dictating'
@@ -241,9 +236,13 @@ export function MultiFunctionalComposer({
       ExpoSpeechRecognitionModule.start({
         lang: 'zh-CN',
         interimResults: true,
+        // Without continuous the recognizer ends after the first pause, which
+        // made dictating a sentence feel like it kept hanging up on the user.
+        continuous: true,
         // The waveform is driven by real input level; without this the bars
         // just looped on a fixed animation regardless of whether anyone spoke.
-        volumeChangeEventOptions: { enabled: true, intervalMillis: 100 },
+        // 60ms matches the waveform's spring settling time; slower reads as jerky.
+        volumeChangeEventOptions: { enabled: true, intervalMillis: 60 },
       });
     } catch {
       ui.setDictating(false);
@@ -502,21 +501,17 @@ export function MultiFunctionalComposer({
 
         {mode === 'dictating' ? (
           <View style={styles.dictation}>
-            {/* Bars follow the live input level. Each bar gets a slightly
-                different gain so a steady voice still reads as a wave rather
-                than a solid block. */}
-            {Array.from({ length: 7 }).map((_, index) => {
-              const gain = [0.45, 0.75, 1, 0.85, 1, 0.7, 0.4][index] ?? 0.6;
-              const scale = Math.max(0.16, micLevel * gain);
-              return (
-                <MotiView
-                  key={index}
-                  animate={{ scaleY: scale }}
-                  transition={{ type: 'timing', duration: 110 } as never}
-                  style={[styles.wave, { backgroundColor: palette.primary }]}
-                />
-              );
-            })}
+            <DictationWaveform
+              active={mode === 'dictating'}
+              volume={dictationVolume}
+              barCount={14}
+              maxHeight={26}
+              minHeight={3}
+              barWidth={3}
+              barGap={3}
+              color={palette.primary}
+              inactiveColor={palette.border}
+            />
             <Text numberOfLines={1} style={{ color: palette.textSecondary, fontSize: 12, flex: 1, marginLeft: 8 }}>
               {transcript || '正在聆听…'}
             </Text>
@@ -659,6 +654,5 @@ const styles = StyleSheet.create({
   micButton: { width: 34, height: 36, alignItems: 'center', justifyContent: 'center' },
   actionButton: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   dictation: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 3, minHeight: 36 },
-  wave: { width: 3, height: 22, borderRadius: 2 },
   dictationButton: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
 });
