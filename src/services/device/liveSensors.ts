@@ -7,6 +7,68 @@ import { readHealthConnect } from '@/src/services/device/nativeAgent';
 import { resolveLocation } from '@/src/services/context/amapClient';
 import { useContextStore } from '@/src/store/useContextStore';
 
+/** How long a platform location read may take before we fall back. */
+const LOCATION_TIMEOUT_MS = 6_000;
+/** A last-known fix older than this is too stale to answer "right now". */
+const LAST_KNOWN_MAX_AGE_MS = 10 * 60_000;
+
+/**
+ * Races a promise against a hard deadline.
+ *
+ * The device channel times out at 25s (`DEVICE_TIMEOUT_MS`), and a cold GPS
+ * start indoors can exceed that before the platform gives up. Racing keeps the
+ * tool call bounded so the phone answers with the degraded fix instead of the
+ * WebSocket request dying first.
+ */
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label}_timeout`)), ms);
+    // Attach handlers on both legs: a timeout that wins must not leave the
+    // platform promise as an unhandled rejection when it settles later.
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+/** Last known fix, used when a live read is too slow or unavailable. */
+async function getLastKnownPosition(): Promise<Location.LocationObject | null> {
+  try {
+    return await Location.getLastKnownPositionAsync({ maxAge: LAST_KNOWN_MAX_AGE_MS });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Best available position reading.
+ *
+ * `Balanced` resolves through Wi-Fi/cell indoors; requesting `High` forced a
+ * satellite cold start and routinely hung for the full device timeout inside
+ * buildings. The cached fix covers the remaining gap (GPS off, no sky view).
+ */
+export async function getBestAvailablePosition(): Promise<Location.LocationObject | null> {
+  try {
+    return (
+      (await withTimeout(
+        Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+        LOCATION_TIMEOUT_MS,
+        'location',
+      ).catch(() => null)) ?? (await getLastKnownPosition())
+    );
+  } catch (error) {
+    console.warn('[device] position read failed', error);
+    return null;
+  }
+}
+
 /**
  * Live location read for agent tool calls.
  *
@@ -24,15 +86,15 @@ export async function getPreciseLocation(): Promise<{
   try {
     const permission = await Location.getForegroundPermissionsAsync();
     if (permission.granted) {
-      const position = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.High,
-      });
-      return {
-        lat: position.coords.latitude,
-        lng: position.coords.longitude,
-        accuracyM: position.coords.accuracy ?? undefined,
-        source: 'gps',
-      };
+      const position = await getBestAvailablePosition();
+      if (position) {
+        return {
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+          accuracyM: position.coords.accuracy ?? undefined,
+          source: 'gps',
+        };
+      }
     }
   } catch (error) {
     console.warn('[device] precise location failed', error);
@@ -137,9 +199,10 @@ export async function readCurrentCity(): Promise<{
   try {
     const permission = await Location.getForegroundPermissionsAsync();
     if (!permission.granted) return null;
-    const position = await Location.getCurrentPositionAsync({
-      accuracy: Location.Accuracy.Balanced,
-    });
+    // Same bounded read as `getPreciseLocation`: a cold GPS start indoors must
+    // not hang the device channel until its 25s timeout.
+    const position = await getBestAvailablePosition();
+    if (!position) return null;
     const resolved = await resolveLocation({
       lat: position.coords.latitude,
       lng: position.coords.longitude,

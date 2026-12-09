@@ -32,6 +32,7 @@ function toRow(message: ChatMessage) {
     createdAt,
     isProactive,
     deliveryState,
+    parentMessageId,
     toolSteps,
     approval,
     browserLive,
@@ -44,6 +45,7 @@ function toRow(message: ChatMessage) {
   } = message;
 
   const payload = {
+    parentMessageId,
     toolSteps,
     approval,
     browserLive,

@@ -7,7 +7,7 @@ import { Platform } from 'react-native';
 
 import { mergeSnapshot } from '@/src/services/context/ContextEngine';
 import { getCallState } from '@/src/services/device/nativeAgent';
-import { syncHealthSnapshot } from '@/src/services/device/liveSensors';
+import { getBestAvailablePosition, syncHealthSnapshot } from '@/src/services/device/liveSensors';
 import { syncMotionSnapshot } from '@/src/services/context/MotionTracker';
 import { resolveLocation } from '@/src/services/context/amapClient';
 import { useContextStore } from '@/src/store/useContextStore';
@@ -67,31 +67,35 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
     try {
       const permission = await Location.requestForegroundPermissionsAsync();
       if (permission.granted) {
-        const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        // Bounded read with a last-known fallback: a cold GPS start indoors
+        // used to stall this path until the platform gave up, so the snapshot
+        // never got a city for the rest of the session.
+        const position = await getBestAvailablePosition();
+        if (position) {
+          // The coordinate is ALWAYS sent for resolution, even when the user
+          // chose "city only": reverse geocoding is how the city is obtained in
+          // the first place, so withholding it made nearby search impossible.
+          // What the user restricts is *persistence*, not the lookup — the
+          // shape stored below decides that.
+          const resolved = await resolveLocation({
+            lat: position.coords.latitude,
+            lng: position.coords.longitude,
+          });
 
-        // The coordinate is ALWAYS sent for resolution, even when the user
-        // chose "city only": reverse geocoding is how the city is obtained in
-        // the first place, so withholding it made nearby search impossible.
-        // What the user restricts is *persistence*, not the lookup — the shape
-        // stored below decides that.
-        const resolved = await resolveLocation({
-          lat: position.coords.latitude,
-          lng: position.coords.longitude,
-        });
-
-        const precision = state.settings.locationPrecision;
-        patch.location = {
-          precision,
-          // Only `exact` keeps the raw coordinate in the snapshot. `city` keeps
-          // the resolved city/district and drops lat/lng entirely.
-          lat: precision === 'exact' ? position.coords.latitude : undefined,
-          lng: precision === 'exact' ? position.coords.longitude : undefined,
-          placeTag: resolved?.placeTag ?? 'unknown',
-          placeName: resolved?.poiName ?? resolved?.address,
-          city: resolved?.city,
-          district: resolved?.district,
-          isMoving: false,
-        };
+          const precision = state.settings.locationPrecision;
+          patch.location = {
+            precision,
+            // Only `exact` keeps the raw coordinate in the snapshot. `city`
+            // keeps the resolved city/district and drops lat/lng entirely.
+            lat: precision === 'exact' ? position.coords.latitude : undefined,
+            lng: precision === 'exact' ? position.coords.longitude : undefined,
+            placeTag: resolved?.placeTag ?? 'unknown',
+            placeName: resolved?.poiName ?? resolved?.address,
+            city: resolved?.city,
+            district: resolved?.district,
+            isMoving: false,
+          };
+        }
       }
     } catch {
       // Permission can be denied; keep the rest of the snapshot.

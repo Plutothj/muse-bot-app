@@ -45,7 +45,7 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
     case 'device.get_current_city': {
       const place = await readCurrentCity();
       if (!place) {
-        return { ok: false, message: '当前位置不可用（未授权定位或反向地理编码失败）' };
+        return { ok: false, message: '当前位置不可用（未授权定位，或暂时拿不到系统定位）' };
       }
       const label = [place.city, place.district, place.placeName].filter(Boolean).join(' · ');
       return { ok: true, message: label || place.address || '未知位置' };
@@ -54,7 +54,7 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
       // Reads the GPS right now; the cached snapshot can be minutes old and the
       // agent asks for "precise" when it actually needs a fix.
       const location = await getPreciseLocation();
-      if (!location) return { ok: false, message: '定位不可用（未授权或尚无定位）' };
+      if (!location) return { ok: false, message: '定位不可用（未授权，或暂时拿不到系统定位）' };
       const accuracy = location.accuracyM ? ` ±${Math.round(location.accuracyM)}m` : '';
       const note = location.source === 'snapshot' ? '（缓存位置）' : '';
       return {
