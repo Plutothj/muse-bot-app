@@ -4,6 +4,8 @@ import { Platform } from 'react-native';
 
 import { localAIEngine, type IdeaTriageResult } from '@/src/ai/local/localAIEngine';
 import { useLocalModelStore } from '@/src/ai/local/modelManager';
+import { redactPII } from '@/src/ai/local/piiRedaction';
+import { recordLocalShareSummary } from '@/src/services/context/SensorHub';
 import { recognizeTextFromUri } from '@/src/services/device/nativeAgent';
 import { analyzeShared, type SharedAnalysis } from './shareAnalysis';
 import { useContextStore } from '@/src/store/useContextStore';
@@ -220,6 +222,15 @@ export function useShareIntake(): void {
     void enrichIntakeWithOcr(intake).then((enriched) => {
       if (latestIntakeId.current !== enriched.intakeId) return;
 
+      const rawSummary = (enriched.ocrText || enriched.text || enriched.analysis.label).trim();
+      if (rawSummary) {
+        recordLocalShareSummary({
+          kind: enriched.analysis.kind,
+          label: enriched.analysis.label,
+          summary: rawSummary,
+        });
+      }
+
       // Semantic event: the cloud gate decides what to do with it, and the memory
       // extractor can learn that this kind of share matters to the user.
       useContextStore.getState().simulateScenario({
@@ -229,7 +240,8 @@ export function useShareIntake(): void {
         eventType: 'input.screenshot_shared',
         payload: {
           kind: enriched.analysis.kind,
-          label: enriched.analysis.label,
+          label: redactPII(enriched.analysis.label),
+          summary: rawSummary ? redactPII(rawSummary).slice(0, 140) : undefined,
           entities: enriched.analysis.entities,
           hasFiles: enriched.fileUris.length > 0,
           hasOcr: Boolean(enriched.ocrText),

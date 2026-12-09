@@ -64,6 +64,7 @@ export async function presentProactiveAlert(input: {
   title: string;
   body: string;
   eventType?: string;
+  dedupTopic?: string;
   threadId?: string;
 }): Promise<void> {
   const safeTitle = restorePII(input.title);
@@ -95,6 +96,7 @@ export async function presentProactiveAlert(input: {
     body: safeBody,
     data: {
       eventType: input.eventType,
+      dedupTopic: input.dedupTopic,
       threadId: input.threadId ?? 'main',
     },
   });
@@ -117,13 +119,18 @@ export async function presentApprovalNotification(
     .map((d) => `${restorePII(d.label)}：${restorePII(d.value)}`)
     .filter(Boolean);
   const highRisk = approval.riskLevel === 'high';
+  const isProactiveDraft = approval.proactiveOrigin === true;
 
   if (AppState.currentState === 'active') {
     const preview = detailLines[0] ? `${safeService} · ${detailLines[0]}` : safeService;
     showBanner({
-      title: highRisk ? `高风险审批 · ${safeTitle}` : `需你批准 · ${safeTitle}`,
+      title: isProactiveDraft
+        ? `Muse 主动建议 · ${safeTitle}`
+        : highRisk
+          ? `高风险审批 · ${safeTitle}`
+          : `需你批准 · ${safeTitle}`,
       body: preview,
-      tone: highRisk ? 'warning' : 'info',
+      tone: highRisk && !isProactiveDraft ? 'warning' : 'info',
       durationMs: 8000,
       onPress: () => {
         useMuseStore.getState().setActiveThread(threadId);
@@ -158,12 +165,17 @@ export async function presentApprovalNotification(
 
     await presentMuseNotification({
       type: 'approval_request',
-      title: highRisk ? `高风险审批：${safeTitle}` : `Muse 等待你的批准`,
+      title: isProactiveDraft
+        ? `Muse 主动建议：${safeTitle}`
+        : highRisk
+          ? `高风险审批：${safeTitle}`
+          : `Muse 等待你的批准`,
       body: safeTitle,
       approval: {
         approvalId: approval.approvalId,
         serviceName: safeService,
         riskLevel: approval.riskLevel,
+        proactiveOrigin: approval.proactiveOrigin,
         detailLines,
         threadId,
       },

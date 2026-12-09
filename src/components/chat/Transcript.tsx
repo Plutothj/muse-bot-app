@@ -117,6 +117,7 @@ export type TranscriptItem =
       id: string;
       text: string;
       source?: string;
+      dedupTopic?: string;
       createdAt: Date;
       isFirstInGroup?: boolean;
       isLastInGroup?: boolean;
@@ -218,6 +219,7 @@ export function buildTranscript(
           id: message.id,
           text: noticeText,
           source: message.proactiveSource,
+          dedupTopic: message.proactiveDedupTopic,
           createdAt,
         });
         break;
@@ -981,6 +983,21 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
           borderColor: highRisk ? palette.warning : palette.border,
         },
       ]}>
+      {approval.proactiveOrigin ? (
+        <View
+          style={[
+            styles.tinyTag,
+            {
+              backgroundColor: palette.primarySoft,
+              alignSelf: 'flex-start',
+              marginBottom: 6,
+            },
+          ]}>
+          <Text style={{ color: palette.primary, fontSize: 10.5, fontWeight: '700' }}>
+            ✨ Muse 主动建议
+          </Text>
+        </View>
+      ) : null}
       <View style={styles.cardHeaderRow}>
         <ShieldAlert size={16} color={highRisk ? palette.warning : palette.textSecondary} />
         <Text style={{ color: palette.text, fontSize: 15, fontWeight: '700', flex: 1 }}>{displayTitle}</Text>
@@ -1000,6 +1017,17 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
         </View>
       </View>
       <Text style={{ color: palette.textSecondary, fontSize: 12, marginTop: 2 }}>{displayService}</Text>
+      {approval.proactiveOrigin && approval.proactiveReason ? (
+        <Text
+          style={{
+            color: palette.textSecondary,
+            fontSize: 12,
+            lineHeight: 17,
+            marginTop: 4,
+          }}>
+          判断依据：{restorePII(approval.proactiveReason)}
+        </Text>
+      ) : null}
 
       {highRisk ? (
         // Says out loud why this one is different, before the details table.
@@ -1230,10 +1258,12 @@ function MessageMenu({
 function ProactiveBubble({
   text,
   source,
+  dedupTopic,
   palette,
 }: {
   text: string;
   source?: string;
+  dedupTopic?: string;
   palette: FlatColorScheme;
 }) {
   const [feedback, setFeedback] = useState<'helpful' | 'mute_type' | null>(null);
@@ -1244,7 +1274,7 @@ function ProactiveBubble({
     setFeedback(action);
     void apiFetch('/v1/proactive/feedback', {
       method: 'POST',
-      body: { action, eventType: source, body: text },
+      body: { action, eventType: source, dedupTopic, body: text },
       timeoutMs: 8_000,
     }).catch(() => undefined);
     showToast(action === 'helpful' ? '已记住：这类提醒对你有帮助' : '已调低此类主动提醒频率');
@@ -1363,7 +1393,14 @@ export function TranscriptRow({
   }
 
   if (item.kind === 'proactive') {
-    return <ProactiveBubble text={item.text} source={item.source} palette={palette} />;
+    return (
+      <ProactiveBubble
+        text={item.text}
+        source={item.source}
+        dedupTopic={item.dedupTopic}
+        palette={palette}
+      />
+    );
   }
 
   return (

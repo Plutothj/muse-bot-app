@@ -121,6 +121,7 @@ async function handleBackgroundResponse(response: Device.NotificationResponse): 
 
   if (action === 'snooze_30m' || action === 'mute_type') {
     const eventType = typeof data.eventType === 'string' ? data.eventType : undefined;
+    const dedupTopic = typeof data.dedupTopic === 'string' ? data.dedupTopic : undefined;
     const notifId = response.notification.request.identifier;
     if (notifId) {
       await Device.dismissNotificationAsync(notifId).catch(() => undefined);
@@ -131,6 +132,7 @@ async function handleBackgroundResponse(response: Device.NotificationResponse): 
         body: {
           action,
           eventType,
+          dedupTopic,
           title: response.notification.request.content.title ?? undefined,
           body: response.notification.request.content.body ?? undefined,
         },

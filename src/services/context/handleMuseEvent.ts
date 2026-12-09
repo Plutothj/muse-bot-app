@@ -66,6 +66,8 @@ function applyApproval(data: Record<string, unknown>, fallbackThreadId = 'main')
           : ['once', 'task', 'always'],
     selectedScope: (data.selectedScope as ApprovalPayload['selectedScope']) ?? 'once',
     status: 'pending',
+    proactiveOrigin: data.proactiveOrigin === true ? true : undefined,
+    proactiveReason: typeof data.proactiveReason === 'string' ? data.proactiveReason : undefined,
   };
 
   store.addMessage({
@@ -107,6 +109,7 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
         } else if (partType === 'data-proactive-notice') {
           const body = String(data.text ?? text);
           const source = data.source ? String(data.source) : undefined;
+          const dedupTopic = data.dedupTopic ? String(data.dedupTopic) : undefined;
           const title = String(data.title ?? 'Muse');
           if (body) {
             const existing = useMuseStore
@@ -121,6 +124,7 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
                 content: body,
                 isProactive: true,
                 proactiveSource: source,
+                proactiveDedupTopic: dedupTopic,
                 createdAt: String(event.createdAt ?? new Date().toISOString()),
               });
             }
@@ -128,6 +132,7 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
               title,
               body,
               eventType: source,
+              dedupTopic,
               threadId,
             });
           }

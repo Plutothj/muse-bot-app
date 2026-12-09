@@ -1,7 +1,15 @@
 import * as Haptics from 'expo-haptics';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, AppState, Platform, Text, View } from 'react-native';
+import { Alert, AppState, Platform, Pressable, Text, View } from 'react-native';
+
+import {
+  fetchBrainRuns,
+  triggerBrainProbe,
+  type BrainProbeResponse,
+  type BrainRunsResponse,
+} from '@/src/api/proactivity';
+import { restorePII } from '@/src/ai/local/piiRedaction';
 
 import { useSheetBus } from '@/src/components/sheets/sheetBus';
 import {
@@ -80,6 +88,8 @@ export default function SensingScreen() {
   const sheets = useSheetBus();
   const settings = useContextStore((s) => s.settings);
   const setSettings = useContextStore((s) => s.setSettings);
+  const shadowMode = useContextStore((s) => s.shadowMode);
+  const setShadowMode = useContextStore((s) => s.setShadowMode);
   const snapshot = useContextStore((s) => s.snapshot);
   const decisions = useContextStore((s) => s.decisions);
   const simulateScenario = useContextStore((s) => s.simulateScenario);
@@ -96,6 +106,47 @@ export default function SensingScreen() {
   const [locDiag, setLocDiag] = useState<string | null>(null);
   const [postureText, setPostureText] = useState<string | null>(null);
   const [postureTesting, setPostureTesting] = useState(false);
+  const [brainData, setBrainData] = useState<BrainRunsResponse | null>(null);
+  const [brainLoading, setBrainLoading] = useState(false);
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [probeResult, setProbeResult] = useState<BrainProbeResponse | null>(null);
+  const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
+
+  const refreshBrainConsole = useCallback(async () => {
+    setBrainLoading(true);
+    try {
+      const data = await fetchBrainRuns(10);
+      setBrainData(data);
+      if (data.settings?.shadowMode !== undefined) {
+        useContextStore.setState({ shadowMode: data.settings.shadowMode });
+      }
+    } catch {
+      // Cloud unreachable — keep existing state quietly.
+    } finally {
+      setBrainLoading(false);
+    }
+  }, []);
+
+  async function handleBrainProbe() {
+    if (probeBusy) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setProbeBusy(true);
+    try {
+      // Sync latest on-device atomic signals before waking the cloud brain.
+      await syncDeviceSnapshot().catch(() => undefined);
+      const res = await triggerBrainProbe({ execute: false });
+      setProbeResult(res);
+      showToast(`大脑决策：${res.run?.action ?? res.outcome}`);
+      void refreshBrainConsole();
+    } catch (error) {
+      Alert.alert(
+        '唤醒大脑失败',
+        error instanceof Error ? error.message : '请确认云端服务已启动且网络畅通',
+      );
+    } finally {
+      setProbeBusy(false);
+    }
+  }
 
   const refreshLocStatus = useCallback(async () => {
     const [perm, providers] = await Promise.all([
@@ -109,7 +160,8 @@ export default function SensingScreen() {
   useFocusEffect(
     useCallback(() => {
       void refreshLocStatus();
-    }, [refreshLocStatus]),
+      void refreshBrainConsole();
+    }, [refreshLocStatus, refreshBrainConsole]),
   );
 
   useEffect(() => {
@@ -420,6 +472,171 @@ export default function SensingScreen() {
         </Text>
         {postureText ? (
           <Text style={[Typography.caption, { color: palette.textTertiary }]}>{postureText}</Text>
+        ) : null}
+      </SurfaceBlock>
+
+      {/* Proactive Perception Brain Observability Console */}
+      <SectionHeading>主动感知大脑控制台</SectionHeading>
+      <SurfaceBlock style={{ gap: 10 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+            <StatusDot
+              tone={
+                brainData?.usage.proactivePaused
+                  ? 'danger'
+                  : shadowMode
+                    ? 'warn'
+                    : 'ok'
+              }
+            />
+            <Text style={{ fontSize: 13.5, fontWeight: '600', color: palette.textPrimary }}>
+              {shadowMode ? 'Shadow 观察模式（静默记录）' : '实时 Agent 大脑运行中'}
+            </Text>
+          </View>
+          <TextButton
+            label={brainLoading ? '刷新中…' : '刷新'}
+            disabled={brainLoading}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              void refreshBrainConsole();
+            }}
+          />
+        </View>
+
+        <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+          {brainData
+            ? `今日大脑算力 ¥${brainData.usage.proactiveCostCny.toFixed(3)} / ¥${brainData.usage.proactiveBudgetCny.toFixed(2)}（${brainData.usage.proactivePercentUsed}%） · 打扰 ${brainData.budget.interruptions}/${brainData.budget.limit} · 主动建议审批 ${brainData.budget.proactiveDraftApprovals}/${brainData.budget.draftApprovalLimit}`
+            : '端侧仅上报脱敏原子信号（零验证码），由云端大脑跨维度自主判断是否值得协助。'}
+        </Text>
+
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingTop: 4,
+            borderTopWidth: 1,
+            borderTopColor: palette.borderSubtle,
+            gap: 12,
+          }}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={{ fontSize: 13.5, fontWeight: '600', color: palette.textPrimary }}>
+              Shadow 观察模式
+            </Text>
+            <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+              开启后大脑正常思考并记录完整推理链，但绝不推送打扰也不改动数据。
+            </Text>
+          </View>
+          <SpecSwitch
+            value={shadowMode}
+            onChange={(next) => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setShadowMode(next);
+              showToast(next ? '已开启 Shadow 观察模式' : '已切回实时主动触达');
+            }}
+          />
+        </View>
+
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+          <TextButton
+            label={probeBusy ? '大脑正在综合思考…' : '立即唤醒大脑思考'}
+            disabled={probeBusy}
+            onPress={() => void handleBrainProbe()}
+          />
+          <Text style={[Typography.caption, { color: palette.textTertiary }]}>
+            本地信号：{snapshot.localSignals?.recentNotices?.length ?? 0} 条通知 ·{' '}
+            {snapshot.localSignals?.missedCalls?.length ?? 0} 未接 ·{' '}
+            {snapshot.localSignals?.recentShares?.length ?? 0} 分享
+          </Text>
+        </View>
+
+        {probeResult?.run ? (
+          <View
+            style={{
+              padding: 10,
+              borderRadius: 10,
+              backgroundColor: palette.bgCanvas,
+              borderWidth: 1,
+              borderColor: palette.borderSubtle,
+              gap: 4,
+            }}>
+            <Text style={{ fontSize: 12.5, fontWeight: '700', color: palette.accentPrimary }}>
+              实时探测结果 · {probeResult.run.action}（置信 {Math.round(probeResult.run.confidence * 100)}% ·{' '}
+              {probeResult.run.elapsedMs}ms）
+            </Text>
+            <Text style={[Typography.caption, { color: palette.textPrimary }]}>
+              推理：{restorePII(probeResult.run.reasoning)}
+            </Text>
+            {probeResult.run.message ? (
+              <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+                拟输出：{restorePII(probeResult.run.message)}
+              </Text>
+            ) : null}
+            <Text style={[Typography.caption, { color: palette.textTertiary }]}>
+              主题：{probeResult.run.dedupTopic ?? '-'} · 工具：
+              {probeResult.run.toolsUsed.length > 0 ? probeResult.run.toolsUsed.join('、') : '无'}
+            </Text>
+          </View>
+        ) : null}
+
+        {brainData && brainData.runs.length > 0 ? (
+          <View style={{ gap: 6, paddingTop: 4, borderTopWidth: 1, borderTopColor: palette.borderSubtle }}>
+            <Text style={{ fontSize: 12, fontWeight: '600', color: palette.textSecondary }}>
+              近期思考记录（点击展开推理过程）
+            </Text>
+            {brainData.runs.slice(0, 6).map((run) => {
+              const expanded = expandedRunId === run.id;
+              return (
+                <Pressable
+                  key={run.id}
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    setExpandedRunId(expanded ? null : run.id);
+                  }}
+                  style={{
+                    paddingVertical: 6,
+                    paddingHorizontal: 8,
+                    borderRadius: 8,
+                    backgroundColor: palette.bgCanvas,
+                    borderWidth: 1,
+                    borderColor: palette.borderSubtle,
+                    gap: 3,
+                  }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
+                    <Text
+                      numberOfLines={1}
+                      style={{ fontSize: 12.5, fontWeight: '600', color: palette.textPrimary, flex: 1 }}>
+                      [{run.action}] {run.title ? restorePII(run.title) : run.triggerKind}
+                    </Text>
+                    <Text style={[Typography.caption, { color: palette.textTertiary }]}>
+                      {Math.round(run.confidence * 100)}% · {run.outcome}
+                    </Text>
+                  </View>
+                  <Text
+                    numberOfLines={expanded ? undefined : 1}
+                    style={[Typography.caption, { color: palette.textSecondary }]}>
+                    {restorePII(run.reasoning)}
+                  </Text>
+                  {expanded ? (
+                    <View style={{ gap: 2, marginTop: 2 }}>
+                      {run.message ? (
+                        <Text style={[Typography.caption, { color: palette.textPrimary }]}>
+                          内容：{restorePII(run.message)}
+                        </Text>
+                      ) : null}
+                      <Text style={[Typography.caption, { color: palette.textTertiary }]}>
+                        触发：{run.triggerSummary}
+                      </Text>
+                      <Text style={[Typography.caption, { color: palette.textTertiary }]}>
+                        工具：{run.toolsUsed.length > 0 ? run.toolsUsed.join('、') : '未调用'} · 主题：
+                        {run.dedupTopic ?? '-'} · {run.elapsedMs}ms · ¥{run.estimatedCostCny.toFixed(4)}
+                      </Text>
+                    </View>
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </View>
         ) : null}
       </SurfaceBlock>
 

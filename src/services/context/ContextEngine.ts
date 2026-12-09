@@ -41,6 +41,12 @@ export function mergeSnapshot(
     calendarHint: delta.calendarHint
       ? { ...current.calendarHint, ...delta.calendarHint }
       : current.calendarHint,
+    permissions: delta.permissions
+      ? { ...current.permissions, ...delta.permissions }
+      : current.permissions,
+    localSignals: delta.localSignals
+      ? { ...current.localSignals, ...delta.localSignals }
+      : current.localSignals,
   };
 }
 

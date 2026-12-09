@@ -38,7 +38,10 @@ type BaseInput = {
 /** Approval notifications carry the id & risk level the tray buttons depend on. */
 export type ApprovalNotificationInput = BaseInput & {
   type: 'approval_request';
-  approval: Pick<ApprovalPayload, 'approvalId' | 'serviceName' | 'riskLevel'> & {
+  approval: Pick<
+    ApprovalPayload,
+    'approvalId' | 'serviceName' | 'riskLevel' | 'proactiveOrigin'
+  > & {
     detailLines?: string[];
     threadId?: string;
   };
@@ -99,7 +102,10 @@ export async function presentMuseNotification(input: MuseNotificationInput): Pro
     const permission = await Notifications.getPermissionsAsync();
     if (!permission.granted) return;
 
-    const channelKey = TYPE_CHANNEL[input.type];
+    const channelKey =
+      input.type === 'approval_request' && input.approval.proactiveOrigin
+        ? 'proactive'
+        : TYPE_CHANNEL[input.type];
     const soundMode = input.soundMode ?? (channelKey === 'daemon' ? 'silent' : 'system');
     const channelId = channelIdFor(channelKey, soundMode);
 

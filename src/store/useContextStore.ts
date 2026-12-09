@@ -47,6 +47,7 @@ type ContextState = {
   settings: SensingSettings;
   proactivity: ProactivityLevel;
   quietHours: QuietHours;
+  shadowMode: boolean;
   lastDelivered: Record<string, number>;
   sync: ContextSyncState;
   simulateScenario: (scenario: Scenario) => ProactiveDecision;
@@ -55,6 +56,7 @@ type ContextState = {
   setSettings: (patch: Partial<SensingSettings>) => void;
   setProactivity: (level: ProactivityLevel) => void;
   setQuietHours: (patch: Partial<QuietHours>) => void;
+  setShadowMode: (enabled: boolean) => void;
   clearEvents: () => void;
 };
 
@@ -67,6 +69,7 @@ export const useContextStore = create<ContextState>()(
       settings: defaultSettings,
       proactivity: 'balanced',
       quietHours: defaultQuietHours,
+      shadowMode: false,
       lastDelivered: {},
       sync: { online: true, pending: 0 },
       setSnapshot: (patch) =>
@@ -114,12 +117,24 @@ export const useContextStore = create<ContextState>()(
         set({ proactivity });
         // The cloud gate must see the same level, otherwise it keeps delivering
         // at the old aggressiveness while the UI claims otherwise.
-        void syncProactivityToServer({ level: proactivity }).catch(() => undefined);
+        const { quietHours, shadowMode } = get();
+        void syncProactivityToServer({ level: proactivity, quietHours, shadowMode }).catch(
+          () => undefined,
+        );
       },
       setQuietHours: (patch) => {
         set((state) => ({ quietHours: { ...state.quietHours, ...patch } }));
+        const { proactivity, quietHours, shadowMode } = get();
+        void syncProactivityToServer({ level: proactivity, quietHours, shadowMode }).catch(
+          () => undefined,
+        );
+      },
+      setShadowMode: (shadowMode) => {
+        set({ shadowMode });
         const { proactivity, quietHours } = get();
-        void syncProactivityToServer({ level: proactivity, quietHours }).catch(() => undefined);
+        void syncProactivityToServer({ level: proactivity, quietHours, shadowMode }).catch(
+          () => undefined,
+        );
       },
       clearEvents: () => set({ events: [], decisions: [], lastDelivered: {} }),
     }),

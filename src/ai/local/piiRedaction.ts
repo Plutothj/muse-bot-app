@@ -1,46 +1,140 @@
 /**
- * Local PII shield (L0).
+ * Local PII shield (L0) with device-only persistence.
  *
- * The cloud model may reason over a bill, a screenshot transcript or a chat
- * line, but it never needs the real phone number, ID or address. This module
- * replaces those values with stable placeholders before a request leaves the
- * device, and restores them in the UI and in device-tool arguments.
+ * The cloud model and Proactive Brain may reason over bills, missed calls,
+ * cleaned notification summaries, and screenshot OCR, but they never receive
+ * the user's raw phone numbers, IDs, bank cards, OTPs or addresses. This module
+ * replaces sensitive values with stable placeholders (`[PHONE_1]`, `[PERSON_1]`,
+ * etc.) before any payload leaves the phone, and restores them transparently on
+ * device in chat bubbles, notifications, approval cards, and native tool args.
  *
- * Mapping rule: placeholders live in process memory only. They are never
- * uploaded, never written to SQLite and never logged. That is the point — a
- * leaked server database contains `[PHONE_1]`, not the user's number. It also
- * means a mapping is lost on app restart, which is acceptable for a privacy
- * shield; the server may then see an unresolved placeholder in old history.
- *
- * Deliberately conservative: bank cards must pass Luhn, ID cards must pass the
- * GB 11643 checksum, and names are only redacted behind an explicit label
- * (`联系人：张三`). A false positive hides an amount the user wanted to ask
- * about; a false negative leaks a number. Both matter, so the rules favour
- * precision for numeric IDs and explicit labels for names.
+ * Device-only persistence: mappings are stored solely in local MMKV with a
+ * 30-day rolling TTL and NEVER uploaded or logged. This ensures that when the
+ * Proactive Brain sends back `[PERSON_1]` hours later (or after an app restart),
+ * the phone still restores the real contact name seamlessly.
  */
 
 export type PiiKind = 'OTP' | 'PHONE' | 'ID' | 'BANK' | 'EMAIL' | 'ADDR' | 'PERSON';
 
+type PersistedEntry = {
+  kind: PiiKind;
+  value: string;
+  token: string;
+  updatedAt: number;
+};
+
+type PersistedPayload = {
+  counters: Partial<Record<PiiKind, number>>;
+  entries: PersistedEntry[];
+};
+
+const STORAGE_KEY = 'muse-pii-map-v1';
+const TTL_MS = 30 * 24 * 3600_000;
+const MAX_ENTRIES = 500;
+
 const valuesByKind = new Map<PiiKind, Map<string, string>>();
 const reverse = new Map<string, string>();
 const counters = new Map<PiiKind, number>();
+const entryTimestamps = new Map<string, number>();
+
+let hydrated = false;
+
+function getKv(): { getString: (k: string) => string | undefined; set: (k: string, v: string) => void; remove: (k: string) => void } | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { createMMKV } = require('react-native-mmkv') as typeof import('react-native-mmkv');
+    return createMMKV({ id: 'muse-pii-shield' });
+  } catch {
+    return null;
+  }
+}
+
+function hydrateOnce(): void {
+  if (hydrated) return;
+  hydrated = true;
+  const kv = getKv();
+  if (!kv) return;
+  try {
+    const raw = kv.getString(STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as PersistedPayload;
+    const now = Date.now();
+    if (parsed.counters) {
+      for (const [kind, count] of Object.entries(parsed.counters)) {
+        if (typeof count === 'number' && Number.isFinite(count)) {
+          counters.set(kind as PiiKind, count);
+        }
+      }
+    }
+    const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+    for (const entry of entries) {
+      if (!entry?.kind || !entry?.value || !entry?.token) continue;
+      if (now - (entry.updatedAt ?? 0) > TTL_MS) continue;
+      let byValue = valuesByKind.get(entry.kind);
+      if (!byValue) {
+        byValue = new Map();
+        valuesByKind.set(entry.kind, byValue);
+      }
+      byValue.set(entry.value, entry.token);
+      reverse.set(entry.token, entry.value);
+      entryTimestamps.set(entry.token, entry.updatedAt ?? now);
+    }
+  } catch {
+    // Corrupt local cache must never break the shield; start fresh cleanly.
+  }
+}
+
+function persistMappings(): void {
+  const kv = getKv();
+  if (!kv) return;
+  try {
+    const now = Date.now();
+    const all: PersistedEntry[] = [];
+    for (const [kind, byValue] of valuesByKind.entries()) {
+      // Never persist OTPs to disk at all; they are strictly ephemeral.
+      if (kind === 'OTP') continue;
+      for (const [value, token] of byValue.entries()) {
+        const ts = entryTimestamps.get(token) ?? now;
+        if (now - ts <= TTL_MS) {
+          all.push({ kind, value, token, updatedAt: ts });
+        }
+      }
+    }
+    const trimmed = all
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, MAX_ENTRIES);
+    const countersObj: Partial<Record<PiiKind, number>> = {};
+    for (const [k, v] of counters.entries()) {
+      if (k !== 'OTP') countersObj[k] = v;
+    }
+    kv.set(STORAGE_KEY, JSON.stringify({ counters: countersObj, entries: trimmed }));
+  } catch {
+    // Persistence is best-effort.
+  }
+}
 
 const PLACEHOLDER_RE = /\[(?:OTP|PHONE|ID|BANK|EMAIL|ADDR|PERSON)_\d+\]/g;
 
 function nextPlaceholder(kind: PiiKind, value: string): string {
+  hydrateOnce();
   let byValue = valuesByKind.get(kind);
   if (!byValue) {
     byValue = new Map();
     valuesByKind.set(kind, byValue);
   }
   const existing = byValue.get(value);
-  if (existing) return existing;
+  if (existing) {
+    entryTimestamps.set(existing, Date.now());
+    return existing;
+  }
 
   const next = (counters.get(kind) ?? 0) + 1;
   counters.set(kind, next);
   const token = `[${kind}_${next}]`;
   byValue.set(value, token);
   reverse.set(token, value);
+  entryTimestamps.set(token, Date.now());
+  if (kind !== 'OTP') persistMappings();
   return token;
 }
 
@@ -94,6 +188,16 @@ function mask(kind: PiiKind, value: string): string {
   return nextPlaceholder(kind, value);
 }
 
+/** Masks an explicit person name or phone peer (e.g. missed call caller). */
+export function maskPeerIdentifier(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '未知联系人';
+  if (/^\+?[\d\s\-()]{6,}$/.test(trimmed)) {
+    return mask('PHONE', trimmed);
+  }
+  return mask('PERSON', trimmed);
+}
+
 /**
  * Contact-search output uses `张三：138…` without a field label. Called only
  * for that tool's result, so the narrow name pattern cannot touch chat text.
@@ -107,10 +211,9 @@ export function redactContactNames(message: string): string {
 /** Replaces PII in `text` with stable placeholders. Idempotent. */
 export function redactPII(text: string): string {
   if (!text) return text;
+  hydrateOnce();
   let out = text;
 
-  // OTP first: a 6-digit code in "验证码：482913" must not be mistaken for an
-  // amount or a fragment of a longer number.
   out = out.replace(OTP_RE, (_match, prefix: string, code: string) => {
     return `${prefix}${mask('OTP', code)}`;
   });
@@ -122,7 +225,6 @@ export function redactPII(text: string): string {
   out = out.replace(BANK_RE, (match, prefix: string, raw: string) => {
     const digits = raw.replace(/\D/g, '');
     if (!isValidBankCard(digits)) return match;
-    // Preserve the exact spacing so restore() gives back what the user sent.
     return `${prefix}${mask('BANK', raw.trim())}`;
   });
 
@@ -147,7 +249,9 @@ export function redactPII(text: string): string {
 
 /** Restores every known placeholder in `text`. Unknown tokens are untouched. */
 export function restorePII(text: string): string {
-  if (!text || !reverse.size) return text;
+  if (!text) return text;
+  hydrateOnce();
+  if (!reverse.size) return text;
   return text.replace(PLACEHOLDER_RE, (token) => reverse.get(token) ?? token);
 }
 
@@ -163,9 +267,16 @@ export function restorePIIValue<T>(value: T): T {
   return value;
 }
 
-/** Test/logout hook; the production path never needs to clear proactively. */
+/** Clears both in-memory and local disk PII mappings (logout / reset). */
 export function clearPIIMappings(): void {
   valuesByKind.clear();
   reverse.clear();
   counters.clear();
+  entryTimestamps.clear();
+  hydrated = true;
+  try {
+    getKv()?.remove(STORAGE_KEY);
+  } catch {
+    // Non-fatal.
+  }
 }

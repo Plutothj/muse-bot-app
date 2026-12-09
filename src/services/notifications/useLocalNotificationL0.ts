@@ -3,7 +3,10 @@ import { AppState, Platform } from 'react-native';
 
 import { extractL0, type L0Extraction } from '@/src/ai/local/l0Extractors';
 import { localAIEngine } from '@/src/ai/local/localAIEngine';
+import { redactPII } from '@/src/ai/local/piiRedaction';
 import { upsertLocalNotifications, type LocalNotificationRecord } from '@/src/db/localNotifications';
+import { envelope } from '@/src/services/context/ContextEngine';
+import { recordContextEvent } from '@/src/services/context/ContextSync';
 import { hasNotificationAccess, listRecentNotifications } from '@/src/services/device/nativeAgent';
 
 /**
@@ -96,6 +99,41 @@ export function useLocalNotificationL0(): void {
         if (records.length > 0) {
           await upsertLocalNotifications(records);
           console.log(`[localL0] stored ${records.length} notification(s)`);
+
+          // Emit PII-shielded atomic events for non-OTP, non-promo items so the
+          // cloud Proactive Brain can cross-reference parcels, flights, bills or
+          // schedule changes with calendar, location, and long-term memory.
+          const shareable = records.filter(
+            (r) =>
+              r.category !== 'otp' &&
+              r.category !== 'promo' &&
+              (r.importance === 'high' ||
+                r.category === 'parcel' ||
+                r.category === 'flight' ||
+                r.category === 'bill'),
+          );
+          if (shareable.length > 0) {
+            const events = shareable.slice(0, 3).map((r) => {
+              const payload = (r.payload ?? {}) as Partial<L0Extraction>;
+              return envelope(
+                'notice.extracted',
+                {
+                  category: r.category,
+                  importance: r.importance,
+                  app: r.app,
+                  title: r.title ? redactPII(r.title) : undefined,
+                  summary: redactPII(r.text).slice(0, 140),
+                  code: payload.code,
+                  amount: payload.amount,
+                  merchant: payload.merchant ? redactPII(payload.merchant) : undefined,
+                  flight: payload.flight,
+                  postedAt: r.postedAt,
+                },
+                {},
+              );
+            });
+            recordContextEvent(events);
+          }
         }
 
         if (seen.size > 600) seen.clear();

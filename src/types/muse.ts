@@ -177,6 +177,10 @@ export interface ApprovalPayload {
   allowedScopes: Array<'once' | 'task' | 'always'>;
   selectedScope: 'once' | 'task' | 'always';
   status: 'pending' | 'approved' | 'rejected' | 'expired';
+  /** True when drafted autonomously by the Proactive Brain (not requested in chat). */
+  proactiveOrigin?: boolean;
+  /** Short explanation of why the Proactive Brain proposed this action. */
+  proactiveReason?: string;
 }
 
 export interface BrowserLivePayload {
@@ -248,6 +252,7 @@ export interface ChatMessage {
   isStreaming?: boolean;
   isProactive?: boolean;
   proactiveSource?: string;
+  proactiveDedupTopic?: string;
   deliveryState?: 'queued' | 'sent' | 'failed';
   toolSteps?: Array<{
     id: string;

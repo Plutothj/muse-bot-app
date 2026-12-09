@@ -84,6 +84,34 @@ export interface LiveContextSnapshot {
     phoneState: boolean;
     photos: 'granted' | 'limited' | 'denied';
   };
+  /**
+   * Privacy-shielded atomic signals extracted on-device (PII-redacted, ZERO OTPs).
+   * Gives the cloud Proactive Brain full visibility across parcels, bills,
+   * high-importance notices, missed calls, app usage, and shared screenshots.
+   */
+  localSignals?: {
+    recentNotices?: Array<{
+      category: 'parcel' | 'bill' | 'flight' | 'chat' | 'other';
+      importance: 'high' | 'normal' | 'low';
+      title?: string;
+      summary: string;
+      code?: string;
+      amount?: string;
+      merchant?: string;
+      flight?: string;
+      app?: string;
+      postedAt: string;
+    }>;
+    missedCalls?: Array<{
+      peer: string;
+      known: boolean;
+      at?: string;
+      count?: number;
+    }>;
+    topApps?: Array<{ app: string; minutes: number }>;
+    recentShares?: Array<{ kind: string; label: string; summary: string; at: string }>;
+    updatedAt?: string;
+  };
 }
 
 export type ContextEventType =
@@ -102,6 +130,7 @@ export type ContextEventType =
   | 'device.audio_route_changed'
   | 'input.screenshot_shared'
   | 'input.clipboard_detected'
+  | 'notice.extracted'
   | 'nfc.tag_scanned'
   | 'heartbeat.periodic';
 

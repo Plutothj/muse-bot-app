@@ -3,7 +3,11 @@ import * as Calendar from 'expo-calendar';
 import * as Clipboard from 'expo-clipboard';
 import * as Network from 'expo-network';
 import { Platform } from 'react-native';
+import { createMMKV } from 'react-native-mmkv';
 
+import type { L0Extraction } from '@/src/ai/local/l0Extractors';
+import { maskPeerIdentifier, redactPII } from '@/src/ai/local/piiRedaction';
+import { listLocalNotifications } from '@/src/db/localNotifications';
 import { mergeSnapshot } from '@/src/services/context/ContextEngine';
 import { pushContextSnapshot } from '@/src/services/context/ContextSync';
 import { resolveLocation } from '@/src/services/context/amapClient';
@@ -15,7 +19,13 @@ import {
   hasForegroundLocationGrant,
   syncHealthSnapshot,
 } from '@/src/services/device/liveSensors';
-import { getCallState, reverseGeocodeNative } from '@/src/services/device/nativeAgent';
+import {
+  getCallState,
+  getUsageSummary,
+  hasUsageAccess,
+  readCallLog,
+  reverseGeocodeNative,
+} from '@/src/services/device/nativeAgent';
 import { useContextStore } from '@/src/store/useContextStore';
 import type { LiveContextSnapshot, PlaceSemanticTag } from '@/src/types/context';
 
@@ -24,6 +34,172 @@ export type SensorSyncResult = {
   patch: Partial<LiveContextSnapshot>;
   message: string;
 };
+
+type RecentShareEntry = { kind: string; label: string; summary: string; at: string };
+
+const RECENT_SHARES_KEY = 'recent_shares_v1';
+const LOCAL_SIGNAL_WINDOW_MS = 24 * 60 * 60 * 1000;
+let localSignalsKv: ReturnType<typeof createMMKV> | null | undefined;
+let memoryRecentShares: RecentShareEntry[] = [];
+
+function getLocalSignalsKv(): ReturnType<typeof createMMKV> | null {
+  if (localSignalsKv !== undefined) return localSignalsKv;
+  try {
+    localSignalsKv = createMMKV({ id: 'muse-local-signals' });
+  } catch {
+    localSignalsKv = null;
+  }
+  return localSignalsKv;
+}
+
+function readRecentShareSummaries(): RecentShareEntry[] {
+  const cutoff = Date.now() - LOCAL_SIGNAL_WINDOW_MS;
+  let items: RecentShareEntry[] = memoryRecentShares;
+  const kv = getLocalSignalsKv();
+  if (kv) {
+    try {
+      const raw = kv.getString(RECENT_SHARES_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as RecentShareEntry[];
+        if (Array.isArray(parsed)) items = parsed;
+      }
+    } catch {
+      // Keep memory fallback.
+    }
+  }
+  return items.filter((item) => {
+    const ts = Date.parse(item.at);
+    return Number.isFinite(ts) && ts >= cutoff;
+  });
+}
+
+/**
+ * Records a PII-redacted summary of an item shared into Muse (screenshot OCR,
+ * product link, receipt, flight pass) into a 24h local ring buffer so the
+ * Proactive Brain can cross-reference recent user captures with location & time.
+ */
+export function recordLocalShareSummary(entry: {
+  kind: string;
+  label: string;
+  summary: string;
+  at?: string;
+}): void {
+  const clean: RecentShareEntry = {
+    kind: entry.kind,
+    label: redactPII(entry.label).slice(0, 60),
+    summary: redactPII(entry.summary).slice(0, 140),
+    at: entry.at ?? new Date().toISOString(),
+  };
+  const next = [clean, ...readRecentShareSummaries()].slice(0, 6);
+  memoryRecentShares = next;
+  const kv = getLocalSignalsKv();
+  if (kv) {
+    try {
+      kv.set(RECENT_SHARES_KEY, JSON.stringify(next));
+    } catch {
+      // Best-effort persistence.
+    }
+  }
+}
+
+/**
+ * Collects privacy-shielded atomic signals from on-device sources:
+ *   - Non-OTP, non-promo local notifications (parcels, bills, flights, high-importance)
+ *   - Missed calls (peer names/numbers masked via local PII shield)
+ *   - Top 5 foreground apps today
+ *   - Recent PII-redacted shared screenshots / links
+ */
+async function collectLocalAtomicSignals(): Promise<LiveContextSnapshot['localSignals'] | undefined> {
+  const cutoff = Date.now() - LOCAL_SIGNAL_WINDOW_MS;
+
+  const [noticesRes, callsRes, usageRes] = await Promise.allSettled([
+    listLocalNotifications(25),
+    Platform.OS === 'android'
+      ? readCallLog(6, true)
+      : Promise.resolve({ ok: false, items: [] as Array<{ number: string; name: string | null; at: string }> }),
+    Platform.OS === 'android'
+      ? hasUsageAccess().then((ok) => (ok ? getUsageSummary('today') : []))
+      : Promise.resolve([] as Array<{ packageName: string; label: string; minutes: number }>),
+  ]);
+
+  const recentNotices: NonNullable<LiveContextSnapshot['localSignals']>['recentNotices'] = [];
+  if (noticesRes.status === 'fulfilled') {
+    for (const row of noticesRes.value) {
+      if (row.category === 'otp' || row.category === 'promo') continue;
+      const postedMs = Date.parse(row.postedAt);
+      if (Number.isFinite(postedMs) && postedMs < cutoff) continue;
+      const payload = (row.payload ?? {}) as Partial<L0Extraction>;
+      const category =
+        row.category === 'parcel' ||
+        row.category === 'bill' ||
+        row.category === 'flight' ||
+        row.category === 'chat'
+          ? row.category
+          : 'other';
+      recentNotices.push({
+        category,
+        importance: row.importance,
+        title: row.title ? redactPII(row.title).slice(0, 60) : undefined,
+        summary: redactPII(row.text).slice(0, 120),
+        code: payload.code,
+        amount: payload.amount,
+        merchant: payload.merchant ? redactPII(payload.merchant).slice(0, 40) : undefined,
+        flight: payload.flight,
+        app: row.app,
+        postedAt: row.postedAt,
+      });
+      if (recentNotices.length >= 10) break;
+    }
+  }
+
+  const missedCalls: NonNullable<LiveContextSnapshot['localSignals']>['missedCalls'] = [];
+  if (callsRes.status === 'fulfilled' && callsRes.value.ok) {
+    const grouped = new Map<string, { peer: string; known: boolean; at?: string; count: number }>();
+    for (const item of callsRes.value.items) {
+      const ts = Date.parse(item.at);
+      if (Number.isFinite(ts) && ts < cutoff) continue;
+      const rawPeer = (item.name && item.name.trim()) || item.number;
+      if (!rawPeer) continue;
+      const masked = maskPeerIdentifier(rawPeer);
+      const existing = grouped.get(masked);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        grouped.set(masked, {
+          peer: masked,
+          known: Boolean(item.name && item.name.trim()),
+          at: item.at,
+          count: 1,
+        });
+      }
+    }
+    missedCalls.push(...Array.from(grouped.values()).slice(0, 5));
+  }
+
+  const topApps: NonNullable<LiveContextSnapshot['localSignals']>['topApps'] = [];
+  if (usageRes.status === 'fulfilled' && Array.isArray(usageRes.value)) {
+    const sorted = [...usageRes.value]
+      .filter((item) => item.minutes >= 2)
+      .sort((a, b) => b.minutes - a.minutes)
+      .slice(0, 5);
+    for (const item of sorted) {
+      topApps.push({
+        app: item.label || item.packageName,
+        minutes: Math.round(item.minutes),
+      });
+    }
+  }
+
+  const recentShares = readRecentShareSummaries().slice(0, 5);
+
+  return {
+    recentNotices: recentNotices.length > 0 ? recentNotices : undefined,
+    missedCalls: missedCalls.length > 0 ? missedCalls : undefined,
+    topApps: topApps.length > 0 ? topApps : undefined,
+    recentShares: recentShares.length > 0 ? recentShares : undefined,
+    updatedAt: new Date().toISOString(),
+  };
+}
 
 /**
  * Syncs live hardware sensors, GMS-free native location, address resolution,
@@ -267,6 +443,16 @@ export async function syncDeviceSnapshot(
       }
     } catch (error) {
       console.warn('[sensorHub] health sync failed', error);
+    }
+  }
+
+  // --- Privacy-shielded on-device atomic signals ----------------------------
+  if (!state.settings.hiddenMode) {
+    try {
+      const localSignals = await collectLocalAtomicSignals();
+      if (localSignals) patch.localSignals = localSignals;
+    } catch {
+      // Non-fatal.
     }
   }
 

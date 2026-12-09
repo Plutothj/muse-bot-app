@@ -25,6 +25,8 @@ type ServerApprovalRow = {
     riskLevel?: 'low' | 'medium' | 'high';
     details?: Array<{ label: string; value: string }>;
     allowedScopes?: Array<'once' | 'task' | 'always'>;
+    proactiveOrigin?: boolean;
+    proactiveReason?: string;
   } | null;
 };
 
@@ -137,6 +139,9 @@ export async function syncPendingApprovalsFromServer(): Promise<number> {
               : ['once', 'task', 'always'],
         selectedScope: 'once',
         status: 'pending',
+        proactiveOrigin: payload.proactiveOrigin === true ? true : undefined,
+        proactiveReason:
+          typeof payload.proactiveReason === 'string' ? payload.proactiveReason : undefined,
       };
       store.addMessage({
         id: `approval-msg-${row.id}`,
