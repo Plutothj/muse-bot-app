@@ -19,12 +19,7 @@ import {
   startWakeWordListener,
   stopWakeWordListener,
 } from '@/src/services/device/nativeAgent';
-
-/**
- * The package id is baked into the build; the details screen needs it as a data
- * URI or the intent resolves to nothing.
- */
-const APP_PACKAGE = 'com.anonymous.museapp';
+import { APP_PACKAGE } from '@/src/constants/app';
 
 type Status = {
   accessibility: boolean;

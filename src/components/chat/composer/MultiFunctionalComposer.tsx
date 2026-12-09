@@ -41,6 +41,7 @@ import Animated, { LinearTransition } from 'react-native-reanimated';
 import { useColorScheme } from '@/components/useColorScheme';
 import { LayoutMetrics, useComposerBlurTarget, useComposerUi } from './ComposerUi';
 import { FlatRadii, useFlatPalette } from '@/src/theme/flat';
+import { APP_PACKAGE } from '@/src/constants/app';
 import { MotionPresets } from '@/src/theme/motion';
 
 export type ComposerMode = 'idle' | 'streaming' | 'typing' | 'dictating';
@@ -143,6 +144,17 @@ export function MultiFunctionalComposer({
   const ui = useComposerUi();
   const [focused, setFocused] = useState(false);
   const [transcript, setTranscript] = useState('');
+  /** Why dictation stopped, surfaced inline rather than silently reverting. */
+  const [dictationError, setDictationError] = useState<string | null>(null);
+  /**
+   * True once *we* asked the recognizer to stop (accept / cancel).
+   *
+   * `end` fires in that case too, so without this the UI could not distinguish
+   * "the user finished" from "the recognizer died on its own" — and the failure
+   * path silently flipped the composer back to typing, which is the
+   * flash-and-revert the mic button was doing.
+   */
+  const stopRequestedRef = useRef(false);
   const [userSkills, setUserSkills] = useState<
     Array<{ id: string; label: string; prompt: string }>
   >([]);
@@ -151,10 +163,29 @@ export function MultiFunctionalComposer({
   useSpeechRecognitionEvent('result', (event) => {
     setTranscript(event.results?.[0]?.transcript ?? '');
   });
-  useSpeechRecognitionEvent('end', () => {
+
+  // Without this the recognizer's own failure was invisible: it emits `error`
+  // then `end`, and all the app saw was `end`.
+  useSpeechRecognitionEvent('error', (event) => {
+    const detail = event.message?.trim();
+    setDictationError(
+      detail
+        ? `语音识别失败：${detail}`
+        : `语音识别失败（${event.error}）`,
+    );
     ui.setDictating(false);
   });
 
+  useSpeechRecognitionEvent('end', () => {
+    // A stop we initiated is a normal finish. Anything else means the service
+    // ended on its own — keep the reason visible instead of pretending the tap
+    // never happened.
+    if (!stopRequestedRef.current) {
+      setDictationError((current) => current ?? '语音识别意外结束，请重试');
+    }
+    stopRequestedRef.current = false;
+    ui.setDictating(false);
+  });
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -228,10 +259,31 @@ export function MultiFunctionalComposer({
   }, [ui]);
 
   async function startDictation() {
+    setDictationError(null);
     try {
       const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
-      if (!permission.granted) return;
+      if (!permission.granted) {
+        setDictationError('未授予麦克风/语音识别权限');
+        return;
+      }
+
+      // Muse declares its own `RecognitionService` because the assistant role
+      // requires an `android:recognitionService`. The recognizer library then
+      // resolves a service — and it picked Muse's, which only existed to satisfy
+      // the manifest and answered with an immediate error. That is why the mic
+      // flashed and reverted: no audio was ever captured.
+      //
+      // Pointing the recognizer explicitly at a real service keeps the
+      // assistant declaration and the dictation path independent.
+      const services = ExpoSpeechRecognitionModule.getSpeechRecognitionServices?.() ?? [];
+      const external = services.filter((pkg) => pkg !== APP_PACKAGE);
+      if (Platform.OS === 'android' && external.length === 0) {
+        setDictationError('本机没有可用的语音识别服务（需要系统语音服务或 Google 应用）');
+        return;
+      }
+
       setTranscript('');
+      stopRequestedRef.current = false;
       ui.setDictating(true);
       ExpoSpeechRecognitionModule.start({
         lang: 'zh-CN',
@@ -243,13 +295,25 @@ export function MultiFunctionalComposer({
         // just looped on a fixed animation regardless of whether anyone spoke.
         // 60ms matches the waveform's spring settling time; slower reads as jerky.
         volumeChangeEventOptions: { enabled: true, intervalMillis: 60 },
+        // Never let this resolve back to our own placeholder service.
+        ...(external[0] ? { androidRecognitionServicePackage: external[0] } : {}),
+        // Give short phrases a moment before the service declares the utterance
+        // finished, so "嗯" or a two-word command is not cut off.
+        androidIntentOptions: {
+          EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 2000,
+          EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 2000,
+        },
       });
-    } catch {
+    } catch (error) {
       ui.setDictating(false);
+      setDictationError(
+        error instanceof Error ? `语音识别启动失败：${error.message}` : '语音识别启动失败',
+      );
     }
   }
 
   function stopDictation(accept: boolean) {
+    stopRequestedRef.current = true;
     ExpoSpeechRecognitionModule.stop();
     ui.setDictating(false);
     if (accept && transcript) {
@@ -451,6 +515,18 @@ export function MultiFunctionalComposer({
         )}
       </AnimatePresence>
 
+      {/* Dictation failure. Without this the recognizer's `end` simply reverted
+          the composer to typing and the mic tap looked like it did nothing. */}
+      {dictationError ? (
+        <Pressable
+          onPress={() => setDictationError(null)}
+          style={[styles.dictationError, { backgroundColor: palette.warningSoft }]}>
+          <Text style={{ color: palette.danger, fontSize: 12 }} numberOfLines={2}>
+            {dictationError}（点击关闭）
+          </Text>
+        </Pressable>
+      ) : null}
+
       {/* Floating frosted capsule.
           On Android, expo-blur only blurs when `blurMethod` is set — the
           default 'none' renders a flat translucent rectangle, which is why the
@@ -605,6 +681,7 @@ export function MultiFunctionalComposer({
 
 const styles = StyleSheet.create({
   wrap: { gap: 8, marginHorizontal: 12 },
+  dictationError: { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
   panel: { borderWidth: 1, borderRadius: 20, padding: 6 },
   panelRow: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 44, paddingHorizontal: 10, borderRadius: 12 },
   quote: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 40, borderRadius: 14, paddingHorizontal: 10 },
