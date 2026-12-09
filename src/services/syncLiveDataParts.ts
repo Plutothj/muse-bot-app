@@ -10,6 +10,7 @@ import type { UIMessage } from 'ai';
 
 import { useA2UIStore } from '@/src/components/a2ui/useA2UIStore';
 import type { A2UIMessage } from '@/src/components/a2ui/types';
+import { writeSpace } from '@/src/db/spaceCache';
 import { EMOTION_CUES } from '@/src/services/agentStatus';
 import { persistMessage } from '@/src/services/messagePersistence';
 import { humanizeToolLabel } from '@/src/services/toolLabels';
@@ -409,6 +410,7 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
         workflow,
       });
       store.upsertWorkflow(workflow);
+      void writeSpace('workflows', useMuseStore.getState().workflows).catch(() => undefined);
       return true;
     }
 

@@ -1,12 +1,29 @@
+import { useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
-import { Clock, ShieldAlert, Sparkles } from 'lucide-react-native';
+import { Check, Clock, Play, ShieldAlert, Sparkles } from 'lucide-react-native';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
+import { queryKeys } from '@/src/api/queries';
+import { writeSpace } from '@/src/db/spaceCache';
+import { EMOTION_CUES } from '@/src/services/agentStatus';
+import { persistMessage } from '@/src/services/messagePersistence';
+import { showToast } from '@/src/services/toast';
+import { humanizeToolLabel } from '@/src/services/toolLabels';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { FlatRadii, useFlatPalette, type FlatColorScheme } from '@/src/theme/flat';
 import type { WorkflowRecord } from '@/src/types/muse';
+
+type ToggleResponse = WorkflowRecord & {
+  nextRunAt?: string;
+  confirmationMessage?: {
+    id: string;
+    threadId: string;
+    text: string;
+    createdAt: string;
+  };
+};
 
 /**
  * Proposal card for a user-authored automation.
@@ -58,25 +75,116 @@ function Node({
 
 export function WorkflowProposalCard({ workflow }: { workflow: WorkflowRecord }) {
   const palette = useFlatPalette();
+  const queryClient = useQueryClient();
   const upsertWorkflow = useMuseStore((s) => s.upsertWorkflow);
-  const [enabled, setEnabled] = useState(workflow.enabled);
+  const liveWorkflow = useMuseStore((s) => s.workflows.find((item) => item.id === workflow.id));
+  const [localEnabled, setLocalEnabled] = useState(workflow.enabled);
   const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  const enabled = Boolean(liveWorkflow?.enabled ?? localEnabled);
 
   async function enable() {
     if (busy || enabled) return;
     setBusy(true);
+    setErrorText(null);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     try {
-      await apiFetch(`/v1/workflows/${workflow.id}/toggle`, {
+      const store = useMuseStore.getState();
+      const threadId = store.activeThreadId || 'main';
+      const updated = await apiFetch<ToggleResponse>(`/v1/workflows/${workflow.id}/toggle`, {
         method: 'POST',
-        body: { enabled: true },
+        body: { enabled: true, threadId, notifyChat: true },
       });
-      setEnabled(true);
-      upsertWorkflow({ ...workflow, enabled: true });
+
+      const mergedWorkflow: WorkflowRecord = {
+        ...workflow,
+        ...updated,
+        enabled: true,
+      };
+      setLocalEnabled(true);
+      upsertWorkflow(mergedWorkflow);
+
+      // Persist the enabled state onto the proposal chat message and space cache
+      // so cold starts and the Workflows screen both stay in sync immediately.
+      useMuseStore.setState((state) => {
+        const nextMessages = state.messages.map((message) => {
+          if (message.kind !== 'workflow_proposal' || message.workflow?.id !== workflow.id) {
+            return message;
+          }
+          const nextMessage = { ...message, workflow: mergedWorkflow };
+          persistMessage(nextMessage);
+          return nextMessage;
+        });
+        return { messages: nextMessages };
+      });
+      void writeSpace('workflows', useMuseStore.getState().workflows).catch(() => undefined);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workflows });
+
+      // Surface Muse's confirmation & proactive follow-up immediately in chat.
+      const confirmation = updated.confirmationMessage;
+      const fallbackText = `已为你启用「${mergedWorkflow.name}」（${mergedWorkflow.trigger.humanLabel}）。需要我现在先帮你试跑一次看看效果吗？`;
+      const confirmId = confirmation?.id ?? `wf-enabled-${workflow.id}`;
+      const alreadyExists = useMuseStore
+        .getState()
+        .messages.some((message) => message.id === confirmId);
+      if (!alreadyExists) {
+        useMuseStore.getState().addMessage({
+          id: confirmId,
+          threadId: confirmation?.threadId ?? threadId,
+          role: 'agent',
+          kind: 'text',
+          content: confirmation?.text ?? fallbackText,
+          createdAt: confirmation?.createdAt ?? new Date().toISOString(),
+        });
+      }
+      useMuseStore.getState().pulseEmotion(EMOTION_CUES.satisfied, 1600);
+      showToast(`已启用「${mergedWorkflow.name}」`);
     } catch (error) {
+      const msg = error instanceof Error ? error.message : '启用失败，请稍后重试';
       console.warn('[workflow] enable failed', error);
+      setErrorText(msg);
+      showToast(msg);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function runNow() {
+    if (running || !enabled) return;
+    setRunning(true);
+    setErrorText(null);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    try {
+      await apiFetch<{ accepted: boolean }>(`/v1/workflows/${workflow.id}/run`, {
+        method: 'POST',
+      });
+      const threadId = useMuseStore.getState().activeThreadId || 'main';
+      const surfaceLabel =
+        workflow.outputSurface === 'feed'
+          ? '「今日简报」'
+          : workflow.outputSurface === 'artifact'
+            ? '「个人资料库」'
+            : '当前对话';
+      useMuseStore.getState().addMessage({
+        id: `wf-run-${workflow.id}-${Date.now()}`,
+        threadId,
+        role: 'agent',
+        kind: 'text',
+        content: `好的，已经开始后台试跑「${workflow.name}」，完成后结果会自动写入${surfaceLabel}。`,
+        createdAt: new Date().toISOString(),
+      });
+      showToast(`已开始试跑「${workflow.name}」`);
+      setTimeout(() => {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.workflows });
+      }, 1500);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : '试跑启动失败，请稍后重试';
+      setErrorText(msg);
+      showToast(msg);
+    } finally {
+      setRunning(false);
     }
   }
 
@@ -107,7 +215,7 @@ export function WorkflowProposalCard({ workflow }: { workflow: WorkflowRecord })
           <Node
             key={step.stepId}
             label={`${index + 1}. ${step.label}`}
-            detail={step.agentOrTool}
+            detail={humanizeToolLabel(step.agentOrTool)}
             requiresApproval={step.requiresApproval}
             palette={palette}
           />
@@ -116,9 +224,9 @@ export function WorkflowProposalCard({ workflow }: { workflow: WorkflowRecord })
           label="输出"
           detail={
             workflow.outputSurface === 'feed'
-              ? '写入简报 Feed'
+              ? '写入今日简报'
               : workflow.outputSurface === 'artifact'
-                ? '生成 Artifact'
+                ? '生成交互卡片'
                 : '主对话主动提醒'
           }
           palette={palette}
@@ -126,18 +234,49 @@ export function WorkflowProposalCard({ workflow }: { workflow: WorkflowRecord })
         />
       </View>
 
+      {errorText ? (
+        <Text style={{ color: palette.danger, fontSize: 11.5, marginTop: 8 }}>{errorText}</Text>
+      ) : null}
+
       <View style={styles.actions}>
-        <Pressable
-          disabled={busy || enabled}
-          onPress={enable}
-          style={[
-            styles.enableButton,
-            { backgroundColor: enabled ? palette.surfaceAlt : palette.primary, opacity: busy ? 0.7 : 1 },
-          ]}>
-          <Text style={{ color: enabled ? palette.textSecondary : '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
-            {enabled ? '已启用' : busy ? '启用中…' : '启用自动化'}
-          </Text>
-        </Pressable>
+        {enabled ? (
+          <>
+            <View
+              style={[
+                styles.statusBadge,
+                { backgroundColor: palette.surfaceAlt, borderColor: palette.border },
+              ]}>
+              <Check size={13} color={palette.success} />
+              <Text style={{ color: palette.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
+                已启用
+              </Text>
+            </View>
+            <Pressable
+              disabled={running}
+              onPress={runNow}
+              style={[
+                styles.runNowButton,
+                { backgroundColor: palette.primarySoft, opacity: running ? 0.7 : 1 },
+              ]}>
+              <Play size={12} color={palette.primary} />
+              <Text style={{ color: palette.primary, fontSize: 12.5, fontWeight: '700' }}>
+                {running ? '启动中…' : '立即试跑'}
+              </Text>
+            </Pressable>
+          </>
+        ) : (
+          <Pressable
+            disabled={busy}
+            onPress={enable}
+            style={[
+              styles.enableButton,
+              { backgroundColor: palette.primary, opacity: busy ? 0.7 : 1 },
+            ]}>
+            <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
+              {busy ? '启用中…' : '启用自动化'}
+            </Text>
+          </Pressable>
+        )}
       </View>
     </View>
   );
@@ -168,11 +307,30 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 1,
   },
-  actions: { flexDirection: 'row', marginTop: 12 },
+  actions: { flexDirection: 'row', gap: 8, marginTop: 12 },
   enableButton: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    borderRadius: 11,
+    paddingVertical: 10,
+  },
+  statusBadge: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    borderRadius: 11,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 10,
+  },
+  runNowButton: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
     borderRadius: 11,
     paddingVertical: 10,
   },

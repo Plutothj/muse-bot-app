@@ -16,6 +16,7 @@ const TOOL_LABELS: Record<string, string> = {
   request_human_takeover: '请求人工接管',
   dispatch_parallel_plan: '并行推进任务',
   propose_user_workflow: '创建自动化流程',
+  run_user_workflow: '试跑自动化流程',
   run_user_skill: '运行你的技能',
 
   // Mastra built-in memory tools (camelCase & snake_case).
@@ -64,7 +65,11 @@ const TOOL_LABELS: Record<string, string> = {
   list_saved_places: '读取已保存地点',
   search_along_route: '沿路线搜索',
 
-  // Sub-agents.
+  // Sub-agents (full names & short lane aliases used in workflow steps).
+  research: '深度调研',
+  builder: '构建内容',
+  finance: '财务分析',
+  android: '操作手机',
   researchSubAgent: '深度调研',
   'agent-researchSubAgent': '深度调研',
   'research-sub-agent': '深度调研',

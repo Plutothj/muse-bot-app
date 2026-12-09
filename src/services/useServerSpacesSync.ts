@@ -90,10 +90,10 @@ export function useServerSpacesSync(enabled = true): void {
   }, [library.data]);
 
   useEffect(() => {
-    if (!workflows.data) return;
+    if (!workflows.data || workflows.isFetching) return;
     useMuseStore.setState({ workflows: workflows.data });
     void writeSpace('workflows', workflows.data).catch(() => undefined);
-  }, [workflows.data]);
+  }, [workflows.data, workflows.isFetching]);
 
   useEffect(() => {
     if (!threads.data) return;

@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
-import { router } from 'expo-router';
-import { Text, View } from 'react-native';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useMemo } from 'react';
+import { Alert, Text, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
+import { queryKeys } from '@/src/api/queries';
 import { useSheetBus } from '@/src/components/sheets/sheetBus';
 import {
   SpecPage,
@@ -12,26 +14,32 @@ import {
   hairline,
   useSpecPalette,
 } from '@/src/components/ui/spec';
+import { writeSpace } from '@/src/db/spaceCache';
+import { showToast } from '@/src/services/toast';
+import { humanizeToolLabel } from '@/src/services/toolLabels';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { Typography } from '@/src/theme/tokens';
 import type { WorkflowRecord } from '@/src/types/muse';
 
 /**
- * 自动化工作流 — a flat list: name, trigger, last run, switch.
+ * 自动化工作流 — live server list synchronized with `useMuseStore.workflows`.
  *
- * 立即试跑 starts the run and opens the activity console, which is where the
- * steps and their live status belong. No nested expandable cards.
+ * Previously this screen ignored `useMuseStore` and relied exclusively on a
+ * stale React Query cache (`staleTime: 10_000`) that was never invalidated by
+ * `WorkflowProposalCard`, so newly created/enabled workflows incremented the
+ * drawer badge to 1 while this page rendered empty.
  */
 
 function useWorkflows() {
   return useQuery({
-    queryKey: ['workflows'],
+    queryKey: queryKeys.workflows,
     queryFn: async () => {
       const data = await apiFetch<{ items?: WorkflowRecord[] }>('/v1/workflows');
       return data.items ?? [];
     },
     retry: 1,
-    staleTime: 10_000,
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
 }
 
@@ -45,7 +53,14 @@ function useToggleWorkflow() {
         body: { enabled: input.enabled },
       }),
     onMutate: ({ id, enabled }) => setWorkflowEnabledLocal(id, enabled),
-    onSettled: () => client.invalidateQueries({ queryKey: ['workflows'] }),
+    onError: (error, variables) => {
+      setWorkflowEnabledLocal(variables.id, !variables.enabled);
+      showToast(error instanceof Error ? error.message : '切换失败，请稍后重试');
+    },
+    onSettled: () => {
+      void writeSpace('workflows', useMuseStore.getState().workflows).catch(() => undefined);
+      void client.invalidateQueries({ queryKey: queryKeys.workflows });
+    },
   });
 }
 
@@ -54,9 +69,34 @@ function useRunWorkflow() {
   return useMutation({
     mutationFn: (id: string) =>
       apiFetch<{ accepted: boolean }>(`/v1/workflows/${id}/run`, { method: 'POST' }),
+    onSuccess: () => {
+      showToast('已开始试跑自动化流程');
+    },
+    onError: (error) => {
+      showToast(error instanceof Error ? error.message : '启动试跑失败');
+    },
     onSettled: () => {
       // Runs stream their progress over the socket; refresh the list shortly.
-      setTimeout(() => client.invalidateQueries({ queryKey: ['workflows'] }), 1500);
+      setTimeout(() => void client.invalidateQueries({ queryKey: queryKeys.workflows }), 1500);
+    },
+  });
+}
+
+function useDeleteWorkflow() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => apiFetch(`/v1/workflows/${id}`, { method: 'DELETE' }),
+    onSuccess: (_data, id) => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      useMuseStore.setState((state) => ({
+        workflows: state.workflows.filter((item) => item.id !== id),
+      }));
+      void writeSpace('workflows', useMuseStore.getState().workflows).catch(() => undefined);
+      void client.invalidateQueries({ queryKey: queryKeys.workflows });
+      showToast('已删除自动化流程');
+    },
+    onError: (error) => {
+      showToast(error instanceof Error ? error.message : '删除失败');
     },
   });
 }
@@ -70,27 +110,73 @@ function lastRunLabel(workflow: WorkflowRecord): string {
   return today ? `今天 ${time}` : `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${time}`;
 }
 
+function outputSurfaceLabel(surface: WorkflowRecord['outputSurface']): string {
+  if (surface === 'feed') return '写入今日简报';
+  if (surface === 'artifact') return '生成交互卡片';
+  return '主对话主动提醒';
+}
+
 export default function WorkflowsScreen() {
   const palette = useSpecPalette();
-  const { data: workflows = [], isLoading } = useWorkflows();
+  const storeWorkflows = useMuseStore((s) => s.workflows);
+  const setWorkflows = useMuseStore((s) => s.setWorkflows);
+  const { data: serverWorkflows, isLoading, isFetching, isFetched, refetch } = useWorkflows();
   const toggle = useToggleWorkflow();
   const run = useRunWorkflow();
+  const remove = useDeleteWorkflow();
   const sheets = useSheetBus();
+
+  // Always refresh from the server whenever the user enters this drawer page.
+  useFocusEffect(
+    useCallback(() => {
+      void refetch();
+    }, [refetch]),
+  );
+
+  // Sync authoritative server rows back into Zustand + SQLite cache only after
+  // the active fetch settles so a stale cached `[]` never overwrites a newly
+  // created workflow in `useMuseStore` mid-refetch.
+  useEffect(() => {
+    if (!isFetched || isFetching || !serverWorkflows) return;
+    setWorkflows(serverWorkflows);
+    void writeSpace('workflows', serverWorkflows).catch(() => undefined);
+  }, [isFetched, isFetching, serverWorkflows, setWorkflows]);
+
+  // Display store workflows immediately while refreshing, and switch to server
+  // truth once the live fetch settles so the drawer count and this page agree.
+  const workflows = useMemo(() => {
+    if (serverWorkflows && serverWorkflows.length > 0) return serverWorkflows;
+    if (storeWorkflows.length > 0 && (isFetching || !isFetched || !serverWorkflows)) {
+      return storeWorkflows;
+    }
+    return serverWorkflows ?? storeWorkflows;
+  }, [serverWorkflows, storeWorkflows, isFetched, isFetching]);
 
   function createWorkflow() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     useMuseStore.getState().requestSend({
       threadId: 'main',
-      text: '帮我创建一个自动化工作流：',
+      text: '我想新建一个自动化工作流，请帮我设计触发条件和执行步骤。',
     });
     useMuseStore.getState().setActiveThread('main');
     router.navigate('/' as never);
   }
 
   function runNow(workflow: WorkflowRecord) {
+    if (!workflow.enabled) {
+      showToast('请先开启右侧开关，再点击试跑');
+      return;
+    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     run.mutate(workflow.id);
     sheets.openActivity();
+  }
+
+  function confirmDelete(workflow: WorkflowRecord) {
+    Alert.alert(`删除「${workflow.name}」？`, '删除后将停止定时运行且无法恢复。', [
+      { text: '取消', style: 'cancel' },
+      { text: '确认删除', style: 'destructive', onPress: () => remove.mutate(workflow.id) },
+    ]);
   }
 
   return (
@@ -98,7 +184,7 @@ export default function WorkflowsScreen() {
       header={{ right: <TextButton label="新建" onPress={createWorkflow} style={{ paddingHorizontal: 8 }} /> }}
       title="自动化工作流"
       subtitle="后台定时或事件触发，涉及高风险动作仍会先征得你审批">
-      {isLoading ? (
+      {isLoading && workflows.length === 0 ? (
         <Text style={[Typography.caption, { color: palette.textTertiary }]}>加载中…</Text>
       ) : workflows.length === 0 ? (
         <View style={{ paddingVertical: 48, alignItems: 'center', gap: 6 }}>
@@ -125,13 +211,28 @@ export default function WorkflowsScreen() {
                   {workflow.name}
                 </Text>
                 <Text style={[Typography.caption, { color: palette.textSecondary, marginTop: 2 }]}>
-                  {workflow.trigger.humanLabel}
+                  {workflow.trigger.humanLabel} · {outputSurfaceLabel(workflow.outputSurface)}
                 </Text>
+                {workflow.description ? (
+                  <Text
+                    style={[Typography.caption, { color: palette.textTertiary, marginTop: 3 }]}
+                    numberOfLines={2}>
+                    {workflow.description}
+                  </Text>
+                ) : null}
+                {workflow.steps.length > 0 ? (
+                  <Text
+                    style={{ fontSize: 11.5, color: palette.textTertiary, marginTop: 4 }}
+                    numberOfLines={1}>
+                    步骤：{workflow.steps.map((s) => humanizeToolLabel(s.agentOrTool)).join(' → ')}
+                  </Text>
+                ) : null}
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 8 }}>
                   <Text style={[Typography.caption, { color: palette.textTertiary }]}>
                     上次：{lastRunLabel(workflow)}
                   </Text>
                   <TextButton label="立即试跑" onPress={() => runNow(workflow)} />
+                  <TextButton label="删除" tone="danger" onPress={() => confirmDelete(workflow)} />
                 </View>
               </View>
               <SpecSwitch
