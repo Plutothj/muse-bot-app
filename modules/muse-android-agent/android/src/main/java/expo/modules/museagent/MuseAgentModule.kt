@@ -97,6 +97,28 @@ class MuseAgentModule : Module() {
       )
     }
 
+    // --- Health Connect ---------------------------------------------------
+    AsyncFunction("isHealthConnectAvailable") {
+      HealthConnectBridge.isAvailable(appContext.reactContext)
+    }
+
+    AsyncFunction("hasHealthConnectPermissions") {
+      HealthConnectBridge.hasPermissions(appContext.reactContext)
+    }
+
+    AsyncFunction("openHealthConnect") {
+      HealthConnectBridge.openInstallPage(appContext.reactContext)
+    }
+
+    /**
+     * Sleep hours for the morning brief. Null means "unknown", never zero:
+     * the reading is not implemented until the Health Connect client library is
+     * a dependency (see HealthConnectBridge).
+     */
+    AsyncFunction("readSleepHours") {
+      HealthConnectBridge.readSleepHours(appContext.reactContext)
+    }
+
     /** Whether Muse currently holds the system's assistant role. */
     AsyncFunction("isAssistantRoleHeld") {
       val context = appContext.reactContext ?: return@AsyncFunction false

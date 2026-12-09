@@ -305,7 +305,12 @@ const Node = memo(function Node({
     }
 
     case 'Modal':
-      return <View style={styles.column}>{renderChildren()}</View>;
+      // Rendered as an inline sheet panel rather than a floating overlay: an
+      // A2UI Modal is part of the card, and hoisting it above the transcript
+      // would detach it from the message that produced it.
+      return (
+        <A2UIModalShell palette={palette}>{renderChildren()}</A2UIModalShell>
+      );
 
     default:
       return (
@@ -398,7 +403,60 @@ export function A2UICatalog({
   );
 }
 
+/**
+ * Sheet-styled container for A2UI Modal components.
+ *
+ * Mirrors @gorhom/bottom-sheet's surface treatment (handle, rounded top, dimmed
+ * body) without mounting a real portal: the transcript is a virtualised list, so
+ * a modal that outlives its row is worse than one that scrolls with it.
+ */
+function A2UIModalShell({
+  children,
+  palette,
+}: {
+  children: React.ReactNode;
+  palette: ReturnType<typeof useFlatPalette>;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  return (
+    <View
+      style={[
+        styles.modalShell,
+        { backgroundColor: palette.surfaceAlt, borderColor: palette.border },
+      ]}>
+      <Pressable
+        onPress={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          setExpanded((value) => !value);
+        }}
+        style={styles.modalHandleRow}>
+        <View style={[styles.modalHandle, { backgroundColor: palette.borderStrong }]} />
+        <Text style={{ color: palette.textTertiary, fontSize: 11 }}>
+          {expanded ? '收起' : '展开'}
+        </Text>
+        <MotiView
+          animate={{ rotate: expanded ? '0deg' : '180deg' }}
+          transition={MotionPresets.springSmooth}>
+          <ChevronDown size={14} color={palette.textTertiary} />
+        </MotiView>
+      </Pressable>
+      {expanded ? <View style={styles.modalBody}>{children}</View> : null}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  modalShell: {
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingTop: 6,
+    paddingBottom: 10,
+    paddingHorizontal: 12,
+    gap: 6,
+  },
+  modalHandleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  modalHandle: { width: 36, height: 4, borderRadius: 2 },
+  modalBody: { gap: 8 },
   column: { gap: 10 },
   row: { flexDirection: 'row', gap: 10, alignItems: 'center' },
   card: { borderWidth: 1, borderRadius: FlatRadii.card, padding: 14, gap: 12 },

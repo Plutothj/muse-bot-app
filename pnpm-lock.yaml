@@ -185,6 +185,9 @@ importers:
       expo-location:
         specifier: ~58.0.24
         version: 58.0.24(expo-task-manager@58.0.15(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0)))(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)(supports-color@8.0.0)(typescript@6.0.3)
+      expo-media-library:
+        specifier: ^58.0.14
+        version: 58.0.14(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))
       expo-network:
         specifier: ~58.0.6
         version: 58.0.6(expo@58.1.1)(react@19.3.0)
@@ -260,6 +263,9 @@ importers:
       react-native-mmkv:
         specifier: ^4.3.2
         version: 4.3.2(react-native-nitro-modules@0.37.2(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0))(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)
+      react-native-nfc-manager:
+        specifier: ^4.3.1
+        version: 4.3.1(@expo/config-plugins@58.0.14(supports-color@8.0.0)(typescript@6.0.3))(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)
       react-native-nitro-modules:
         specifier: 0.37.2
         version: 0.37.2(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)
@@ -2889,6 +2895,12 @@ packages:
     peerDependencies:
       expo: '*'
 
+  expo-media-library@58.0.14:
+    resolution: {integrity: sha512-7j96Q2DUsslfiYSGtW2kZv9HKxkpaujM5yoR+1WDhfY2Z4Rbphhv+ZbrJHRDmTCvzAhqn2duve4aqAW0tWsEhw==}
+    peerDependencies:
+      expo: '*'
+      react-native: '*'
+
   expo-modules-autolinking@58.1.0:
     resolution: {integrity: sha512-JAegkS+nC4LVEgKMHAnpWhUxs1BYHHaTJnncVW2EQION1bVz0y8/wEglAeGV+oq4BNS1V7s8zCMTZU0hMi28bA==}
     hasBin: true
@@ -4036,6 +4048,16 @@ packages:
       react: '*'
       react-native: '*'
       react-native-nitro-modules: '*'
+
+  react-native-nfc-manager@4.3.1:
+    resolution: {integrity: sha512-/aOmqEPZ/urMZe8eKvZRUOIYSKJxj4kzwNmNhTIvpV2I+qzxVvPHMmMUpRL5Va1Z3pnbPbVk2wa+GYjGRg7G5Q==}
+    peerDependencies:
+      '@expo/config-plugins': '*'
+      react: '>=18.2'
+      react-native: '>=0.76'
+    peerDependenciesMeta:
+      '@expo/config-plugins':
+        optional: true
 
   react-native-nitro-modules@0.37.2:
     resolution: {integrity: sha512-Odnrq/p6/q0R01qZlkqeXu9VHHMuGEnZZmyxMvehEu6QiACNHhBCmAHgyBDqOSo9Lb3G0TscFAT+HG0uxsR/GA==}
@@ -7666,6 +7688,11 @@ snapshots:
       expo: 58.1.1(a4e90edf211dcbfd41ea91a94b1da34a)
       expo-json-utils: 58.0.1
 
+  expo-media-library@58.0.14(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0)):
+    dependencies:
+      expo: 58.1.1(a4e90edf211dcbfd41ea91a94b1da34a)
+      react-native: 0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0)
+
   expo-modules-autolinking@58.1.0(supports-color@8.0.0)(typescript@6.0.3):
     dependencies:
       '@expo/platforms': 58.0.1
@@ -8966,6 +8993,13 @@ snapshots:
       react: 19.3.0
       react-native: 0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0)
       react-native-nitro-modules: 0.37.2(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)
+
+  react-native-nfc-manager@4.3.1(@expo/config-plugins@58.0.14(supports-color@8.0.0)(typescript@6.0.3))(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0):
+    dependencies:
+      react: 19.3.0
+      react-native: 0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0)
+    optionalDependencies:
+      '@expo/config-plugins': 58.0.14(supports-color@8.0.0)(typescript@6.0.3)
 
   react-native-nitro-modules@0.37.2(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0):
     dependencies:

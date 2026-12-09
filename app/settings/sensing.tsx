@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import * as Haptics from 'expo-haptics';
+import { useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, View } from 'react-native';
 
 import { Badge } from '@/components/ui/badge';
@@ -9,6 +10,7 @@ import { Text } from '@/components/ui/text';
 import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher';
 import { simulateDeviceToolCall } from '@/src/services/context/DeviceChannel';
 import { deliverProactiveMessage } from '@/src/services/context/deliverProactive';
+import { isNfcEnabled, isNfcSupported, promptEnableNfc, readNextTag } from '@/src/services/context/nfcReader';
 import { readClipboardSignal, syncDeviceSnapshot } from '@/src/services/context/SensorHub';
 import { searchNearby, localWeather, type NearbyPlace } from '@/src/services/context/amapClient';
 import {
@@ -38,6 +40,27 @@ export default function SensingScreen() {
   const snapshot = useContextStore((s) => s.snapshot);
   const decisions = useContextStore((s) => s.decisions);
   const simulateScenario = useContextStore((s) => s.simulateScenario);
+  const [nfcState, setNfcState] = useState<'checking' | 'supported' | 'disabled' | 'unsupported'>(
+    'checking',
+  );
+  const [reading, setReading] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const supported = await isNfcSupported();
+      if (cancelled) return;
+      if (!supported) {
+        setNfcState('unsupported');
+        return;
+      }
+      const enabled = await isNfcEnabled();
+      if (!cancelled) setNfcState(enabled ? 'supported' : 'disabled');
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const groups = [...new Set(scenarios.map((scenario) => scenario.group))];
 
@@ -400,6 +423,59 @@ export default function SensingScreen() {
           <Button variant="secondary" size="sm" onPress={() => void reapplyFences()}>
             <Text>重新同步围栏到系统</Text>
           </Button>
+        </CardContent>
+      </Card>
+
+      {/* Real NFC reader. Tap a written tag to fire the same nfc.tag_scanned
+          event the simulator produces, so routines work with a physical sticker. */}
+      <Card className="border-border bg-card">
+        <CardHeader>
+          <CardTitle>NFC 标签</CardTitle>
+        </CardHeader>
+        <CardContent className="gap-3 pt-0">
+          <Text className="text-sm text-muted-foreground">
+            读取一张已写入文字（如 <Text className="text-xs">bedside_night_routine</Text>）的标签，触发对应的场景流程。
+          </Text>
+          <View className="flex-row items-center justify-between">
+            <Badge variant="secondary">
+              <Text>{nfcState === 'supported' ? '可用' : nfcState === 'disabled' ? 'NFC 未开启' : '不支持'}</Text>
+            </Badge>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={reading || nfcState === 'unsupported'}
+              onPress={async () => {
+                if (nfcState === 'disabled') {
+                  await promptEnableNfc();
+                  return;
+                }
+                setReading(true);
+                try {
+                  const tag = await readNextTag();
+                  if (!tag) {
+                    Alert.alert('没有读到标签', '请把手机背面贴近标签后重试');
+                    return;
+                  }
+                  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                  const decision = simulateScenario({
+                    id: `nfc-${tag.tag}`,
+                    label: `NFC：${tag.tag}`,
+                    group: '无屏与外设',
+                    eventType: 'nfc.tag_scanned',
+                    payload: { tag: tag.tag, tech: tag.tech },
+                    snapshotDelta: {},
+                  });
+                  await deliverProactiveMessage({
+                    decision,
+                    source: 'NFC 标签',
+                  });
+                } finally {
+                  setReading(false);
+                }
+              }}>
+              <Text>{reading ? '等待贴近…' : nfcState === 'disabled' ? '去开启 NFC' : '读取标签'}</Text>
+            </Button>
+          </View>
         </CardContent>
       </Card>
 
