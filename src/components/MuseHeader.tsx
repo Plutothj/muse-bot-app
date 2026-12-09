@@ -18,6 +18,7 @@ import Reanimated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { MuseBall } from '@/src/components/museBall/MuseBall';
+import { MuseText } from '@/src/components/ui/MuseText';
 import { emotionForState } from '@/src/services/agentStatus';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useMuseStore } from '@/src/store/useMuseStore';
@@ -198,9 +199,14 @@ export function MuseHeader({
             <View style={styles.avatarWrap}>{avatar}</View>
           )}
           <View style={styles.identityText}>
-            <Text style={[styles.name, { color: palette.textPrimary }]} numberOfLines={1}>
+            {/* chrome: the header has a one-line height budget, so it caps the
+                system font scale rather than wrapping and clipping. */}
+            <MuseText
+              variant="chrome"
+              style={[styles.name, { color: palette.textPrimary }]}
+              numberOfLines={1}>
               {title ?? 'Muse'}
-            </Text>
+            </MuseText>
             <View style={styles.statusRow}>
               <StatusDot palette={palette} state={status.state} />
               <MotiView
@@ -209,7 +215,8 @@ export function MuseHeader({
                 animate={{ opacity: 1, translateY: 0 }}
                 transition={{ type: 'timing', duration: 200 } as any}
                 style={{ flex: 1, minWidth: 0 }}>
-                <Text
+                <MuseText
+                  variant="chrome"
                   style={[
                     styles.status,
                     {
@@ -223,7 +230,7 @@ export function MuseHeader({
                   numberOfLines={1}
                   ellipsizeMode="tail">
                   {statusText}
-                </Text>
+                </MuseText>
               </MotiView>
             </View>
           </View>

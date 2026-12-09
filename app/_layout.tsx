@@ -21,6 +21,8 @@ import { useAgentStatusPolling } from '@/src/services/agentStatus';
 import { getCachedToken, loadAuthToken } from '@/src/services/authToken';
 import { diagnostics } from '@/src/services/diagnostics';
 import { ensureNotificationChannels } from '@/src/services/notifications/channels';
+import { registerWidgets } from '@/src/widgets/register';
+import { useA2UIPrune, useWidgetSync } from '@/src/widgets/useWidgetSync';
 import { useServerSpacesSync } from '@/src/services/useServerSpacesSync';
 import { startLocalFirst } from '@/src/services/localFirst';
 import { ShareIntentProvider } from 'expo-share-intent';
@@ -78,6 +80,9 @@ export default function RootLayout() {
     // without an existing channel falls back to a default one and loses its
     // importance/sound settings.
     void ensureNotificationChannels();
+    // The task handler has to be registered once per process, before Android
+    // asks for a render (which can happen before any screen mounts).
+    registerWidgets();
     registerApprovalCategory();
     connectDeviceChannel();
 
@@ -167,6 +172,10 @@ function AppShell({ colorScheme }: { colorScheme: 'light' | 'dark' }) {
   const onboarded = useMemo(() => loadOnboarding().hasCompletedOnboarding, [pathname]);
 
   useAgentStatusPolling(5000, onboarded);
+  // Keeps the home-screen widgets' snapshot current.
+  useWidgetSync();
+  // Drops A2UI surfaces whose message was deleted, now that they persist.
+  useA2UIPrune();
   // Server is the source of truth for the drawer spaces once reachable.
   // Held back until onboarding finishes: a dozen failing requests on the
   // welcome screen only produced a transport-error toast over the UI.

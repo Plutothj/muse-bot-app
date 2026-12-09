@@ -81,6 +81,68 @@
             "minSdkVersion": 26
           }
         }
+      ],
+      [
+        "react-native-android-widget",
+        {
+          "widgets": [
+            {
+              "name": "MuseOrb",
+              "label": "Muse 伴侣球",
+              "description": "桌面上的 Muse，点击直达语音",
+              "minWidth": "110dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 2,
+              "targetCellHeight": 2,
+              "updatePeriodMillis": 0,
+              "resizeMode": "none"
+            },
+            {
+              "name": "QuickAsk",
+              "label": "快捷提问",
+              "description": "一键提问、语音或拍照",
+              "minWidth": "250dp",
+              "minHeight": "40dp",
+              "targetCellWidth": 4,
+              "targetCellHeight": 1,
+              "updatePeriodMillis": 0,
+              "resizeMode": "horizontal|horizontal"
+            },
+            {
+              "name": "ApprovalCenter",
+              "label": "今日焦点与审批",
+              "description": "待批准操作与进行中的任务",
+              "minWidth": "250dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 4,
+              "targetCellHeight": 2,
+              "updatePeriodMillis": 0,
+              "resizeMode": "horizontal|vertical"
+            },
+            {
+              "name": "GoalProgress",
+              "label": "目标进度",
+              "description": "活跃目标进度条",
+              "minWidth": "250dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 4,
+              "targetCellHeight": 2,
+              "updatePeriodMillis": 0,
+              "resizeMode": "horizontal|vertical"
+            },
+            {
+              "name": "DailyBriefing",
+              "label": "每日全景简报",
+              "description": "简报与下一件事",
+              "minWidth": "250dp",
+              "minHeight": "250dp",
+              "targetCellWidth": 4,
+              "targetCellHeight": 4,
+              "updatePeriodMillis": 1800000,
+              "resizeMode": "horizontal|vertical"
+            }
+          ]
+        }
       ]
     ],
     "experiments": {
