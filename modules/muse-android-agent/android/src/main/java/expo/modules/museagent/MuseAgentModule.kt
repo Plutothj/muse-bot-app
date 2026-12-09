@@ -115,6 +115,20 @@ class MuseAgentModule : Module() {
      * the reading is not implemented until the Health Connect client library is
      * a dependency (see HealthConnectBridge).
      */
+    /**
+     * Opens Health Connect's permission screen.
+     *
+     * Health Connect does not use the runtime-permission model, and its
+     * permission contract must be launched through a lifecycle-aware launcher —
+     * which cannot be registered from this module at call time. Opening the
+     * provider's own settings activity is the path that works from a module:
+     * the user grants the scopes there, and `hasHealthConnectPermissions` then
+     * reports the real state instead of us assuming it.
+     */
+    AsyncFunction("requestHealthPermissions") {
+      HealthConnectBridge.openPermissionSettings(appContext.reactContext)
+    }
+
     AsyncFunction("readSleepHours") {
       HealthConnectBridge.readSleepHours(appContext.reactContext)
     }

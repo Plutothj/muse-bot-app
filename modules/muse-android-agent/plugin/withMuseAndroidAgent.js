@@ -145,12 +145,12 @@ const withMuseAndroidAgent = (config) =>
       {
         name: 'expo.modules.museagent.MuseQuickTileService',
         label: '问 Muse',
-        icon: 'android:drawable/ic_btn_speak_now',
+        icon: '@mipmap/ic_launcher',
       },
       {
         name: 'expo.modules.museagent.MuseCaptureTileService',
         label: '识屏记一笔',
-        icon: 'android:drawable/ic_menu_camera',
+        icon: '@mipmap/ic_launcher',
       },
     ];
     for (const tile of tiles) {

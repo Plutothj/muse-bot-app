@@ -1,13 +1,51 @@
 import * as Haptics from 'expo-haptics';
-import { ChevronDown, Star } from 'lucide-react-native';
+import {
+  AlertCircle,
+  Calendar,
+  Check,
+  ChevronDown,
+  Clock,
+  Heart,
+  ShoppingCart,
+  Star,
+  User,
+  Wallet,
+} from 'lucide-react-native';
 import { MotiView } from 'moti';
 import { memo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 
 import { MotionPresets } from '@/src/theme/motion';
 import { FlatRadii, useFlatPalette } from '@/src/theme/flat';
 import { getByPointer, resolveBinding } from './jsonPointer';
 import type { A2UIComponent, A2UISurface } from './types';
+
+/**
+ * Explicit icon map for the A2UI vocabulary.
+ *
+ * Kept separate from the heuristic fallback below so a documented name always
+ * resolves to the same glyph, even if a substring rule would have matched
+ * something else first.
+ */
+const ICONS: Record<string, typeof Star> = {
+  star: Star,
+  check: Check,
+  clock: Clock,
+  calendar: Calendar,
+  heart: Heart,
+  cart: ShoppingCart,
+  wallet: Wallet,
+  user: User,
+  alert: AlertCircle,
+};
 
 type NodeProps = {
   componentId: string;
@@ -15,6 +53,15 @@ type NodeProps = {
   onAction: (actionName: string, context: Record<string, unknown>) => void;
   onChangeData: (path: string, value: unknown) => void;
   depth?: number;
+  /**
+   * The current row when rendering inside a List template.
+   *
+   * A2UI template bindings are relative to the row (`/title`), while plain
+   * bindings are absolute against the surface data model. Without this the
+   * template rendered N copies of the same static skeleton, because every
+   * lookup resolved against the whole model.
+   */
+  itemScope?: unknown;
 };
 
 function nestedValue(surface: A2UISurface, binding?: { path?: string }) {
@@ -28,9 +75,25 @@ const Node = memo(function Node({
   onAction,
   onChangeData,
   depth = 0,
+  itemScope,
 }: NodeProps) {
   const palette = useFlatPalette();
   const component = surface.componentsMap[componentId];
+
+  /**
+   * Resolves a binding against the row first (list templates), then the surface.
+   *
+   * A template row is the authoritative context: `/title` inside a List means
+   * the row's title, while the same path outside a List means the surface's.
+   */
+  const bind = (binding: { path?: string } | undefined) => {
+    if (!binding?.path) return undefined;
+    if (itemScope !== undefined) {
+      const scoped = getByPointer(itemScope, binding.path);
+      if (scoped !== undefined) return scoped;
+    }
+    return getByPointer(surface.dataModel, binding.path);
+  };
 
   if (!component) {
     return (
@@ -53,6 +116,7 @@ const Node = memo(function Node({
         onAction={onAction}
         onChangeData={onChangeData}
         depth={depth + 1}
+        itemScope={itemScope}
       />
     ));
 
@@ -78,7 +142,7 @@ const Node = memo(function Node({
       return <View style={[styles.divider, { backgroundColor: palette.border }]} />;
 
     case 'Text': {
-      const text = String(resolveBinding(surface.dataModel, component.text) ?? '');
+      const text = String(bind(component.text) ?? '');
       const hint = component.usageHint ?? 'body';
       const size = hint === 'h1' ? 22 : hint === 'h2' ? 18 : hint === 'h3' ? 16 : hint === 'caption' ? 12 : 14;
       const weight = hint === 'h1' || hint === 'h2' || hint === 'h3' ? '700' : '400';
@@ -96,7 +160,7 @@ const Node = memo(function Node({
     }
 
     case 'Button': {
-      const label = String(resolveBinding(surface.dataModel, component.label) ?? '');
+      const label = String(bind(component.label) ?? '');
       const primary = component.variant !== 'borderless' && component.variant !== 'secondary';
       return (
         <Pressable
@@ -104,7 +168,7 @@ const Node = memo(function Node({
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
             const context: Record<string, unknown> = {};
             for (const [key, binding] of Object.entries(component.action?.context ?? {})) {
-              context[key] = resolveBinding(surface.dataModel, binding);
+              context[key] = bind(binding);
             }
             onAction(component.action?.name ?? 'unknown', context);
           }}
@@ -130,7 +194,7 @@ const Node = memo(function Node({
     case 'Checkbox': {
       const path = (component.value as { path?: string })?.path;
       const checked = Boolean(nestedValue(surface, component.value as never));
-      const label = String(resolveBinding(surface.dataModel, component.label) ?? '');
+      const label = String(bind(component.label) ?? '');
       return (
         <Pressable
           onPress={() => {
@@ -157,11 +221,11 @@ const Node = memo(function Node({
     case 'ChoicePicker': {
       const path = (component.selection as { path?: string })?.path;
       const selected = String(nestedValue(surface, component.selection as never) ?? '');
-      const label = String(resolveBinding(surface.dataModel, component.label) ?? '');
+      const label = String(bind(component.label) ?? '');
       const options = (component.options ?? []).map((option) =>
         typeof option === 'string'
           ? { label: option, value: option }
-          : { label: String(resolveBinding(surface.dataModel, option.label) ?? ''), value: option.value },
+          : { label: String(bind(option.label) ?? ''), value: option.value },
       );
       return (
         <View style={styles.fieldGroup}>
@@ -205,7 +269,7 @@ const Node = memo(function Node({
     case 'TextField': {
       const path = (component.value as { path?: string })?.path;
       const value = String(nestedValue(surface, component.value as never) ?? '');
-      const label = String(resolveBinding(surface.dataModel, component.label) ?? '');
+      const label = String(bind(component.label) ?? '');
       return (
         <View style={styles.fieldGroup}>
           {label ? <Text style={{ color: palette.textSecondary, fontSize: 12 }}>{label}</Text> : null}
@@ -234,7 +298,7 @@ const Node = memo(function Node({
       const value = Number(nestedValue(surface, component.value as never) ?? component.min ?? 0);
       const min = component.min ?? 0;
       const max = component.max ?? 10;
-      const label = String(resolveBinding(surface.dataModel, component.label) ?? '');
+      const label = String(bind(component.label) ?? '');
       const steps = Math.max(1, Math.round((max - min) / (component.step ?? 1)));
       return (
         <View style={styles.fieldGroup}>
@@ -265,17 +329,55 @@ const Node = memo(function Node({
     }
 
     case 'Icon': {
-      const name = String(component.icon ?? 'star');
-      return <Star size={16} color={name === 'star' ? palette.warning : palette.textSecondary} />;
+      // A2UI icon names are the ones a model actually emits; each maps to the
+      // Lucide glyph with the same meaning instead of everything being a star.
+      const name = String(component.icon ?? 'star').toLowerCase();
+      const color = component.color
+        ? String(bind(component.color as never) ?? component.color)
+        : palette.textSecondary;
+      const size = Number(component.size ?? 16);
+      const Icon =
+        ICONS[name] ??
+        (name.includes('check')
+          ? Check
+          : name.includes('clock') || name.includes('time')
+            ? Clock
+            : name.includes('alert') || name.includes('warn')
+              ? AlertCircle
+              : name.includes('user')
+                ? User
+                : name.includes('heart')
+                  ? Heart
+                  : name.includes('cart')
+                    ? ShoppingCart
+                    : name.includes('money') || name.includes('wallet')
+                      ? Wallet
+                      : name.includes('calendar')
+                        ? Calendar
+                        : Star);
+      return <Icon size={size} color={color} />;
     }
 
     case 'Image': {
-      const uri = String(resolveBinding(surface.dataModel, component.src) ?? '');
+      const uri = String(bind(component.src) ?? '');
       if (!uri) return null;
+      const height = Number(component.height ?? 160);
+      // Aspect ratio is honoured when both dimensions are declared, otherwise a
+      // capped height keeps a portrait photo from pushing the whole card.
+      const aspectRatio = component.width && component.height
+        ? Number(component.width) / Number(component.height)
+        : undefined;
       return (
-        <View style={[styles.imagePlaceholder, { backgroundColor: palette.surfaceAlt }]}>
-          <Text style={{ color: palette.textTertiary, fontSize: 11 }}>图片</Text>
-        </View>
+        <Image
+          source={{ uri }}
+          style={[
+            styles.remoteImage,
+            { backgroundColor: palette.surfaceAlt },
+            aspectRatio ? { aspectRatio, height: undefined } : { height },
+          ]}
+          resizeMode="cover"
+          accessibilityLabel={String(component.alt ?? '')}
+        />
       );
     }
 
@@ -285,7 +387,7 @@ const Node = memo(function Node({
       const items = getByPointer<unknown[]>(surface.dataModel, template.dataBinding) ?? [];
       return (
         <View style={styles.column}>
-          {items.map((_item, index) => (
+          {items.map((item, index) => (
             <Node
               key={`${template.componentId}-${index}`}
               componentId={template.componentId}
@@ -293,6 +395,7 @@ const Node = memo(function Node({
               onAction={onAction}
               onChangeData={onChangeData}
               depth={depth + 1}
+              itemScope={item}
             />
           ))}
         </View>
@@ -489,6 +592,7 @@ const styles = StyleSheet.create({
   },
   sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   sliderDot: { flex: 1, height: 8, borderRadius: 4 },
+  remoteImage: { width: '100%', borderRadius: 12 },
   imagePlaceholder: { height: 80, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   tabsBar: { flexDirection: 'row', borderRadius: FlatRadii.pill, padding: 3, gap: 2 },
   tabItem: { flex: 1, alignItems: 'center', paddingVertical: 7, borderRadius: FlatRadii.pill },

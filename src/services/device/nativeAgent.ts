@@ -321,6 +321,34 @@ export type HealthReading = {
   restingHeartRate: number | null;
 };
 
+/** Whether Muse already holds the Health Connect read scopes. */
+export async function hasHealthConnectPermissions(): Promise<boolean> {
+  const agent = loadNativeAgent();
+  if (!agent) return false;
+  try {
+    const fn = (agent as { hasHealthConnectPermissions?: () => Promise<boolean> })
+      .hasHealthConnectPermissions;
+    return fn ? await fn() : false;
+  } catch {
+    return false;
+  }
+}
+
+/** Opens Health Connect's permission screen; resolves false when unavailable. */
+export async function requestHealthConnectPermissions(): Promise<boolean> {
+  const agent = loadNativeAgent();
+  if (!agent) return false;
+  try {
+    // `requestHealthPermissions` is not in the typed surface yet; the call is
+    // guarded so an older native build simply reports false.
+    const fn = (agent as { requestHealthPermissions?: () => Promise<boolean> })
+      .requestHealthPermissions;
+    return fn ? await fn() : false;
+  } catch {
+    return false;
+  }
+}
+
 export async function isHealthConnectAvailable(): Promise<boolean> {
   const agent = loadNativeAgent();
   if (!agent) return false;

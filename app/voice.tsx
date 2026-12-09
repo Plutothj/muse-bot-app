@@ -8,6 +8,7 @@ import {
 } from 'expo-audio';
 import * as FileSystem from 'expo-file-system';
 import { router } from 'expo-router';
+import { MotiView } from 'moti';
 import { Mic, MicOff, PhoneOff, Square } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -209,6 +210,17 @@ export default function VoiceScreen() {
   const orbStyle = useAnimatedStyle(() => ({ transform: [{ scale: pulse.value }] }));
   const caption = PHASE_CAPTIONS[phase];
 
+  /**
+   * The three modes are genuinely different layouts, not three labels.
+   *
+   *  - 全屏形象: big orb, orb occupies the centre
+   *  - 伴随模式: small orb pinned to the top third, transcript scrolls below it
+   *  - 仅语音: no orb at all, just a waveform bar and the captions
+   */
+  const orbSize = mode === '全屏形象' ? 220 : mode === '伴随模式' ? 112 : 0;
+  const showOrb = mode !== '仅语音';
+  const showTranscript = mode !== '仅语音';
+
   return (
     <View style={styles.container}>
       <View style={styles.modeRow}>
@@ -222,29 +234,57 @@ export default function VoiceScreen() {
         ))}
       </View>
 
-      <View style={styles.orbWrap}>
-        <View style={styles.orbStack}>
-          <View style={[styles.orbLayer, { width: 268, height: 268, opacity: 0.07, backgroundColor: '#0A6BFF' }]} />
-          <View style={[styles.orbLayer, { width: 238, height: 238, opacity: 0.12, backgroundColor: '#0A6BFF' }]} />
-          <Animated.View style={[styles.orb, orbStyle]}>
-            <View
+      <View style={[styles.orbWrap, mode === '伴随模式' && styles.orbWrapAlongside]}>
+        {showOrb ? (
+          <View style={styles.orbStack}>
+            {orbSize >= 200 ? (
+              <>
+                <View style={[styles.orbLayer, { width: 268, height: 268, opacity: 0.07, backgroundColor: '#0A6BFF' }]} />
+                <View style={[styles.orbLayer, { width: 238, height: 238, opacity: 0.12, backgroundColor: '#0A6BFF' }]} />
+              </>
+            ) : null}
+            <Animated.View
               style={[
-                styles.orbGradient,
-                phase === 'listening' && { backgroundColor: '#0A6BFF' },
-                phase === 'thinking' && { backgroundColor: '#6B7280' },
-                phase === 'speaking' && { backgroundColor: '#10B981' },
-                phase === 'error' && { backgroundColor: '#EF4444' },
-              ]}
-            />
-          </Animated.View>
-        </View>
+                styles.orb,
+                { width: orbSize, height: orbSize, borderRadius: orbSize / 2 },
+                orbStyle,
+              ]}>
+              <View
+                style={[
+                  styles.orbGradient,
+                  phase === 'listening' && { backgroundColor: '#0A6BFF' },
+                  phase === 'thinking' && { backgroundColor: '#6B7280' },
+                  phase === 'speaking' && { backgroundColor: '#10B981' },
+                  phase === 'error' && { backgroundColor: '#EF4444' },
+                ]}
+              />
+            </Animated.View>
+          </View>
+        ) : (
+          // 仅语音: a live level bar instead of a face, since the screen may be off
+          <View style={styles.audioBars}>
+            {[0, 1, 2, 3, 4, 5, 6].map((index) => (
+              <MotiView
+                key={index}
+                from={{ scaleY: 0.3 }}
+                animate={{ scaleY: phase === 'listening' ? 0.9 : phase === 'speaking' ? 0.7 : 0.25 }}
+                transition={{
+                  loop: phase === 'listening' || phase === 'speaking',
+                  type: 'timing',
+                  duration: 420 + index * 60,
+                } as never}
+                style={styles.audioBar}
+              />
+            ))}
+          </View>
+        )}
 
         <Text style={styles.caption}>{caption.title}</Text>
         <Text style={styles.subCaption}>{caption.sub}</Text>
 
-        {transcript ? <Text style={styles.transcript}>「{transcript}」</Text> : null}
-        {reply ? (
-          <Text style={styles.reply} numberOfLines={3}>
+        {showTranscript && transcript ? <Text style={styles.transcript}>「{transcript}」</Text> : null}
+        {showTranscript && reply ? (
+          <Text style={styles.reply} numberOfLines={mode === '伴随模式' ? 6 : 3}>
             {reply}
           </Text>
         ) : null}
@@ -289,6 +329,21 @@ const styles = StyleSheet.create({
   modeText: { color: 'rgba(255,255,255,0.55)', fontSize: 12, fontWeight: '600' },
   modeTextActive: { color: '#FFFFFF' },
   orbWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 32 },
+  // Alongside mode pins the orb high so the transcript gets the space below.
+  orbWrapAlongside: { justifyContent: 'flex-start', paddingTop: 8 },
+  audioBars: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 96,
+  },
+  audioBar: {
+    width: 6,
+    height: 56,
+    borderRadius: 3,
+    backgroundColor: 'rgba(255,255,255,0.55)',
+  },
   orbStack: { alignItems: 'center', justifyContent: 'center' },
   orbLayer: { position: 'absolute', borderRadius: 9999 },
   orb: { width: 220, height: 220, borderRadius: 110, overflow: 'hidden', opacity: 0.92 },

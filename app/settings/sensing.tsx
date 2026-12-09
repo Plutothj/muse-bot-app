@@ -20,7 +20,11 @@ import {
   syncGeofencesToSystem,
   type Geofence,
 } from '@/src/services/context/Geofencing';
-import { readUiTree } from '@/src/services/device/nativeAgent';
+import {
+  hasHealthConnectPermissions,
+  readUiTree,
+  requestHealthConnectPermissions,
+} from '@/src/services/device/nativeAgent';
 import { scenarios, useContextStore } from '@/src/store/useContextStore';
 import type { SensingSettings } from '@/src/types/context';
 
@@ -164,7 +168,31 @@ export default function SensingScreen() {
               </View>
               <Switch
                 checked={Boolean(settings[item.key])}
-                onCheckedChange={(value) => setSettings({ [item.key]: value } as Partial<SensingSettings>)}
+                onCheckedChange={async (value) => {
+                  // Health needs a grant in Health Connect itself; flipping the
+                  // toggle without it produced a switch that looked on while
+                  // every read returned null.
+                  if (item.key === 'health' && value) {
+                    const granted = await hasHealthConnectPermissions();
+                    if (!granted) {
+                      Alert.alert(
+                        '需要 Health Connect 授权',
+                        '请在 Health Connect 中允许 Muse 读取睡眠与心率数据，然后返回开启此开关。',
+                        [
+                          { text: '取消', style: 'cancel' },
+                          {
+                            text: '去授权',
+                            onPress: () => {
+                              void requestHealthConnectPermissions();
+                            },
+                          },
+                        ],
+                      );
+                      return;
+                    }
+                  }
+                  setSettings({ [item.key]: value } as Partial<SensingSettings>);
+                }}
               />
             </View>
           ))}

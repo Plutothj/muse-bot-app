@@ -74,8 +74,16 @@ export async function removeGeofence(id: string): Promise<void> {
  * `startGeofencingAsync` is idempotent by task name: calling it again replaces
  * the region set, which is exactly what an edit needs.
  */
-export async function syncGeofencesToSystem(): Promise<{ ok: boolean; count: number; message: string }> {
+export async function syncGeofencesToSystem(
+  /**
+   * When false, an existing background grant is used but a missing one is NOT
+   * requested. Cold-start restore passes false: the app must never raise a
+   * system permission dialog before the user has asked for the feature.
+   */
+  options: { requestPermission?: boolean } = {},
+): Promise<{ ok: boolean; count: number; message: string }> {
   if (Platform.OS === 'web') return { ok: false, count: 0, message: 'Web 预览不支持地理围栏' };
+  const requestPermission = options.requestPermission ?? true;
 
   const fences = listGeofences();
   if (fences.length === 0) {
@@ -85,12 +93,21 @@ export async function syncGeofencesToSystem(): Promise<{ ok: boolean; count: num
   }
 
   // Background location is a separate grant from foreground on both platforms.
-  const permission = await Location.requestBackgroundPermissionsAsync().catch(() => null);
-  if (!permission?.granted) {
+  // Read the current state first; only prompt when the caller explicitly allows
+  // it (an edit made in settings, never a cold start).
+  const current = await Location.getBackgroundPermissionsAsync().catch(() => null);
+  let granted = current?.granted ?? false;
+  if (!granted && requestPermission) {
+    const requested = await Location.requestBackgroundPermissionsAsync().catch(() => null);
+    granted = requested?.granted ?? false;
+  }
+  if (!granted) {
     return {
       ok: false,
       count: fences.length,
-      message: '需要在系统设置里允许「始终」定位，围栏才能在后台生效',
+      message: requestPermission
+        ? '需要在系统设置里允许「始终」定位，围栏才能在后台生效'
+        : '后台定位未授权，围栏暂未生效（可在设置里开启）',
     };
   }
 
@@ -220,8 +237,16 @@ export async function geofenceAtCurrentLocation(input: {
 }
 
 /** Re-registers fences at startup so an update or reboot restores them. */
+/**
+ * Re-registers saved fences on launch.
+ *
+ * Never prompts: a cold start must be permission-dialog-free. If the grant is
+ * missing the fences simply stay dormant until the user enables background
+ * location from settings, which calls `syncGeofencesToSystem({requestPermission:
+ * true})`.
+ */
 export async function restoreGeofences(): Promise<void> {
   if (Platform.OS === 'web') return;
   if (listGeofences().length === 0) return;
-  await syncGeofencesToSystem();
+  await syncGeofencesToSystem({ requestPermission: false });
 }

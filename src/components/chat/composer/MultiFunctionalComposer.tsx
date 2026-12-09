@@ -85,6 +85,10 @@ type Props = {
   onOpenRealtimeVoice: () => void;
   onPickImage: () => Promise<ComposerAttachment[]>;
   onPickFile: () => Promise<ComposerAttachment[]>;
+  /** Camera capture; falls back to the library when omitted. */
+  onCapturePhoto?: () => Promise<ComposerAttachment[]>;
+  /** Current location as an attachment chip. */
+  onPickLocation?: () => Promise<ComposerAttachment[]>;
   clipboardHint?: string | null;
   onAcceptClipboard?: () => void;
   bottomInset?: number;
@@ -123,6 +127,8 @@ export function MultiFunctionalComposer({
   onOpenRealtimeVoice,
   onPickImage,
   onPickFile,
+  onCapturePhoto,
+  onPickLocation,
   clipboardHint,
   onAcceptClipboard,
 }: Props) {
@@ -381,10 +387,10 @@ export function MultiFunctionalComposer({
             transition={MotionPresets.springSmooth}
             style={[styles.attachPanel, { backgroundColor: palette.surface, borderColor: palette.border }]}>
             {[
-              { icon: Camera, label: '拍照', handler: onPickImage },
+              { icon: Camera, label: '拍照', handler: onCapturePhoto ?? onPickImage },
               { icon: ImageIcon, label: '相册', handler: onPickImage },
               { icon: FileText, label: '文件', handler: onPickFile },
-              { icon: MapPin, label: '位置', handler: async () => [] },
+              { icon: MapPin, label: '位置', handler: onPickLocation ?? (async () => []) },
             ].map(({ icon: Icon, label, handler }, index) => (
               <MotiView
                 key={label}

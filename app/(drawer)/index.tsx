@@ -54,6 +54,65 @@ async function pickImages(): Promise<ComposerAttachment[]> {
   }));
 }
 
+/**
+ * Camera capture.
+ *
+ * The 拍照 entry used to call the library picker, so tapping the camera icon
+ * opened the gallery — a visible lie. This asks for the camera permission and
+ * launches the real capture UI.
+ */
+async function capturePhoto(): Promise<ComposerAttachment[]> {
+  const ImagePicker = await import('expo-image-picker');
+  const permission = await ImagePicker.requestCameraPermissionsAsync();
+  if (!permission.granted) {
+    Alert.alert('需要相机权限', '请在系统设置中允许 Muse 使用相机。');
+    return [];
+  }
+  const result = await ImagePicker.launchCameraAsync({ quality: 0.8 });
+  if (result.canceled) return [];
+  return result.assets.map((asset, index) => ({
+    id: `cam-${Date.now()}-${index}`,
+    kind: 'image' as const,
+    uri: asset.uri,
+    name: asset.fileName ?? `photo-${Date.now()}.jpg`,
+    uploadProgress: 100,
+  }));
+}
+
+/**
+ * Current location as a chip.
+ *
+ * The 位置 entry was `async () => []`, which produced a button that did nothing
+ * and no explanation. A missing permission now says so.
+ */
+async function pickLocation(): Promise<ComposerAttachment[]> {
+  const Location = await import('expo-location');
+  const permission = await Location.getForegroundPermissionsAsync();
+  if (!permission.granted) {
+    const requested = await Location.requestForegroundPermissionsAsync();
+    if (!requested.granted) {
+      Alert.alert('需要位置权限', '请在系统设置中允许 Muse 读取位置。');
+      return [];
+    }
+  }
+  try {
+    const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+    const { latitude, longitude } = position.coords;
+    return [
+      {
+        id: `loc-${Date.now()}`,
+        kind: 'location' as const,
+        uri: `geo:${latitude},${longitude}`,
+        name: `位置 ${latitude.toFixed(4)}, ${longitude.toFixed(4)}`,
+        uploadProgress: 100,
+      },
+    ];
+  } catch {
+    Alert.alert('取不到位置', '请确认系统定位已开启后重试。');
+    return [];
+  }
+}
+
 async function pickFiles(): Promise<ComposerAttachment[]> {
   const DocumentPicker = await import('expo-document-picker');
   const result = await DocumentPicker.getDocumentAsync({ multiple: true });
@@ -539,6 +598,8 @@ export default function ChatScreen() {
           }}
           onOpenRealtimeVoice={() => router.push('/voice' as never)}
           onPickImage={pickImages}
+          onCapturePhoto={capturePhoto}
+          onPickLocation={pickLocation}
           onPickFile={pickFiles}
           clipboardHint={clipboardHint}
           onAcceptClipboard={() => {

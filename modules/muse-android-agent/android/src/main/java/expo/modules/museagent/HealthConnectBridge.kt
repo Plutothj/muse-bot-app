@@ -108,6 +108,27 @@ object HealthConnectBridge {
     ),
   )
 
+  /**
+   * Opens the Health Connect app's own settings, where read scopes are granted.
+   *
+   * Falls back to the store page when the provider is not installed.
+   */
+  fun openPermissionSettings(context: Context?): Boolean {
+    if (context == null) return false
+    if (!isAvailable(context)) return openInstallPage(context)
+    return try {
+      context.startActivity(
+        android.content.Intent(
+          "androidx.health.ACTION_HEALTH_CONNECT_SETTINGS",
+        ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) },
+      )
+      true
+    } catch (_: Throwable) {
+      // Pre-Android-14 builds expose the provider app instead.
+      openInstallPage(context)
+    }
+  }
+
   /** Opens Health Connect's store page (or the app) so the user can connect. */
   fun openInstallPage(context: Context?): Boolean {
     if (context == null) return false
