@@ -36,7 +36,12 @@ import { connectDeviceChannel } from '@/src/services/context/DeviceChannel';
 import { startContextSync } from '@/src/services/context/ContextSync';
 import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher';
 import { dropPendingCall, takePendingCall } from '@/src/services/context/pendingDeviceCalls';
-import { onApprovalAction, registerApprovalCategory } from '@/src/notifications';
+import { onApprovalAction, onChatReplyTap, registerApprovalCategory } from '@/src/notifications';
+import {
+  resumeMessage,
+  startResumeOnForeground,
+  stopResumeOnForeground,
+} from '@/src/services/chatResume';
 import { resolveCloudApproval } from '@/src/services/context/resolveCloudApproval';
 import { registerApprovalOutcomeHandler, useMuseStore } from '@/src/store/useMuseStore';
 import { loadOnboarding } from '@/src/store/useOnboardingStore';
@@ -148,8 +153,24 @@ export default function RootLayout() {
         action === 'approve' ? 'approved' : 'rejected',
       );
     });
+
+    // A reply that finished while we were backgrounded is announced by
+    // `chat_reply_ready` and queued by the socket handler. This drains the queue
+    // when the user returns, so tapping the banner leads to the actual message
+    // rather than a thread that looks unanswered.
+    startResumeOnForeground();
+
+    // Tapping the banner is the other path in: the AppState listener above only
+    // fires on a foreground transition, which a cold start from the notification
+    // tray never produces.
+    const chatReplySubscription = onChatReplyTap((_threadId, messageId) => {
+      void resumeMessage(messageId).catch(() => undefined);
+    });
+
     return () => {
       subscription.remove();
+      chatReplySubscription.remove();
+      stopResumeOnForeground();
       stopContextSync();
     };
   }, []);

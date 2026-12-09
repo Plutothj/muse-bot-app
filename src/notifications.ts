@@ -22,6 +22,12 @@ export function onApprovalAction(
   return { remove() {} };
 }
 
+export function onChatReplyTap(
+  _handler: (threadId: string, messageId: string) => void,
+) {
+  return { remove() {} };
+}
+
 export function onNotification(_handler: (title: string, body: string) => void) {
   return { remove() {} };
 }

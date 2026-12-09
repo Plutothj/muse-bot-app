@@ -9,6 +9,7 @@ import type {
   WorkflowRecord,
 } from '@/src/types/muse';
 import { presentMuseNotification } from '@/src/services/notifications/present';
+import { resumeMessage, queueMissedReply } from '@/src/services/chatResume';
 import { presentLocalNotification } from './deliverProactive';
 import { AppState } from 'react-native';
 
@@ -189,9 +190,14 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
       const title = String(event.title ?? 'Muse');
       if (!preview) break;
 
-      // Only notify when the user is not already looking at this conversation:
-      // a banner over a reply that is visibly streaming in would be noise.
-      if (AppState.currentState !== 'active') {
+      // A notification is not a transcript. If the app is in the foreground the
+      // transcript is what matters, so pull the message straight away; if it is
+      // in the background, queue the id and let the AppState handler fill it in
+      // when the user comes back (or taps the banner).
+      if (AppState.currentState === 'active') {
+        void resumeMessage(messageId).catch(() => undefined);
+      } else {
+        queueMissedReply(threadId, messageId);
         void presentMuseNotification({
           type: 'chat_reply',
           title,

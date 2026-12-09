@@ -132,6 +132,32 @@ export function onApprovalAction(
   });
 }
 
+/**
+ * Handles a tap on a `chat_reply` banner.
+ *
+ * The banner is raised while the app is in the background, and by the time the
+ * user taps it the message may already be persisted. This reports the ids the
+ * banner carried so the caller can resume that exact turn instead of leaving the
+ * user on a thread whose newest answer is missing.
+ */
+export function onChatReplyTap(
+  handler: (threadId: string, messageId: string) => void,
+) {
+  return Device.addNotificationResponseReceivedListener((response) => {
+    // Only a plain tap counts: the action-identifier check keeps approval
+    // buttons from also being treated as "open the chat".
+    if (response.actionIdentifier !== Device.DEFAULT_ACTION_IDENTIFIER) return;
+    const data = response.notification.request.content.data as
+      | { kind?: unknown; threadId?: unknown; messageId?: unknown }
+      | undefined;
+    if (data?.kind !== 'chat_reply') return;
+    const threadId = typeof data.threadId === 'string' ? data.threadId : 'main';
+    const messageId = typeof data.messageId === 'string' ? data.messageId : '';
+    if (!messageId) return;
+    handler(threadId, messageId);
+  });
+}
+
 export function onNotification(handler: (title: string, body: string) => void) {
   return Device.addNotificationReceivedListener((notification) => {
     handler(
