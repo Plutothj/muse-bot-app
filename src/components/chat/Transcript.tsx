@@ -18,7 +18,6 @@ import {
   XCircle,
 } from 'lucide-react-native';
 import { AnimatePresence, MotiView } from 'moti';
-import Animated, { LinearTransition } from 'react-native-reanimated';
 import { memo, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
@@ -165,20 +164,29 @@ export function buildTranscript(
     switch (message.kind) {
       case 'text':
         if (message.role !== 'user') {
+          const cleaned = extractEmotionTag(message.content ?? '').cleaned.trim();
+          // Skip blank or emotion-tag-only rows so persisted tool-only turns
+          // never render an empty blue glass bubble in the transcript.
+          if (!cleaned) break;
           items.push({
             kind: 'agent-text',
             id: message.id,
-            // The server may append `[emotion:10]` as a side-channel hint; it
-            // drives the orb but must never reach the bubble.
-            text: extractEmotionTag(message.content ?? '').cleaned,
+            text: cleaned,
             createdAt,
           });
+          break;
+        }
+        if (
+          !(message.content ?? '').trim() &&
+          !(message.attachmentNames && message.attachmentNames.length > 0) &&
+          !(message.attachmentUris && message.attachmentUris.length > 0)
+        ) {
           break;
         }
         items.push({
           kind: 'user',
           id: message.id,
-          text: message.content ?? '',
+          text: (message.content ?? '').trim(),
           createdAt,
           attachmentNames: message.attachmentNames,
           attachmentUris: message.attachmentUris,
@@ -202,15 +210,18 @@ export function buildTranscript(
           items.push({ kind: 'a2ui', id: message.id, surfaceId: message.a2uiSurfaceId, createdAt });
         }
         break;
-      case 'proactive_notice':
+      case 'proactive_notice': {
+        const noticeText = (message.content ?? '').trim();
+        if (!noticeText) break;
         items.push({
           kind: 'proactive',
           id: message.id,
-          text: message.content ?? '',
+          text: noticeText,
           source: message.proactiveSource,
           createdAt,
         });
         break;
+      }
       case 'parallel_plan':
         if (message.plan) items.push({ kind: 'plan', id: message.id, plan: message.plan, createdAt });
         break;
@@ -253,7 +264,7 @@ export function buildTranscript(
       continue;
     }
 
-    const cleaned = extractEmotionTag(text).cleaned;
+    const cleaned = extractEmotionTag(text).cleaned.trim();
     if (!cleaned) continue;
 
     items.push({ kind: 'agent-text', id: message.id, text: cleaned, createdAt, streaming: isStreaming });
@@ -574,9 +585,19 @@ const StreamingText = memo(function StreamingText({
   isFirstInGroup?: boolean;
   isLastInGroup?: boolean;
 }) {
-  const display = restorePII(text);
+  const display = useMemo(
+    () =>
+      restorePII(text)
+        .replace(/\r\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim(),
+    [text],
+  );
   const blocks = useMemo(() => {
-    const parts = display.split('\n\n');
+    const parts = display
+      .split(/\n{2,}/)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
     const active = parts.pop() ?? '';
     return { stable: parts, active };
   }, [display]);
@@ -587,21 +608,11 @@ const StreamingText = memo(function StreamingText({
       isFirstInGroup={isFirstInGroup}
       isLastInGroup={isLastInGroup}>
       {blocks.stable.map((block, index) => (
-        // Blocks only appear once text passes a paragraph break, so a one-shot
-        // fade is a real "ink settling in" cue rather than motion noise. The
-        // active tail below still updates at the provider's native rate.
-        <MotiView
-          key={index}
-          from={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ type: 'timing', duration: 220 } as never}>
+        <View key={index} style={styles.streamParagraph}>
           <MarkdownBody text={block} palette={palette} />
-        </MotiView>
+        </View>
       ))}
       <View>
-        {/* The active tail is rewritten on every delta; a per-delta fade would
-            restart ~30x/s and read as flicker, so it renders plainly and only
-            finished blocks above get the one-shot fade. */}
         <MarkdownBody text={repairIncompleteSyntax(blocks.active)} palette={palette} />
         <MotiView
           from={{ opacity: 0.2 }}
@@ -910,12 +921,10 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
 
   return (
     resolved ? (
-      // Collapsed confirmation bar: the full card is ~210px of details and two
-      // buttons; keeping it after the fact wastes half the screen.
-      <MotiView
-        layout={LinearTransition.springify().damping(24)}
-        from={{ opacity: 0.6 }}
-        animate={{ opacity: 1 }}
+      // Collapsed confirmation bar: rendered as a plain View (not a Reanimated
+      // layout transition) so virtualized list containers re-measure height
+      // immediately without leaving a ~200px blank gap where the full card sat.
+      <View
         style={[
           styles.resolvedBar,
           {
@@ -959,7 +968,7 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
               ? '已过期'
               : '已拒绝'}
         </Text>
-      </MotiView>
+      </View>
     ) : (
     <View
       testID={highRisk ? 'approval-card-high' : 'approval-card-medium'}
@@ -1457,6 +1466,7 @@ const styles = StyleSheet.create({
     opacity: 0.9,
   },
   bodyText: { fontSize: 15.5, lineHeight: 23.5, includeFontPadding: false, marginBottom: 2 },
+  streamParagraph: { marginBottom: 4 },
   cursor: { width: 7, height: 14, borderRadius: 2, marginTop: 2 },
   // Radius is set per-state at the call site (pill when collapsed, rounded
   // rectangle once the step list is open).

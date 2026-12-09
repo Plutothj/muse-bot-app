@@ -184,10 +184,21 @@ export const MarkdownBody = memo(function MarkdownBody({
 }) {
   const styles = useMemo(() => buildStyles(palette), [palette]);
   const renderer = useRenderer(palette);
+  // Collapse runaway blank lines from LLM output so bubbles stay compact and
+  // never show huge vertical white voids.
+  const normalized = useMemo(
+    () =>
+      text
+        .replace(/\r\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim(),
+    [text],
+  );
   // Non-selectable on purpose: RN's Text selection turns every scroll gesture
   // that starts on a bubble into a long-press drag, leaving grey highlight
   // bands across paragraphs. Copy happens through the message menu instead.
-  const nodes = useMarkdown(text, { styles, renderer });
+  const nodes = useMarkdown(normalized, { styles, renderer });
+  if (!normalized) return null;
   return <View>{nodes}</View>;
 });
 

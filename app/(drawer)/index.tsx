@@ -1,4 +1,4 @@
-import { LegendList } from '@legendapp/list/react-native';
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { BlurTargetView } from 'expo-blur';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -29,6 +29,7 @@ import {
 import { useComposerBlurTarget } from '@/src/components/chat/composer/ComposerUi';
 import { MuseHeader } from '@/src/components/MuseHeader';
 import { MuseBall } from '@/src/components/museBall/MuseBall';
+import { extractEmotionTag } from '@/src/services/agentStatus';
 import { readClipboardSignal } from '@/src/services/context/SensorHub';
 import { clearDraft, loadDraft, saveDraft } from '@/src/services/composerDraft';
 import { useMessagesQuery } from '@/src/api/queries';
@@ -185,9 +186,9 @@ export default function ChatScreen() {
     if (!item?.ocrText || !item.ocrRoute) return null;
     return { chars: item.ocrText.length, mode: item.ocrRoute };
   }, [attachments]);
-  const listRef = useRef<any>(null);
+  const listRef = useRef<FlashListRef<TranscriptItem> | null>(null);
   const isAtBottomRef = useRef(true);
-  const lastLengthRef = useRef(0);
+  const lastLengthRef = useRef('');
   const activityRef = useRef<any>(null);
 
   const { messages, sendMessage, status: chatStatus, error, stop } = useMuseChat(activeThreadId);
@@ -241,7 +242,7 @@ export default function ChatScreen() {
         .filter((part) => part.type === 'text' && 'text' in part)
         .map((part) => (part as { text: string }).text)
         .join('');
-      if (!text) continue;
+      if (!extractEmotionTag(text).cleaned.trim()) continue;
 
       persistedAssistantIds.current.add(message.id);
       addMessage({
@@ -279,14 +280,15 @@ export default function ChatScreen() {
         )
         .map((part) => part.text)
         .join('');
-      if (!text) continue;
       const role = row.role === 'user' ? 'user' : row.role === 'assistant' ? 'agent' : 'system';
+      const cleaned = role === 'agent' ? extractEmotionTag(text).cleaned.trim() : text.trim();
+      if (!cleaned) continue;
       mapped.push({
         id: row.id,
         threadId: activeThreadId,
         role,
         kind: 'text',
-        content: text,
+        content: cleaned,
         createdAt: row.createdAt,
       });
     }
@@ -331,7 +333,7 @@ export default function ChatScreen() {
   // pass: text typed in one thread must not leak into another.
   useEffect(() => {
     isAtBottomRef.current = true;
-    lastLengthRef.current = 0;
+    lastLengthRef.current = '';
     setShowJumpPill(false);
     setInput(loadDraft(activeThreadId));
     setQuoteReply(null);
@@ -382,17 +384,25 @@ export default function ChatScreen() {
   );
 
   const lastItem = items[items.length - 1];
+  const lastItemKey = `${items.length}:${lastItem?.id ?? ''}:${
+    lastItem && 'text' in lastItem ? lastItem.text?.length ?? 0 : 0
+  }`;
   useEffect(() => {
-    const length = lastItem && 'text' in lastItem ? lastItem.text?.length ?? 0 : 0;
-    if (length === lastLengthRef.current) return;
-    lastLengthRef.current = length;
+    if (items.length === 0) return;
+    if (lastItemKey === lastLengthRef.current) return;
+    lastLengthRef.current = lastItemKey;
 
     if (isAtBottomRef.current) {
-      requestAnimationFrame(() => scrollToBottom(false));
+      // FlashList v2 `maintainVisibleContentPosition` keeps the viewport pinned
+      // during streaming; only issue an explicit scroll when new items land on
+      // web or when a brand-new message row is appended.
+      if (Platform.OS === 'web') {
+        requestAnimationFrame(() => scrollToBottom(false));
+      }
     } else {
       setShowJumpPill(true);
     }
-  }, [items, lastItem, scrollToBottom]);
+  }, [items.length, lastItemKey, scrollToBottom]);
 
   // Clipboard is only inspected on foreground and only locally; the user must
   // tap the pill before anything is sent (privacy red line).
@@ -611,17 +621,17 @@ export default function ChatScreen() {
     [items.length, palette.textSecondary, palette.textTertiary],
   );
 
+  // Render rows directly without per-item MotiView transform/scale animations:
+  // animated wrappers inside virtualized cells delay layout measurement and
+  // leave large vertical blank gaps when mixed-height bubbles recycle.
   const renderItem = useCallback(
     ({ item }: { item: TranscriptItem }) => (
-      <MotiView
-        from={{ opacity: 0, translateY: 10, scale: 0.98 }}
-        animate={{ opacity: 1, translateY: 0, scale: 1 }}
-        transition={MotionPresets.springSmooth}>
-        <TranscriptRow item={item} palette={palette} actions={messageActions} />
-      </MotiView>
+      <TranscriptRow item={item} palette={palette} actions={messageActions} />
     ),
     [palette, messageActions],
   );
+
+  const getItemType = useCallback((item: TranscriptItem) => item.kind, []);
 
   if (!hasCompletedOnboarding) {
     return <Redirect href="/(onboarding)/welcome" />;
@@ -674,20 +684,23 @@ export default function ChatScreen() {
           ))}
         </ScrollView>
       ) : (
-        <LegendList
+        <FlashList
+          key={activeThreadId}
           ref={listRef}
           data={items}
           renderItem={renderItem}
           keyExtractor={(item) => item.id}
-          estimatedItemSize={72}
+          getItemType={getItemType}
           ListEmptyComponent={emptyState}
           style={styles.list}
           contentContainerStyle={[styles.listContent, { paddingTop: headerClearance }]}
           showsVerticalScrollIndicator={false}
-          // Keeps the newest bubble against the composer when the list viewport
-          // shrinks for the IME.
-          maintainScrollAtEnd
-          maintainScrollAtEndThreshold={0.2}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          maintainVisibleContentPosition={{
+            autoscrollToBottomThreshold: 0.25,
+            animateAutoScrollToBottom: false,
+          }}
           onScroll={(event) => {
             const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
             const distance = contentSize.height - contentOffset.y - layoutMeasurement.height;

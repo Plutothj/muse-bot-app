@@ -31,7 +31,8 @@ export function useMemoryFacts() {
 export function displayNameOf(facts: MemoryFactLike[] | undefined): string | null {
   const fact = facts?.find((item) => item.factKey === 'display_name' || item.factKey === 'name');
   if (!fact?.content) return null;
-  // "田儿（儿化音）" is a note, not part of the name.
-  const name = fact.content.split(/[（(]/)[0].trim();
+  // Strip any leading `称呼：` / `怎么称呼你：` prefix and parenthetical pronunciation notes.
+  const stripped = fact.content.replace(/^[^：:]{1,12}[：:]\s*/, '').trim();
+  const name = stripped.split(/[（(]/)[0].trim();
   return name || null;
 }

@@ -52,14 +52,9 @@ export function ProfileCard() {
 
   const save = useMutation({
     mutationFn: (input: { key: string; content: string; label: string }) =>
-      apiFetch('/v1/memory/facts', {
-        method: 'POST',
-        body: {
-          factKey: input.key,
-          content: `${input.label}：${input.content}`,
-          category: 'identity',
-          visibility: 'private',
-        },
+      apiFetch(`/v1/memory/profile/${encodeURIComponent(input.key)}`, {
+        method: 'PATCH',
+        body: { value: input.content },
       }),
     onSuccess: () => {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -71,15 +66,8 @@ export function ProfileCard() {
   });
 
   const remove = useMutation({
-    mutationFn: async (factKey: string) => {
-      // The profile reads facts by key; the facts endpoint deletes by id.
-      const facts = await apiFetch<{ items?: Array<{ id: string; factKey: string }> }>(
-        '/v1/memory/facts',
-      );
-      const target = (facts.items ?? []).find((item) => item.factKey === factKey);
-      if (!target) return;
-      await apiFetch(`/v1/memory/facts/${target.id}`, { method: 'DELETE' });
-    },
+    mutationFn: (factKey: string) =>
+      apiFetch(`/v1/memory/profile/${encodeURIComponent(factKey)}`, { method: 'DELETE' }),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ['memory-profile'] });
       void client.invalidateQueries({ queryKey: ['memory-facts'] });
