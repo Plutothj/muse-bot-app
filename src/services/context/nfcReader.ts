@@ -1,5 +1,34 @@
-import NfcManager, { NfcTech, Ndef } from 'react-native-nfc-manager';
 import { Platform } from 'react-native';
+
+/**
+ * `react-native-nfc-manager` throws from its own module scope when the native
+ * module is absent ("The NfcManager native module is unavailable"), and a
+ * throwing import takes down every screen that statically imports this file —
+ * here that meant the whole settings screen, and with it the app.
+ *
+ * Loading it lazily turns a hard crash into "NFC unavailable", which is the
+ * honest answer on a build compiled before the dependency existed.
+ */
+type NfcModule = typeof import('react-native-nfc-manager');
+type NfcManagerApi = NfcModule['default'];
+
+let nfcModule: NfcModule | null = null;
+let nfcLoadFailed = false;
+
+function getNfc(): { manager: NfcManagerApi; NfcTech: NfcModule['NfcTech']; Ndef: NfcModule['Ndef'] } | null {
+  if (nfcLoadFailed) return null;
+  if (!nfcModule) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      nfcModule = require('react-native-nfc-manager') as NfcModule;
+    } catch (error) {
+      nfcLoadFailed = true;
+      console.warn('[nfc] native module unavailable; NFC features disabled', error);
+      return null;
+    }
+  }
+  return { manager: nfcModule.default, NfcTech: nfcModule.NfcTech, Ndef: nfcModule.Ndef };
+}
 
 /**
  * NFC tag routines.
@@ -26,8 +55,10 @@ let started = false;
 
 export async function isNfcSupported(): Promise<boolean> {
   if (Platform.OS !== 'android') return false;
+  const nfc = getNfc();
+  if (!nfc) return false;
   try {
-    return await NfcManager.isSupported();
+    return await nfc.manager.isSupported();
   } catch {
     return false;
   }
@@ -35,8 +66,10 @@ export async function isNfcSupported(): Promise<boolean> {
 
 export async function isNfcEnabled(): Promise<boolean> {
   if (Platform.OS !== 'android') return false;
+  const nfc = getNfc();
+  if (!nfc) return false;
   try {
-    return await NfcManager.isEnabled();
+    return await nfc.manager.isEnabled();
   } catch {
     return false;
   }
@@ -44,8 +77,10 @@ export async function isNfcEnabled(): Promise<boolean> {
 
 /** Opens the system NFC toggle when the radio is off. */
 export async function promptEnableNfc(): Promise<void> {
+  const nfc = getNfc();
+  if (!nfc) return;
   try {
-    await NfcManager.goToNfcSetting();
+    await nfc.manager.goToNfcSetting();
   } catch {
     // Some ROMs expose no such activity; the user can toggle it manually.
   }
@@ -60,9 +95,12 @@ export async function promptEnableNfc(): Promise<void> {
  */
 export async function readNextTag(timeoutMs = 25_000): Promise<NfcTagReading | null> {
   if (Platform.OS !== 'android') return null;
+  const nfc = getNfc();
+  if (!nfc) return null;
+
   try {
     if (!started) {
-      await NfcManager.start();
+      await nfc.manager.start();
       started = true;
     }
   } catch {
@@ -70,15 +108,15 @@ export async function readNextTag(timeoutMs = 25_000): Promise<NfcTagReading | n
   }
 
   try {
-    await NfcManager.requestTechnology([NfcTech.Ndef, NfcTech.NfcA]);
-    const tag = await NfcManager.getTag();
+    await nfc.manager.requestTechnology([nfc.NfcTech.Ndef, nfc.NfcTech.NfcA]);
+    const tag = await nfc.manager.getTag();
     if (!tag) return null;
 
     let payload = '';
     if (tag.ndefMessage?.length) {
       for (const record of tag.ndefMessage) {
         try {
-          const text = Ndef.text.decodePayload(record.payload as unknown as Uint8Array);
+          const text = nfc.Ndef.text.decodePayload(record.payload as unknown as Uint8Array);
           if (text) payload = text;
         } catch {
           // Non-text records are skipped; the id still identifies the tag.
@@ -95,7 +133,7 @@ export async function readNextTag(timeoutMs = 25_000): Promise<NfcTagReading | n
     return null;
   } finally {
     try {
-      await NfcManager.cancelTechnologyRequest();
+      await nfc.manager.cancelTechnologyRequest();
     } catch {
       // Session already torn down.
     }
@@ -108,8 +146,10 @@ export async function readNextTag(timeoutMs = 25_000): Promise<NfcTagReading | n
 /** Releases the reader entirely (called when the app backgrounds). */
 export async function stopNfc(): Promise<void> {
   if (!started) return;
+  const nfc = getNfc();
+  if (!nfc) return;
   try {
-    await NfcManager.cancelTechnologyRequest();
+    await nfc.manager.cancelTechnologyRequest();
   } catch {
     // Nothing pending.
   }
