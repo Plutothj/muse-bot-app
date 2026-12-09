@@ -24,6 +24,7 @@ import {
 } from '@/src/components/chat/composer/MultiFunctionalComposer';
 import { useComposerBlurTarget } from '@/src/components/chat/composer/ComposerUi';
 import { MuseHeader } from '@/src/components/MuseHeader';
+import { MuseBall } from '@/src/components/museBall/MuseBall';
 import { readClipboardSignal } from '@/src/services/context/SensorHub';
 import { clearDraft, loadDraft, saveDraft } from '@/src/services/composerDraft';
 import { useMessagesQuery } from '@/src/api/queries';
@@ -511,6 +512,12 @@ export default function ChatScreen() {
     () =>
       items.length === 0 ? (
         <View style={styles.emptyChat}>
+          {/* A 96px stage, not the 46px header chip: this is the one place in
+              the chat where the orb gets enough room for ribbons, confetti and
+              gaze tracking to actually read. */}
+          <View style={styles.emptyOrb}>
+            <MuseBall size={96} emotion="02" />
+          </View>
           <Text style={[styles.emptyChatTitle, { color: palette.textSecondary }]}>
             开始你的第一次对话
           </Text>
@@ -698,7 +705,8 @@ const styles = StyleSheet.create({
   errorBar: { marginHorizontal: 16, marginBottom: 6, borderRadius: 10, padding: 8 },
   jumpWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   jumpPill: { borderRadius: FlatRadii.pill, paddingHorizontal: 16, paddingVertical: 8 },
-  emptyChat: { alignItems: 'center', paddingTop: 120, paddingHorizontal: 40, gap: 8 },
+  emptyChat: { alignItems: 'center', paddingTop: 96, paddingHorizontal: 40, gap: 8 },
+  emptyOrb: { marginBottom: 6 },
   emptyChatTitle: { fontSize: 15.5, fontWeight: '600' },
   emptyChatBody: { fontSize: 13, textAlign: 'center', lineHeight: 20 },
 });

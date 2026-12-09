@@ -16,6 +16,7 @@ import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withTim
 
 import { fetchWithAuth } from '@/src/api/http';
 import { transcribeAudio } from '@/src/api/upload';
+import { MuseBall } from '@/src/components/museBall/MuseBall';
 import { useMuseChat } from '@/src/services/useMuseChat';
 
 /**
@@ -209,6 +210,32 @@ export default function VoiceScreen() {
   const caption = PHASE_CAPTIONS[phase];
 
   /**
+   * Voice phases are real agent states, so they should not be a coloured disc:
+   * 35 listens, 30 thinks with the 3D halo, 39 speaks with the streaming face,
+   * 34 flags a failure. This is also the largest orb stage in the app.
+   */
+  const voiceEmotion =
+    phase === 'listening'
+      ? '35'
+      : phase === 'thinking'
+        ? '30'
+        : phase === 'speaking'
+          ? '39'
+          : phase === 'error'
+            ? '34'
+            : '02';
+  const phaseGlow =
+    phase === 'listening'
+      ? '#0A6BFF'
+      : phase === 'thinking'
+        ? '#6B7280'
+        : phase === 'speaking'
+          ? '#10B981'
+          : phase === 'error'
+            ? '#EF4444'
+            : '#0A6BFF';
+
+  /**
    * The three modes are genuinely different layouts, not three labels.
    *
    *  - 全屏形象: big orb, orb occupies the centre
@@ -237,24 +264,16 @@ export default function VoiceScreen() {
           <View style={styles.orbStack}>
             {orbSize >= 200 ? (
               <>
-                <View style={[styles.orbLayer, { width: 268, height: 268, opacity: 0.07, backgroundColor: '#0A6BFF' }]} />
-                <View style={[styles.orbLayer, { width: 238, height: 238, opacity: 0.12, backgroundColor: '#0A6BFF' }]} />
+                <View style={[styles.orbLayer, { width: 268, height: 268, opacity: 0.08, backgroundColor: phaseGlow }]} />
+                <View style={[styles.orbLayer, { width: 238, height: 238, opacity: 0.14, backgroundColor: phaseGlow }]} />
               </>
             ) : null}
             <Animated.View
-              style={[
-                styles.orb,
-                { width: orbSize, height: orbSize, borderRadius: orbSize / 2 },
-                orbStyle,
-              ]}>
-              <View
-                style={[
-                  styles.orbGradient,
-                  phase === 'listening' && { backgroundColor: '#0A6BFF' },
-                  phase === 'thinking' && { backgroundColor: '#6B7280' },
-                  phase === 'speaking' && { backgroundColor: '#10B981' },
-                  phase === 'error' && { backgroundColor: '#EF4444' },
-                ]}
+              style={[styles.orb, { width: orbSize, height: orbSize }, orbStyle]}>
+              <MuseBall
+                emotion={voiceEmotion}
+                size={orbSize}
+                interactive={false}
               />
             </Animated.View>
           </View>
@@ -344,8 +363,9 @@ const styles = StyleSheet.create({
   },
   orbStack: { alignItems: 'center', justifyContent: 'center' },
   orbLayer: { position: 'absolute', borderRadius: 9999 },
-  orb: { width: 220, height: 220, borderRadius: 110, overflow: 'hidden', opacity: 0.92 },
-  orbGradient: { flex: 1, backgroundColor: '#0A6BFF' },
+  // No overflow clipping here: the orb's ribbons and confetti deliberately
+  // bleed past the sphere's bounding box.
+  orb: { alignItems: 'center', justifyContent: 'center' },
   caption: { color: '#FFFFFF', fontSize: 18, fontWeight: '600', marginTop: 10 },
   subCaption: { color: 'rgba(255,255,255,0.55)', fontSize: 13 },
   transcript: { color: 'rgba(255,255,255,0.8)', fontSize: 14, textAlign: 'center', marginTop: 14 },

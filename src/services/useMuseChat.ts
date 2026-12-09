@@ -1,11 +1,12 @@
 import { useChat } from '@ai-sdk/react';
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import { createMuseChatTransport } from '@/src/api/chatTransport';
 import {
   beginLocalAgentRun,
   EMOTION_CUES,
   endLocalAgentRun,
+  extractEmotionTag,
   refreshAgentStatus,
 } from '@/src/services/agentStatus';
 import { syncLiveDataParts } from '@/src/services/syncLiveDataParts';
@@ -35,6 +36,12 @@ export function useMuseChat(threadId: string = 'main', instanceId?: string) {
   // smooth at ~30fps without dropping characters.
   const chat = useChat({ id: chatId, transport, throttle: 32 });
 
+  // The settle effect runs when `isStreaming` flips false and needs the final
+  // assistant text, but subscribing to `chat.messages` would re-run it on every
+  // token while the stream is live.
+  const messagesRef = useRef(chat.messages);
+  messagesRef.current = chat.messages;
+
   // Rich cards arrive as `data-*` parts; mirror them into the persisted store so
   // approvals, artifacts and plans survive re-renders and thread switches.
   useEffect(() => {
@@ -49,6 +56,11 @@ export function useMuseChat(threadId: string = 'main', instanceId?: string) {
    * poll made "思考中" never show up for normal-length replies.
    */
   const localRunRef = useRef(false);
+  /**
+   * Set by `stop()` so the settle effect does not celebrate a cancelled turn
+   * with 33 任务完成 right after showing 41 停止终止.
+   */
+  const abortedRef = useRef(false);
 
   useEffect(() => {
     if (!isStreaming) return;
@@ -59,6 +71,7 @@ export function useMuseChat(threadId: string = 'main', instanceId?: string) {
     // 31 接收任务: a one-shot nod when the turn is submitted, so the orb reacts
     // to the user's tap before any token arrives.
     if (chat.status === 'submitted') {
+      abortedRef.current = false;
       useMuseStore.getState().pulseEmotion(EMOTION_CUES.taskAccepted, 900);
     }
     useMuseStore.setState((state) => {
@@ -78,19 +91,48 @@ export function useMuseChat(threadId: string = 'main', instanceId?: string) {
     if (isStreaming || !localRunRef.current) return;
     localRunRef.current = false;
     endLocalAgentRun();
-    // Turn settled: celebrate or flag the failure, then hand the face back to
-    // the authoritative state.
+    // The turn is over: nothing is executing any more, so the header must stop
+    // showing a tool-specific face.
+    useMuseStore.setState({ activeTool: null });
+
     const failed = Boolean(chat.error);
+    const aborted = abortedRef.current;
+    abortedRef.current = false;
+    // A reply may carry a lightweight `[emotion:xx]` hint. It is more specific
+    // than the generic completion face, so it wins when present.
+    const lastAssistant = [...messagesRef.current]
+      .reverse()
+      .find((message) => message.role === 'assistant');
+    const parts = (lastAssistant?.parts ?? []) as Array<{ type: string; text?: string }>;
+    const finalText = parts
+      .filter((part) => part.type === 'text' && part.text)
+      .map((part) => part.text)
+      .join('');
+    const tag = extractEmotionTag(finalText).emotionId;
+
+    const cue = aborted
+      ? EMOTION_CUES.taskStopped
+      : failed
+        ? EMOTION_CUES.taskFailed
+        : (tag ?? EMOTION_CUES.taskDone);
     useMuseStore
       .getState()
-      .pulseEmotion(
-        failed ? EMOTION_CUES.taskFailed : EMOTION_CUES.taskDone,
-        failed ? 3000 : 2200,
-      );
+      .pulseEmotion(cue, aborted ? 1800 : failed ? 3000 : 2200);
     // The server's own snapshot is authoritative again; pull it now instead of
     // waiting for the next poll tick.
     void refreshAgentStatus();
   }, [isStreaming, chat.error]);
+
+  /**
+   * Stop button. The AI SDK's own `stop()` leaves the turn looking like a
+   * normal completion (the orb would celebrate a cancelled task), so the
+   * abort flag is recorded and the settle effect shows 41 停止终止.
+   */
+  const stop = useCallback(() => {
+    abortedRef.current = true;
+    useMuseStore.setState({ activeTool: null });
+    chat.stop();
+  }, [chat]);
 
   useEffect(
     () => () => {
@@ -110,5 +152,5 @@ export function useMuseChat(threadId: string = 'main', instanceId?: string) {
         .join('');
   }, []);
 
-  return { ...chat, isStreaming, textOf };
+  return { ...chat, stop, isStreaming, textOf };
 }

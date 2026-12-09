@@ -5,8 +5,8 @@ import { router } from 'expo-router';
 import { AudioLines, PanelLeft, SlidersHorizontal } from 'lucide-react-native';
 import { MotiView } from 'moti';
 import type React from 'react';
-import { useEffect } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import Reanimated, {
   cancelAnimation,
   Easing as REasing,
@@ -17,9 +17,10 @@ import Reanimated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useComposerFocused } from '@/src/components/chat/composer/ComposerUi';
 import { MuseBall } from '@/src/components/museBall/MuseBall';
 import { MuseText } from '@/src/components/ui/MuseText';
-import { emotionForState } from '@/src/services/agentStatus';
+import { EMOTION_CUES, resolveOrbEmotion } from '@/src/services/agentStatus';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { Colors, Palette, Radius, Spacing, Typography } from '@/src/theme/tokens';
@@ -116,6 +117,16 @@ export function MuseHeader({
   const insets = useSafeAreaInsets();
   const status = useMuseStore((s) => s.status);
   const emotionPulse = useMuseStore((s) => s.emotionPulse);
+  const activeTool = useMuseStore((s) => s.activeTool);
+  const composerFocused = useComposerFocused();
+  /** 00 睡眠: the agent has been idle, untouched, for a long stretch. */
+  const [idleSleep, setIdleSleep] = useState(false);
+  /** Bumped by any explicit wake so the sleep timer restarts from zero. */
+  const [idleEpoch, setIdleEpoch] = useState(0);
+  const wake = () => {
+    setIdleSleep(false);
+    setIdleEpoch((epoch) => epoch + 1);
+  };
   const running = status.state === 'thinking' || status.state === 'working';
   const waiting = status.state === 'waiting_approval';
   // Idle + tasks means the agent is working from another surface (automation,
@@ -128,6 +139,36 @@ export function MuseHeader({
         ? `后台任务运行中 · ${backgroundTasks} 项`
         : status.statusText;
 
+  // Coming back from the background is a genuine wake-up: 01 唤醒 opens the
+  // eyes and then falls through to the state face.
+  useEffect(() => {
+    let previous = AppState.currentState;
+    const subscription = AppState.addEventListener('change', (next) => {
+      const cameBack = /inactive|background/.test(previous ?? '') && next === 'active';
+      previous = next;
+      if (cameBack) {
+        wake();
+        useMuseStore.getState().pulseEmotion(EMOTION_CUES.wakingUp, 1400);
+      }
+    });
+    return () => subscription.remove();
+    // `wake` is intentionally omitted: it only touches local state setters,
+    // which are stable for the lifetime of the header.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 00 睡眠 after eight minutes of a genuinely untouched idle agent. Eight
+  // minutes is long enough that it never fires while the user is reading a
+  // reply, and any typing, turn or foreground jump resets it immediately.
+  useEffect(() => {
+    if (status.state !== 'idle' || composerFocused) {
+      setIdleSleep(false);
+      return;
+    }
+    const timer = setTimeout(() => setIdleSleep(true), 8 * 60 * 1000);
+    return () => clearTimeout(timer);
+  }, [status.state, composerFocused, idleEpoch]);
+
   // Transient cues (收到任务 / 完成 / 出错) outrank the steady state face, so a
   // turn reads as a sequence of expressions instead of one static ball.
   //
@@ -136,13 +177,22 @@ export function MuseHeader({
   // render that happens to land inside the window keeps showing the cue, and the
   // orb could appear stuck. Tracking expiry locally makes the fallback explicit.
   const pulseActive = emotionPulse !== null && emotionPulse.until > Date.now();
-  const emotion = pulseActive ? emotionPulse.id : emotionForState(status.state);
+  const emotion = resolveOrbEmotion({
+    state: status.state,
+    activeTool,
+    isUserComposing: composerFocused,
+    isSleepingContext: idleSleep,
+    emotionPulse: pulseActive ? emotionPulse : null,
+  });
 
   // 38px was too small for the expression to register: the whole point of the
   // table is that 待机放空 looks different from 思考中, and at 38px the eye
   // geometry differences are a couple of device pixels. 46 matches the header
   // row height without crowding the title.
-  const avatar = <MuseBall emotion={emotion} size={46} />;
+  //
+  // `interactive={false}`: the surrounding Pressable is the documented entry to
+  // Activity & Permissions. The orb's own responder used to swallow that tap.
+  const avatar = <MuseBall emotion={emotion} size={46} interactive={false} />;
 
   return (
     <BlurView
@@ -183,6 +233,8 @@ export function MuseHeader({
           accessibilityLabel="活动与权限"
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            // Tapping the orb is also how you wake it from 00 睡眠.
+            wake();
             onActivityPress?.();
           }}
           style={styles.identity}>

@@ -62,6 +62,15 @@ export function useComposerUi() {
 }
 
 /**
+ * Narrow subscription for surfaces (the orb) that only care about whether the
+ * user is composing. Using `useComposerUi` there would re-render on keyboard,
+ * attach-sheet and dictation changes too.
+ */
+export function useComposerFocused(): boolean {
+  return useStore((s) => s.composerFocused);
+}
+
+/**
  * Carries the ref of the BlurTargetView that the composer's BlurView samples.
  *
  * expo-blur on Android needs an explicit `blurTarget` ref; without one it logs

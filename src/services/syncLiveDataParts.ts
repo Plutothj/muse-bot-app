@@ -10,6 +10,7 @@ import type { UIMessage } from 'ai';
 
 import { useA2UIStore } from '@/src/components/a2ui/useA2UIStore';
 import type { A2UIMessage } from '@/src/components/a2ui/types';
+import { EMOTION_CUES } from '@/src/services/agentStatus';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import type {
   ApprovalPayload,
@@ -76,9 +77,23 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
       const data = asRecord(part.data);
       const toolCallId = String(data.toolCallId ?? part.id ?? '');
       const label = String(data.label ?? data.toolName ?? 'tool');
+      // The human label is a good fallback for the orb: the server does not
+      // always include the raw tool name in the progress event, and the label
+      // ("搜索网页", "读取日程") is still enough to pick a face.
+      const toolName = String(data.toolName ?? data.tool ?? data.name ?? label);
       const status =
         data.status === 'running' ? 'running' : data.status === 'error' ? 'error' : 'done';
       const store = useMuseStore.getState();
+
+      if (status === 'running') {
+        useMuseStore.setState({ activeTool: toolName });
+      } else {
+        useMuseStore.setState((state) => ({
+          activeTool: state.activeTool === toolName ? null : state.activeTool,
+        }));
+        if (status === 'error') store.pulseEmotion(EMOTION_CUES.taskFailed, 2200);
+      }
+
       const existing = store.messages.find(
         (message) => message.kind === 'tool_progress' && message.id === `tool-${toolCallId}`,
       );
@@ -212,6 +227,12 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
       if (!plan?.planId) return false;
       const messageIdForPlan = `plan-${plan.planId}`;
       const store = useMuseStore.getState();
+      // A plan with any running lane owns the header face: 36 联网加载 reads as
+      // "several things are happening in parallel" better than 32 处理中.
+      const anyRunning = (plan.tasks ?? []).some(
+        (task) => task.status === 'running' || task.status === 'waiting_approval',
+      );
+      useMuseStore.setState({ activeTool: anyRunning ? 'parallel_plan' : null });
       const existing = store.messages.find((message) => message.id === messageIdForPlan);
       if (existing) {
         useMuseStore.setState((state) => ({
@@ -287,6 +308,14 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
       const status = data.status === 'approved' ? 'approved' : 'rejected';
       if (!approvalId) return false;
       useMuseStore.getState().applyRemoteApprovalStatus(approvalId, status);
+      // 38 拒绝/受限 vs 19 满意: the face should answer the decision even when
+      // it was made on another device.
+      useMuseStore
+        .getState()
+        .pulseEmotion(
+          status === 'rejected' ? EMOTION_CUES.actionRejected : EMOTION_CUES.satisfied,
+          status === 'rejected' ? 2000 : 1500,
+        );
       return false;
     }
 

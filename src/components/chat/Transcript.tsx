@@ -31,6 +31,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { useMessageActions } from '@/src/components/chat/MessageActionSheet';
+import { extractEmotionTag } from '@/src/services/agentStatus';
 import { useMarkdown, type MarkedStyles } from 'react-native-marked';
 
 import { A2UISurfaceRenderer } from '@/src/components/a2ui/A2UISurfaceRenderer';
@@ -158,7 +159,14 @@ export function buildTranscript(
                 attachmentUris: message.attachmentUris,
                 deliveryState: message.deliveryState,
               }
-            : { kind: 'agent-text', id: message.id, text: message.content ?? '', createdAt },
+            : {
+                kind: 'agent-text',
+                id: message.id,
+                // The server may append `[emotion:10]` as a side-channel hint;
+                // it drives the orb but must never reach the bubble.
+                text: extractEmotionTag(message.content ?? '').cleaned,
+                createdAt,
+              },
         );
         break;
       case 'tool_progress':
@@ -218,7 +226,10 @@ export function buildTranscript(
     // Already persisted once the stream finished.
     if (persistedIds.has(message.id)) continue;
 
-    items.push({ kind: 'agent-text', id: message.id, text, createdAt, streaming: isStreaming });
+    const cleaned = extractEmotionTag(text).cleaned;
+    if (!cleaned) continue;
+
+    items.push({ kind: 'agent-text', id: message.id, text: cleaned, createdAt, streaming: isStreaming });
   }
 
   const withDividers: TranscriptItem[] = [];

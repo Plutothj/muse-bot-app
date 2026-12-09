@@ -48,6 +48,13 @@ type MuseState = {
    */
   emotionPulse: { id: string; until: number } | null;
   pulseEmotion: (id: string, durationMs?: number) => void;
+  /**
+   * Tool currently executing, written by `data-tool-progress`. The header maps
+   * this to a tool-specific face (search / memory / network / device) instead
+   * of showing the generic "working" ball for the whole turn.
+   */
+  activeTool: string | null;
+  setActiveTool: (tool: string | null) => void;
   messages: ChatMessage[];
   ideas: IdeaCard[];
   goals: GoalItem[];
@@ -146,6 +153,8 @@ export const useMuseStore = create<MuseState>()(
           set({ emotionPulse: null });
         }, durationMs);
       },
+      activeTool: null,
+      setActiveTool: (activeTool) => set({ activeTool }),
       messages: [],
       ideas: [],
       goals: [],
@@ -350,6 +359,7 @@ export const useMuseStore = create<MuseState>()(
           messages: _messages,
           status: _status,
           emotionPulse: _emotionPulse,
+          activeTool: _activeTool,
           ...persisted
         } = state;
         return persisted;
