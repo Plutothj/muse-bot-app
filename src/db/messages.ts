@@ -169,6 +169,50 @@ export async function deleteMessage(id: string): Promise<void> {
   await db.runAsync('DELETE FROM messages WHERE id = ?', id);
 }
 
+/**
+ * One-time cleanup for the pre-fix message-id split.
+ *
+ * Before the backend reused the client user id and injected the SSE message
+ * id, every turn was stored twice:
+ *   - local/stream copy: `user-<ts>` or a nanoid assistant id
+ *   - server history row: `msg-<uuid>` / `msg-<uuid>-user`
+ * Delete the non-`msg-` mirror when a `msg-` sibling with the same thread,
+ * role and exact text exists within two minutes. Keeping the server row means
+ * a later `/v1/messages` merge finds it by id and does not add a third copy.
+ *
+ * The 120s window covers the old write-time gap (the local assistant row was
+ * created at stream completion, the server row at request time). A genuinely
+ * repeated message still survives because its own `msg-` row is kept.
+ *
+ * Guarded by `PRAGMA user_version`; runs once per install.
+ */
+export async function dedupeLegacyMessageMirrors(): Promise<number> {
+  return serializeWrite(async () => {
+    const db = await getDb();
+    const version = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+    if ((version?.user_version ?? 0) >= 1) return 0;
+
+    const result = await db.runAsync(`
+      DELETE FROM messages
+      WHERE kind = 'text'
+        AND id NOT LIKE 'msg-%'
+        AND EXISTS (
+          SELECT 1 FROM messages AS server
+          WHERE server.kind = 'text'
+            AND server.id LIKE 'msg-%'
+            AND server.thread_id = messages.thread_id
+            AND server.role = messages.role
+            AND server.content = messages.content
+            AND ABS(
+              strftime('%s', server.created_at) - strftime('%s', messages.created_at)
+            ) <= 120
+        )
+    `);
+    await db.execAsync('PRAGMA user_version = 1');
+    return result.changes;
+  });
+}
+
 /** Rough storage footprint, for the diagnostics screen. */
 export async function messageStats(): Promise<{ total: number; threads: number }> {
   const db = await getDb();

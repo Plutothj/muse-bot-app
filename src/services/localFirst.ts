@@ -1,6 +1,7 @@
 import { AppState, type AppStateStatus } from 'react-native';
 
 import type { ChatMessage } from '@/src/types/muse';
+import { dedupeLegacyMessageMirrors } from '@/src/db/messages';
 import { listOutbox, markOutboxFailure, removeOutbox } from '@/src/db/outbox';
 import { pruneDeadContextEvents } from '@/src/db/contextQueue';
 import { hydrateStoreFromDisk } from '@/src/services/messagePersistence';
@@ -20,13 +21,25 @@ export function startLocalFirst(): () => void {
     useMuseStore.getState().mergeMessages(threadId, messages);
   };
 
-  // 1. Warm from disk. `main` covers the common case; side threads are loaded
-  //    when the drawer supplies them, so only the pinned thread is prefetched.
-  void hydrateStoreFromDisk({ threadIds: ['main'], merge })
-    .then(({ messages }) => {
+  // 1. Repair the pre-fix id split once, then warm from disk. The cleanup has
+  //    to finish before hydration so the store never loads the redundant copy.
+  void (async () => {
+    try {
+      const removed = await dedupeLegacyMessageMirrors();
+      if (removed > 0) {
+        console.log(`[localFirst] removed ${removed} legacy duplicate message(s)`);
+      }
+    } catch (error) {
+      console.warn('[localFirst] legacy duplicate cleanup failed', error);
+    }
+
+    try {
+      const { messages } = await hydrateStoreFromDisk({ threadIds: ['main'], merge });
       if (messages > 0) console.log(`[localFirst] hydrated ${messages} message(s) from SQLite`);
-    })
-    .catch((error) => console.warn('[localFirst] hydrate failed', error));
+    } catch (error) {
+      console.warn('[localFirst] hydrate failed', error);
+    }
+  })();
 
   // Drop events that exhausted their retries so the queue cannot grow forever.
   void pruneDeadContextEvents().catch(() => undefined);
