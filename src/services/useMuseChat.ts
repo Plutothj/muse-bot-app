@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { createMuseChatTransport } from '@/src/api/chatTransport';
 import {
   beginLocalAgentRun,
+  EMOTION_CUES,
   endLocalAgentRun,
   refreshAgentStatus,
 } from '@/src/services/agentStatus';
@@ -58,7 +59,7 @@ export function useMuseChat(threadId: string = 'main', instanceId?: string) {
     // 31 接收任务: a one-shot nod when the turn is submitted, so the orb reacts
     // to the user's tap before any token arrives.
     if (chat.status === 'submitted') {
-      useMuseStore.getState().pulseEmotion('31', 900);
+      useMuseStore.getState().pulseEmotion(EMOTION_CUES.taskAccepted, 900);
     }
     useMuseStore.setState((state) => {
       // A pending approval card owns the more specific label.
@@ -80,7 +81,12 @@ export function useMuseChat(threadId: string = 'main', instanceId?: string) {
     // Turn settled: celebrate or flag the failure, then hand the face back to
     // the authoritative state.
     const failed = Boolean(chat.error);
-    useMuseStore.getState().pulseEmotion(failed ? '34' : '33', failed ? 3000 : 2200);
+    useMuseStore
+      .getState()
+      .pulseEmotion(
+        failed ? EMOTION_CUES.taskFailed : EMOTION_CUES.taskDone,
+        failed ? 3000 : 2200,
+      );
     // The server's own snapshot is authoritative again; pull it now instead of
     // waiting for the next poll tick.
     void refreshAgentStatus();

@@ -9,19 +9,39 @@ export type AgentStatusPayload = AgentStatus & { updatedAt?: string };
 /**
  * Agent state → orb expression.
  *
- * These ids are deliberately the *visually distinct* end of the 42-entry table.
- * The original mapping used 30/32/35, whose faces differ only by a few viewBox
- * units of eye offset — at 38px that reads as one unchanging expression. 40
- * scans, 11 tilts its head, 33 smiles, 34 turns red.
+ * The emotion table has 42 entries across three groups (life / emotion / agent).
+ * Only four were reachable, and two of those were semantically wrong: `40` is
+ * 检索资料 ("searching sources"), not "working", and nothing represented
+ * 输出回复 or 等待输入. Adding states is cheap — the renderer and the animation
+ * table already support them — so the mapping now uses the entry whose
+ * description matches what the agent is actually doing.
  */
 const emotionByState: Record<AgentStatus['state'], string> = {
+  // 02 待机放空: looks left and right, dwells on each side.
   idle: '02',
-  // 30 carries the ribbon orbit, which — now that it actually spins — is the
-  // clearest "thinking" tell at header size. 40 scans fast, 11 tilts the head.
+  // 30 思考中: ribbon orbits overhead, eyes travel upward.
   thinking: '30',
-  working: '40',
+  // 39 输出回复: scans as tokens stream, matching the visible reply.
+  working: '39',
+  // 11 疑惑: head tilt + asymmetric eyes — unmistakable "needs you".
   waiting_approval: '11',
 };
+
+/**
+ * Transient cues fired around a turn.
+ *
+ * `useMuseChat` drives the lifecycle: 接收任务 on submit, 任务完成 / 出错 when
+ * the stream settles. Exporting them keeps the ids in one place instead of
+ * scattering magic strings through the chat hook.
+ */
+export const EMOTION_CUES = {
+  /** 31 接收任务 — a nod of acknowledgement when the turn is submitted. */
+  taskAccepted: '31',
+  /** 33 任务完成 — smile with confetti once the reply lands. */
+  taskDone: '33',
+  /** 34 出错 — red flash when the turn failed. */
+  taskFailed: '34',
+} as const;
 
 export function emotionForState(state: AgentStatus['state']): string {
   return emotionByState[state] ?? '02';

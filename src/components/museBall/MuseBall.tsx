@@ -220,6 +220,8 @@ export function MuseBall({
   const animRot = useSharedValue(0);
   const animJitterX = useSharedValue(0);
   const animPulse = useSharedValue(1);
+  /** Per-eye "lighting up" contribution from `blink` anims (加载苏醒). */
+  const animEyeOpen = useSharedValue(0);
   /** 1 = open, ~0.06 = closed. */
   const blink = useSharedValue(1);
   /** Tap squash & stretch. */
@@ -278,6 +280,8 @@ export function MuseBall({
     let rot = 0;
     let jitter = 0;
     let pulse = 1;
+    /** Lighting-up value from `blink` anims (加载苏醒), applied per eye. */
+    let eyeOpenBoost = 0;
 
     for (const anim of anims) {
       const amp = anim.amp ?? 0;
@@ -291,6 +295,21 @@ export function MuseBall({
         else if (anim.prop === 'y') y += wave;
         else if (anim.prop === 'x') jitter += wave;
         else if (anim.prop === 'rotate') rot += wave;
+        else if (anim.prop === 'scale') pulse += wave;
+      } else if (anim.type === 'glance') {
+        // 待机放空 and 开心 both lead with a `glance`: hold on one side, then
+        // swing to the other. It was simply missing from this switch, so the
+        // idle orb's primary motion was discarded and every glance-only state
+        // looked frozen while its (much smaller) sine ran.
+        const period = Math.max(0.6, (anim.period ?? 4000) / 1000);
+        // A smooth -1..1 hold curve: dwell at each extreme instead of sweeping
+        // sinusoidally, which is what reads as "looking around".
+        const raw = Math.sin((t / period) * Math.PI * 2 + phase);
+        const dwell = Math.sign(raw) * Math.pow(Math.abs(raw), 0.45);
+        if (anim.prop === 'lookX') x += dwell * amp;
+        else if (anim.prop === 'lookY') y += dwell * amp;
+        else if (anim.prop === 'x') jitter += dwell * amp;
+        else if (anim.prop === 'y') y += dwell * amp;
       } else if (anim.type === 'jitter') {
         const speed = anim.speed ?? 8;
         // Two out-of-phase waves approximate a jitter without a random source.
@@ -302,6 +321,18 @@ export function MuseBall({
       } else if (anim.type === 'pulse') {
         const period = Math.max(0.2, (anim.period ?? 1000) / 1000);
         pulse += Math.sin((t / period) * Math.PI * 2) * (anim.amp ?? 0.05);
+      } else if (anim.type === 'blink') {
+        // 加载苏醒 (05) lights the eyes up in an alternating rhythm. No state
+        // maps to 05 today, but leaving the branch out made the table's own
+        // vocabulary incomplete; `animEyeOpen` folds into the eye scale.
+        const interval = Math.max(200, anim.interval ?? 1600) / 1000;
+        const dur = Math.max(80, anim.dur ?? 700) / 1000;
+        const offset = (anim.phaseMs ?? 0) / 1000;
+        const local = ((t + offset) % interval) / dur;
+        if (local <= 1 && anim.prop === 'open') {
+          // 0 → 1 → 0 triangle: open, then close again.
+          eyeOpenBoost = Math.max(eyeOpenBoost, 1 - Math.abs(local * 2 - 1));
+        }
       }
     }
 
@@ -310,6 +341,7 @@ export function MuseBall({
     animRot.value = rot;
     animJitterX.value = jitter;
     animPulse.value = pulse;
+    animEyeOpen.value = eyeOpenBoost;
   }, anims.length > 0);
 
   // --- random glance state machine ------------------------------------------
@@ -461,12 +493,15 @@ export function MuseBall({
     // which is what sells the "sphere turning" illusion.
     const squash = 1 - Math.min(0.12, Math.abs(x) * 0.012);
     const pulse = animPulse.value;
+    // `blink` anims (加载苏醒) add a per-eye opening on top of the normal
+    // blink value; neutral states leave animEyeOpen at 0.
+    const open = Math.min(1.35, blink.value + animEyeOpen.value * 0.35);
     return {
       transform: [
         { translateX: x * unit },
         { translateY: y * unit },
         { scaleX: squash * pulse },
-        { scaleY: blink.value * pulse },
+        { scaleY: open * pulse },
       ],
     };
   });

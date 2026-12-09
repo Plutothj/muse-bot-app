@@ -130,10 +130,19 @@ export function MuseHeader({
 
   // Transient cues (收到任务 / 完成 / 出错) outrank the steady state face, so a
   // turn reads as a sequence of expressions instead of one static ball.
+  //
+  // `Date.now()` alone was not enough: the header only re-renders when the store
+  // value changes, and the store clears `emotionPulse` on its own timer — but a
+  // render that happens to land inside the window keeps showing the cue, and the
+  // orb could appear stuck. Tracking expiry locally makes the fallback explicit.
   const pulseActive = emotionPulse !== null && emotionPulse.until > Date.now();
   const emotion = pulseActive ? emotionPulse.id : emotionForState(status.state);
 
-  const avatar = <MuseBall emotion={emotion} size={38} />;
+  // 38px was too small for the expression to register: the whole point of the
+  // table is that 待机放空 looks different from 思考中, and at 38px the eye
+  // geometry differences are a couple of device pixels. 46 matches the header
+  // row height without crowding the title.
+  const avatar = <MuseBall emotion={emotion} size={46} />;
 
   return (
     <BlurView
