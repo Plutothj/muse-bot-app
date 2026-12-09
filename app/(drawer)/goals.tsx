@@ -8,6 +8,7 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 
 import { useColorScheme } from '@/components/useColorScheme';
 import { DrawerPageHeader } from '@/src/components/navigation/DrawerPageHeader';
+import { apiFetch } from '@/src/api/http';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { Colors, Palette, Radius, Spacing, Typography } from '@/src/theme/tokens';
 import { MotionPresets } from '@/src/theme/motion';
@@ -78,6 +79,18 @@ export default function GoalsScreen() {
     };
     addGoal(draft);
     setExpandedId(id);
+    // Persist to the cloud too. Writing only to the local store meant the next
+    // useServerSpacesSync overwrote the new goal and it silently vanished.
+    void apiFetch('/v1/goals', {
+      method: 'POST',
+      body: {
+        id: draft.id,
+        title: draft.title,
+        progress: draft.progress,
+        status: draft.status,
+        steps: draft.steps.map((step) => ({ id: step.id, text: step.text, done: step.done })),
+      },
+    }).catch((error) => console.warn('[goals] create failed', error));
   }
 
   function discuss(goal: GoalItem) {
@@ -98,6 +111,17 @@ export default function GoalsScreen() {
   function toggleStep(goalId: string, stepId: string) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     toggleGoalStep(goalId, stepId);
+    // Mirror the derived progress to the server so the ring survives a restart.
+    const updated = useMuseStore.getState().goals.find((goal) => goal.id === goalId);
+    if (updated) {
+      void apiFetch(`/v1/goals/${goalId}`, {
+        method: 'PATCH',
+        body: {
+          progress: updated.progress,
+          steps: updated.steps.map((step) => ({ id: step.id, text: step.text, done: step.done })),
+        },
+      }).catch((error) => console.warn('[goals] step sync failed', error));
+    }
   }
 
   return (

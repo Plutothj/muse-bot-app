@@ -5,6 +5,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { useColorScheme } from '@/components/useColorScheme';
 import { DrawerPageHeader } from '@/src/components/navigation/DrawerPageHeader';
+import { apiFetch } from '@/src/api/http';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { Colors, Radius, Spacing, Typography } from '@/src/theme/tokens';
 import type { FeedEdition } from '@/src/types/muse';
@@ -45,6 +46,22 @@ export default function FeedScreen() {
       summary: edition.summaryBullets.join(' · ').slice(0, 120),
       updatedAt: new Date().toISOString(),
     });
+    // Persist the artifact: the local addArtifact alone is lost on the next
+    // server sync, which made 收藏 look like it worked and then forget.
+    void apiFetch('/v1/artifacts', {
+      method: 'POST',
+      body: {
+        id: `feed-artifact-${edition.id}`,
+        title: edition.title,
+        type: 'document',
+        summary: edition.summaryBullets.join(' · ').slice(0, 120),
+      },
+    }).catch((error) => console.warn('[feed] save artifact failed', error));
+    // Also mark read server-side so the badge clears across devices.
+    void apiFetch(`/v1/feed/${edition.id}`, {
+      method: 'PATCH',
+      body: { isRead: true },
+    }).catch(() => undefined);
     router.navigate('/library' as never);
   }
 
