@@ -8,6 +8,7 @@ import {
   StaggeredItem,
   useOnboardTheme,
 } from '@/src/components/onboarding/OnboardingShell';
+import { apiFetch } from '@/src/api/http';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import {
   generateProactivePreferences,
@@ -29,7 +30,7 @@ export default function ReadyScreen() {
   const palette = useOnboardTheme();
   const state = loadOnboarding();
   const orb = ORB_PRESETS.find((preset) => preset.id === state.orbId) ?? ORB_PRESETS[0];
-  const addMessage = useMuseStore((s) => s.addMessage);
+  const requestSend = useMuseStore((s) => s.requestSend);
 
   function enter(firstTask?: string) {
     const next = saveOnboarding({ hasCompletedOnboarding: true, firstTask });
@@ -44,16 +45,23 @@ export default function ReadyScreen() {
       // Non-fatal: onboarding still completes.
     }
 
+    // Upload the two persona documents so the cloud agent uses them from the
+    // first turn. Writing them to MMKV alone meant the prompt never saw them.
+    // The memory API only whitelists USER.md / MEMORY.md / SOUL.md, so the
+    // proactive preferences are appended to SOUL.md rather than rejected.
+    void apiFetch('/v1/memory/files/SOUL.md', {
+      method: 'PUT',
+      body: { content: `${soul}
+
+---
+
+${proactive}` },
+    }).catch((error) => console.warn('[onboarding] persona upload failed', error));
+
     if (firstTask) {
-      addMessage({
-        id: `${Date.now()}-first-task`,
-        threadId: 'main',
-        role: 'user',
-        kind: 'text',
-        content: firstTask,
-        createdAt: new Date().toISOString(),
-        deliveryState: 'sent',
-      });
+      // The chat screen owns the send path; queue it rather than writing a
+      // local bubble that never reaches the model.
+      requestSend({ threadId: 'main', text: firstTask });
     }
     router.replace('/' as never);
   }

@@ -108,6 +108,7 @@ export default function ChatScreen() {
   const agentStatus = useMuseStore((s) => s.status);
   const feed = useMuseStore((s) => s.feed);
   const removeMessage = useMuseStore((s) => s.removeMessage);
+  const consumePendingSend = useMuseStore((s) => s.consumePendingSend);
 
   /**
    * Long-press actions on any bubble: copy, quote back into the composer, or
@@ -273,6 +274,23 @@ export default function ChatScreen() {
       cancelled = true;
     };
   }, [activeThreadId]);
+
+  /**
+   * Drains a send requested by another screen.
+   *
+   * Idea cards and the onboarding first task set this; the actual send has to
+   * happen here because this is the only place holding a live chat transport.
+   * Runs after `handleSend` is defined so the callback is in scope.
+   */
+  useEffect(() => {
+    if (activeThreadId !== 'main') return;
+    const pending = consumePendingSend();
+    if (!pending || pending.threadId !== activeThreadId) return;
+    void handleSend({ text: pending.text });
+    // handleSend is recreated each render but only depends on stable stores;
+    // keying on the thread avoids re-running it on every streamed token.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeThreadId, consumePendingSend]);
 
   async function handleSend(payload: {
     text: string;

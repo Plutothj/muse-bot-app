@@ -75,6 +75,14 @@ type MuseState = {
   renameSideChat: (id: string, title: string) => void;
   /** Pins a thread to the top of the drawer. */
   pinSideChat: (id: string, pinned: boolean) => void;
+  /**
+   * Text another screen asked the chat to send (Idea → 交给我来做, onboarding
+   * first task). The chat screen drains it and calls the real send path; writing
+   * a local bubble instead, as the old code did, never reached the model.
+   */
+  pendingSend: { threadId: string; text: string; id: string } | null;
+  requestSend: (input: { threadId: string; text: string }) => void;
+  consumePendingSend: () => { threadId: string; text: string; id: string } | null;
   removeSideChat: (id: string) => void;
   dismissIdea: (id: string) => void;
   addIdea: (idea: IdeaCard) => void;
@@ -123,7 +131,7 @@ let emotionPulseTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useMuseStore = create<MuseState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       // No seed data: every space is filled by the backend. Showing demo rows
       // here made real responses look interleaved with fake ones.
       status: emptyStatus,
@@ -196,6 +204,14 @@ export const useMuseStore = create<MuseState>()(
         set((state) => ({
           sideChats: state.sideChats.map((chat) => (chat.id === id ? { ...chat, title } : chat)),
         })),
+      pendingSend: null,
+      requestSend: ({ threadId, text }) =>
+        set({ pendingSend: { threadId, text, id: `send-${Date.now()}` } }),
+      consumePendingSend: () => {
+        const pending = get().pendingSend;
+        if (pending) set({ pendingSend: null });
+        return pending;
+      },
       pinSideChat: (id, pinned) =>
         set((state) => {
           const next = state.sideChats.map((chat) =>

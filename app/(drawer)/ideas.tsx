@@ -34,7 +34,7 @@ export default function IdeasScreen() {
   const ideas = useMuseStore((s) => s.ideas);
   const dismissIdea = useMuseStore((s) => s.dismissIdea);
   const addIdea = useMuseStore((s) => s.addIdea);
-  const addMessage = useMuseStore((s) => s.addMessage);
+  const requestSend = useMuseStore((s) => s.requestSend);
   const setActiveThread = useMuseStore((s) => s.setActiveThread);
   const [category, setCategory] = useState<(typeof categories)[number]>('全部');
   const [undoIdea, setUndoIdea] = useState<IdeaCard | null>(null);
@@ -60,16 +60,10 @@ export default function IdeasScreen() {
   function runIdea(idea: IdeaCard) {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     dismissIdea(idea.id);
-    // Inject the task so the agent starts working instead of just navigating.
-    addMessage({
-      id: `idea-${idea.id}-${Date.now()}`,
-      threadId: 'main',
-      role: 'user',
-      kind: 'text',
-      content: idea.promptToRun,
-      createdAt: new Date().toISOString(),
-      deliveryState: 'sent',
-    });
+    // Hand the prompt to the chat screen, which owns the real send path. Writing
+    // a local bubble here (the old behaviour) looked sent but never reached the
+    // model, because only the chat screen holds a live chat transport.
+    requestSend({ threadId: 'main', text: idea.promptToRun });
     setActiveThread('main');
     router.navigate('/' as never);
   }
