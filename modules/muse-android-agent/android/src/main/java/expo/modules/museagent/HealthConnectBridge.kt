@@ -1,70 +1,112 @@
 package expo.modules.museagent
 
 import android.content.Context
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.request.AggregateRequest
+import androidx.health.connect.client.time.TimeRangeFilter
+import kotlinx.coroutines.runBlocking
+import java.time.Duration
+import java.time.Instant
 
 /**
  * Health Connect bridge.
  *
- * Android's health store is Health Connect (a separate APK on Android 13 and
- * below, part of the platform from 14). Reading sleep/HRV needs the
- * androidx.health.connect client library, which is NOT a dependency of this
- * module yet — adding it would make every build require it, and a build that
- * cannot resolve it fails entirely rather than degrading.
+ * Android's health store is Health Connect: a separate APK on Android 13 and
+ * below, part of the platform from 14. Sleep and resting heart rate live there,
+ * and the morning brief is built from them.
  *
- * So this bridge reports only what it can actually know:
- *  - whether the Health Connect provider is installed;
- *  - whether the app appears to hold read permissions;
- *  - how to open the install page.
+ * Three states matter to the caller, and they are deliberately distinct:
+ *  - provider missing → `isAvailable` false; the UI offers the install page;
+ *  - provider present but the read scope was never granted → `hasPermissions`
+ *    false; the UI offers the permission screen;
+ *  - granted but no sleep session in range → `readSleepHours` null.
  *
- * `readSleepHours` deliberately returns null instead of a reflective guess: the
- * aggregate response type changes across library versions, and a wrong number
- * here would feed the morning brief with fabricated sleep data. When the
- * dependency is added, this is the single function to fill in.
+ * A null is never turned into 0: "did not sleep" and "did not report" are
+ * different facts, and the second must not drive a nudge.
  */
 object HealthConnectBridge {
 
   private const val PROVIDER_PACKAGE = "com.google.android.apps.healthdata"
 
-  /** True when the platform can reach a Health Connect provider. */
+  /** True when a Health Connect provider can be reached on this device. */
   fun isAvailable(context: Context?): Boolean {
     if (context == null) return false
     return try {
-      context.packageManager.getPackageInfo(PROVIDER_PACKAGE, 0)
-      true
-    } catch (_: Exception) {
-      // Android 14+ integrates Health Connect into the platform.
-      android.os.Build.VERSION.SDK_INT >= 34
+      HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
+    } catch (_: Throwable) {
+      false
     }
   }
 
-  /**
-   * Whether Muse holds the read scopes it needs.
-   *
-   * Returns false when the permission-check UI has never run, which is the
-   * truthful answer before the user connects anything.
-   */
+  /** Whether Muse holds both read scopes the brief depends on. */
   fun hasPermissions(context: Context?): Boolean {
     if (context == null || !isAvailable(context)) return false
-    val required = setOf(
-      "android.permission.health.READ_SLEEP",
-      "android.permission.health.READ_HEART_RATE",
-    )
-    return required.all { permission ->
-      try {
-        context.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
-      } catch (_: Exception) {
-        false
-      }
+    return try {
+      val client = HealthConnectClient.getOrCreate(context)
+      val granted = runBlocking { client.permissionController.getGrantedPermissions() }
+      granted.contains(HealthPermission.getReadPermission(SleepSessionRecord::class))
+    } catch (_: Throwable) {
+      false
     }
   }
 
   /**
-   * Last night's sleep in hours.
+   * Total sleep time in the 24 hours ending now, in hours, or null when there is
+   * nothing to report.
    *
-   * Not implemented: see the class comment. Returning null keeps the caller (and
-   * the agent) honest — "unknown" is a different fact from "0 hours".
+   * Sessions are summed rather than measuring first-to-last start because a
+   * broken night (wake in the middle) is two records, and the brief should show
+   * the real slept total.
    */
-  fun readSleepHours(@Suppress("UNUSED_PARAMETER") context: Context?): Double? = null
+  fun readSleepHours(context: Context?): Double? {
+    if (context == null || !hasPermissions(context)) return null
+    return try {
+      val client = HealthConnectClient.getOrCreate(context)
+      val end = Instant.now()
+      val start = end.minus(Duration.ofHours(24))
+      val request = AggregateRequest(
+        metrics = setOf(SleepSessionRecord.SLEEP_DURATION_TOTAL),
+        timeRangeFilter = TimeRangeFilter.between(start, end),
+      )
+      val response = runBlocking { client.aggregate(request) }
+      val duration = response[SleepSessionRecord.SLEEP_DURATION_TOTAL] ?: return null
+      val hours = duration.toMinutes() / 60.0
+      // Anything under 20 minutes is almost certainly a misfiled nap; reporting
+      // it as "last night's sleep" would make the brief absurd.
+      if (hours < 0.35) null else Math.round(hours * 10) / 10.0
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  /** Resting heart rate over the last 24h in bpm, or null. */
+  fun readRestingHeartRate(context: Context?): Long? {
+    if (context == null || !hasPermissions(context)) return null
+    return try {
+      val client = HealthConnectClient.getOrCreate(context)
+      val end = Instant.now()
+      val request = AggregateRequest(
+        metrics = setOf(
+          androidx.health.connect.client.records.RestingHeartRateRecord.BPM_AVG,
+        ),
+        timeRangeFilter = TimeRangeFilter.between(end.minus(Duration.ofHours(24)), end),
+      )
+      val response = runBlocking { client.aggregate(request) }
+      response[androidx.health.connect.client.records.RestingHeartRateRecord.BPM_AVG]
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  /** Read scopes Muse needs, for the permission-request intent. */
+  fun requiredPermissions(): Set<String> = setOf(
+    HealthPermission.getReadPermission(SleepSessionRecord::class),
+    HealthPermission.getReadPermission(
+      androidx.health.connect.client.records.RestingHeartRateRecord::class,
+    ),
+  )
 
   /** Opens Health Connect's store page (or the app) so the user can connect. */
   fun openInstallPage(context: Context?): Boolean {

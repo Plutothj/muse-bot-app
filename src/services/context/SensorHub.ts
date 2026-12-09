@@ -7,6 +7,7 @@ import { Platform } from 'react-native';
 
 import { mergeSnapshot } from '@/src/services/context/ContextEngine';
 import { getCallState } from '@/src/services/device/nativeAgent';
+import { syncHealthSnapshot } from '@/src/services/device/liveSensors';
 import { syncMotionSnapshot } from '@/src/services/context/MotionTracker';
 import { resolveLocation } from '@/src/services/context/amapClient';
 import { useContextStore } from '@/src/store/useContextStore';
@@ -128,6 +129,25 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
     if (motion.ok) Object.assign(patch, motion.patch);
   } catch (error) {
     console.warn('[sensorHub] motion sync failed', error);
+  }
+
+  // Health comes from Health Connect and only when the user enabled it; the
+  // snapshot's health block used to be written exclusively by the Dev Simulator.
+  if (state.settings.health) {
+    try {
+      const health = await syncHealthSnapshot();
+      if (health.updated) {
+        patch.health = {
+          ...(patch.health ?? state.snapshot.health),
+          ...(health.sleepHours !== undefined ? { lastNightSleepHours: health.sleepHours } : {}),
+          ...(health.restingHeartRate !== undefined
+            ? { restingHeartRate: health.restingHeartRate }
+            : {}),
+        };
+      }
+    } catch (error) {
+      console.warn('[sensorHub] health sync failed', error);
+    }
   }
 
   const snapshot = mergeSnapshot(state.snapshot, patch);

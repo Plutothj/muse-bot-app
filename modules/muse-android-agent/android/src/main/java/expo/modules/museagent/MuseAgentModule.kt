@@ -119,6 +119,15 @@ class MuseAgentModule : Module() {
       HealthConnectBridge.readSleepHours(appContext.reactContext)
     }
 
+    AsyncFunction("readRestingHeartRate") {
+      HealthConnectBridge.readRestingHeartRate(appContext.reactContext)
+    }
+
+    /** Read scopes for the permission-request intent on the JS side. */
+    AsyncFunction("healthConnectPermissions") {
+      HealthConnectBridge.requiredPermissions().toList()
+    }
+
     /** Whether Muse currently holds the system's assistant role. */
     AsyncFunction("isAssistantRoleHeld") {
       val context = appContext.reactContext ?: return@AsyncFunction false

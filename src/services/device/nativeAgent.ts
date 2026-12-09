@@ -24,6 +24,9 @@ type NativeAgent = {
   readUiTree?: () => Promise<{ packageName: string; screenHash: string; nodes: unknown[] } | null>;
   runPhoneUseActions?: (actions: unknown[]) => Promise<{ ok: boolean; steps: number }>;
   stopPhoneUse?: () => Promise<void>;
+  readSleepHours?: () => Promise<number | null>;
+  readRestingHeartRate?: () => Promise<number | null>;
+  healthConnectPermissions?: () => Promise<string[]>;
   isAssistantRoleHeld?: () => Promise<boolean>;
   requestAssistantRole?: () => Promise<boolean>;
   hasWakeWordModel?: () => Promise<boolean>;
@@ -304,5 +307,48 @@ export async function getAssistantRoleState(): Promise<boolean> {
     return await agent.isAssistantRoleHeld();
   } catch {
     return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Health Connect
+// ---------------------------------------------------------------------------
+
+export type HealthReading = {
+  available: boolean;
+  permitted: boolean;
+  sleepHours: number | null;
+  restingHeartRate: number | null;
+};
+
+export async function isHealthConnectAvailable(): Promise<boolean> {
+  const agent = loadNativeAgent();
+  if (!agent) return false;
+  // `isHealthConnectAvailable` is not on the typed surface yet; the presence of
+  // the read function is the same signal at runtime.
+  return typeof (agent as { isHealthConnectAvailable?: unknown }).isHealthConnectAvailable === 'function'
+    ? Boolean(await (agent as { isHealthConnectAvailable: () => Promise<boolean> }).isHealthConnectAvailable())
+    : typeof agent.readSleepHours === 'function';
+}
+
+/** One pass over Health Connect; null fields mean "not reported". */
+export async function readHealthConnect(): Promise<HealthReading> {
+  const agent = loadNativeAgent();
+  if (!agent?.readSleepHours) {
+    return { available: false, permitted: false, sleepHours: null, restingHeartRate: null };
+  }
+  try {
+    const [sleepHours, restingHeartRate] = await Promise.all([
+      agent.readSleepHours(),
+      agent.readRestingHeartRate?.() ?? Promise.resolve(null),
+    ]);
+    return {
+      available: true,
+      permitted: sleepHours !== null || restingHeartRate !== null,
+      sleepHours,
+      restingHeartRate,
+    };
+  } catch {
+    return { available: false, permitted: false, sleepHours: null, restingHeartRate: null };
   }
 }

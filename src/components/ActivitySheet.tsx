@@ -6,6 +6,7 @@ import { forwardRef, useState } from 'react';
 import { Alert, Pressable, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
+import { showToast } from '@/src/services/toast';
 
 import { Badge } from '@/components/ui/badge';
 import { Text } from '@/components/ui/text';
@@ -90,7 +91,9 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
       apiFetch<{ message?: string }>(`/v1/audit/${id}/rollback`, { method: 'POST' }),
     onSuccess: (result) => {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      Alert.alert('已撤销', result.message ?? '操作已回滚');
+      // Native toast, not an alert: undoing is a success path the user already
+      // expects, and a modal here interrupts the flow it just fixed.
+      showToast(result.message ?? '操作已回滚');
       void client.invalidateQueries({ queryKey: ['audit-log'] });
     },
     onError: (error) => {

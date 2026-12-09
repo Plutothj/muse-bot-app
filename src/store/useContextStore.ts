@@ -48,6 +48,8 @@ type ContextState = {
   lastDelivered: Record<string, number>;
   sync: ContextSyncState;
   simulateScenario: (scenario: Scenario) => ProactiveDecision;
+  /** Merges a non-scenario patch (e.g. real health readings) into the snapshot. */
+  setSnapshot: (patch: Partial<LiveContextSnapshot>) => void;
   setSettings: (patch: Partial<SensingSettings>) => void;
   setProactivity: (level: ProactivityLevel) => void;
   setQuietHours: (patch: Partial<QuietHours>) => void;
@@ -65,6 +67,8 @@ export const useContextStore = create<ContextState>()(
       quietHours: defaultQuietHours,
       lastDelivered: {},
       sync: { online: true, pending: 0 },
+      setSnapshot: (patch) =>
+        set((state) => ({ snapshot: mergeSnapshot(state.snapshot, patch) })),
       simulateScenario: (scenario) => {
         const state = get();
         const event = toEnvelope(scenario);

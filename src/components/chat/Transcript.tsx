@@ -19,10 +19,22 @@ import {
 import { AnimatePresence, MotiView } from 'moti';
 import Animated, { LinearTransition } from 'react-native-reanimated';
 import { memo, useMemo, useState } from 'react';
-import { Alert, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  Alert,
+  Image,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
+import { MenuView, type MenuAction } from '@react-native-menu/menu';
 import { useMarkdown, type MarkedStyles } from 'react-native-marked';
 
 import { A2UISurfaceRenderer } from '@/src/components/a2ui/A2UISurfaceRenderer';
+import { ConfirmationMark } from '@/src/components/animations/ConfirmationMark';
 import { MarkdownBody } from '@/src/components/chat/MarkdownBody';
 import { speakBriefing } from '@/src/services/device/deviceActions';
 import { ParallelPlanCard } from '@/src/components/chat/ParallelPlanCard';
@@ -475,11 +487,14 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
             borderColor: approval.status === 'approved' ? palette.success : palette.border,
           },
         ]}>
-        {approval.status === 'approved' ? (
-          <CheckCircle2 size={15} color={palette.success} />
-        ) : (
-          <XCircle size={15} color={palette.danger} />
-        )}
+        {/* A Lottie tick/cross instead of a static icon: approving an
+            irreversible action is the one moment where the confirmation should
+            feel like it landed. */}
+        <ConfirmationMark
+          kind={approval.status === 'approved' ? 'success' : 'error'}
+          size={22}
+          color={approval.status === 'approved' ? palette.success : palette.danger}
+        />
         <Text
           numberOfLines={1}
           style={{ color: palette.text, fontSize: 13, fontWeight: '500', flex: 1 }}>
@@ -648,39 +663,68 @@ export type TranscriptActions = {
 };
 
 /**
- * Long-press menu shared by both bubble kinds.
+ * Native long-press menu for a bubble.
  *
- * Uses the system Alert instead of a custom sheet: nothing here needs rich
- * layout, and a native sheet keeps the interaction consistent with the rest of
- * Android without pulling in another dependency.
+ * Wraps the bubble in a MenuView so Android raises its own anchored popover and
+ * iOS its context menu, instead of an Alert with three flat buttons. The
+ * actions are built per message because quote/delete are optional.
  */
-function openMessageMenu(
-  item: { id: string; role: 'user' | 'agent'; text: string },
-  actions: TranscriptActions,
-): void {
-  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-  const buttons: Array<{
-    text: string;
-    style?: 'cancel' | 'destructive' | 'default';
-    onPress?: () => void;
-  }> = [{ text: '复制', onPress: () => actions.onCopy(item.text) }];
+function MessageMenu({
+  item,
+  actions,
+  children,
+  style,
+}: {
+  item: { id: string; role: 'user' | 'agent'; text: string };
+  actions?: TranscriptActions;
+  children: React.ReactNode;
+  /** StyleProp: the user bubble passes an array of conditional styles. */
+  style?: StyleProp<ViewStyle>;
+}) {
+  const menuActions = useMemo(() => {
+    if (!actions) return [];
+    const list: MenuAction[] = [
+      { id: 'copy', title: '复制', image: 'ic_menu_save' },
+    ];
+    if (actions.onQuote) list.push({ id: 'quote', title: '引用回复', image: 'ic_menu_revert' });
+    if (actions.onDelete) {
+      list.push({
+        id: 'delete',
+        title: '删除',
+        image: 'ic_menu_delete',
+        // Red text on iOS and the destructive tint on Android.
+        attributes: { destructive: true },
+      });
+    }
+    return list;
+  }, [actions]);
 
-  if (actions.onQuote) {
-    buttons.push({
-      text: '引用回复',
-      onPress: () => actions.onQuote?.({ id: item.id, role: item.role, text: item.text }),
-    });
+  if (menuActions.length === 0) {
+    return <View style={style}>{children}</View>;
   }
-  if (actions.onDelete) {
-    buttons.push({
-      text: '删除',
-      style: 'destructive',
-      onPress: () => actions.onDelete?.(item.id),
-    });
-  }
-  buttons.push({ text: '取消', style: 'cancel' });
 
-  Alert.alert('消息操作', undefined, buttons);
+  return (
+    <MenuView
+      style={style}
+      actions={menuActions}
+      shouldOpenOnLongPress
+      onPressAction={({ nativeEvent }) => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        switch (nativeEvent.event) {
+          case 'copy':
+            actions?.onCopy(item.text);
+            break;
+          case 'quote':
+            actions?.onQuote?.({ id: item.id, role: item.role, text: item.text });
+            break;
+          case 'delete':
+            actions?.onDelete?.(item.id);
+            break;
+        }
+      }}>
+      {children}
+    </MenuView>
+  );
 }
 
 export function TranscriptRow({
@@ -697,13 +741,9 @@ export function TranscriptRow({
   if (item.kind === 'user') {
     return (
       <View style={[styles.userRow, item.isFirstInGroup && styles.userRowFirst]}>
-        <Pressable
-          onLongPress={() =>
-            actions
-              ? openMessageMenu({ id: item.id, role: 'user', text: item.text }, actions)
-              : undefined
-          }
-          delayLongPress={320}
+        <MessageMenu
+          item={{ id: item.id, role: 'user', text: item.text }}
+          actions={actions}
           style={[
             styles.userBubble,
             { backgroundColor: palette.bubbleUser },
@@ -735,7 +775,7 @@ export function TranscriptRow({
               ))}
             </View>
           ) : null}
-        </Pressable>
+        </MessageMenu>
         {item.deliveryState === 'queued' ? (
           <Text style={{ color: palette.textTertiary, fontSize: 10.5, marginTop: 3 }}>已排队</Text>
         ) : null}
@@ -759,13 +799,9 @@ export function TranscriptRow({
   return (
     <AgentRow>
       {item.kind === 'agent-text' ? (
-        <Pressable
-          onLongPress={() =>
-            actions
-              ? openMessageMenu({ id: item.id, role: 'agent', text: item.text }, actions)
-              : undefined
-          }
-          delayLongPress={320}>
+        <MessageMenu
+          item={{ id: item.id, role: 'agent', text: item.text }}
+          actions={actions}>
           {item.streaming ? (
             <StreamingText
               text={item.text}
@@ -775,7 +811,7 @@ export function TranscriptRow({
           ) : (
             <PlainText text={item.text} palette={palette} isFirstInGroup={item.isFirstInGroup} />
           )}
-        </Pressable>
+        </MessageMenu>
       ) : item.kind === 'tool' ? (
         <ToolPill message={item.message} palette={palette} />
       ) : item.kind === 'approval' ? (

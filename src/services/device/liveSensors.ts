@@ -1,5 +1,6 @@
 import * as Location from 'expo-location';
 
+import { readHealthConnect } from '@/src/services/device/nativeAgent';
 import { useContextStore } from '@/src/store/useContextStore';
 
 /**
@@ -73,4 +74,37 @@ export function readHealthSummary(): HealthSummary {
     summary.sleepHours !== undefined || summary.hrvMs !== undefined || summary.stepsToday !== undefined;
   if (!hasAnything) summary.unavailable = true;
   return summary;
+}
+
+/**
+ * Refreshes health fields from Health Connect (Android) into the context
+ * snapshot.
+ *
+ * Previously the snapshot's health block was only ever written by the Dev
+ * Simulator, so the morning brief and the health tool both reported numbers that
+ * came from a mock scenario rather than the user's device.
+ */
+export async function syncHealthSnapshot(): Promise<{
+  updated: boolean;
+  sleepHours?: number;
+  restingHeartRate?: number;
+}> {
+  const reading = await readHealthConnect();
+  if (!reading.available) return { updated: false };
+  const { sleepHours: sleep, restingHeartRate: resting } = reading;
+  if (sleep === null && resting === null) return { updated: false };
+
+  const store = useContextStore.getState();
+  const nextHealth = {
+    ...store.snapshot.health,
+    ...(sleep !== null ? { lastNightSleepHours: sleep } : {}),
+    ...(resting !== null ? { restingHeartRate: Number(resting) } : {}),
+  };
+
+  useContextStore.getState().setSnapshot({ health: nextHealth });
+  return {
+    updated: true,
+    sleepHours: sleep ?? undefined,
+    restingHeartRate: resting ?? undefined,
+  };
 }

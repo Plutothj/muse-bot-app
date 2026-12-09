@@ -20,6 +20,9 @@ importers:
       '@legendapp/list':
         specifier: ^3.9.3
         version: 3.9.3(react-dom@19.3.0(react@19.3.0))(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)
+      '@react-native-menu/menu':
+        specifier: ^2.4.0
+        version: 2.4.0(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)
       '@react-navigation/drawer':
         specifier: ^7.14.6
         version: 7.14.6(c571e255488f631502347105cfe20a11)
@@ -1665,6 +1668,12 @@ packages:
         optional: true
       react-dom:
         optional: true
+
+  '@react-native-menu/menu@2.4.0':
+    resolution: {integrity: sha512-dSNzcF13muvfxt4MDJQ2o60mDKjzzSZnHj1UGzLq8k+Iu+ZlLdx1sYTyhsEp0yE+i+qv+qucyEL9Oau+CzbEhA==}
+    peerDependencies:
+      react: '*'
+      react-native: '*'
 
   '@react-native/asset-utils@0.88.1':
     resolution: {integrity: sha512-BLb5FF7NgggGYiCsA7KKkK2qFhn0K+6iGXOI+4Ucd+G7Robzw9Gt4WsWwxLt+Od+G+/hyqfz8ASokyWFZ6VcLw==}
@@ -6347,6 +6356,11 @@ snapshots:
       '@types/react': 19.3.3
       react: 19.3.0
       react-dom: 19.3.0(react@19.3.0)
+
+  '@react-native-menu/menu@2.4.0(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)':
+    dependencies:
+      react: 19.3.0
+      react-native: 0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0)
 
   '@react-native/asset-utils@0.88.1': {}
 
