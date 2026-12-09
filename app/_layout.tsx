@@ -87,7 +87,10 @@ export default function RootLayout() {
     // Every /v1 request is authorised from this provider. It reads a cached
     // value (warmed below) because the header builder is synchronous.
     setAuthTokenProvider(() => getCachedToken());
-    void loadAuthToken();
+    // SecureStore hydration is async. The socket authenticates during its
+    // upgrade, so connecting before this resolves means a guaranteed 401 and a
+    // "device offline" phone on any deployment that sets BOT_API_TOKEN.
+    const authReady = loadAuthToken();
 
     // Create the five channels before anything tries to post: a notification
     // without an existing channel falls back to a default one and loses its
@@ -99,7 +102,7 @@ export default function RootLayout() {
     // Best-effort: a failure here must not surface as an unhandled rejection
     // in a build where the notifications module is unavailable.
     void registerApprovalCategory().catch(() => undefined);
-    connectDeviceChannel();
+    void authReady.finally(() => connectDeviceChannel());
 
     // Global JS error capture. Without this the diagnostics console only ever
     // showed transport failures, which is the least useful half of a crash

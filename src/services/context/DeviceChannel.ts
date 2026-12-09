@@ -2,17 +2,30 @@ import { Platform } from 'react-native';
 
 import { API_BASE_URL } from '@/src/api/http';
 import { redactContactNames, redactPII } from '@/src/ai/local/piiRedaction';
+import { getCachedToken } from '@/src/services/authToken';
 import {
   startDeviceChannelService,
   stopDeviceChannelService,
 } from '@/src/services/device/nativeAgent';
+import { diagnostics } from '@/src/services/diagnostics';
 import { dispatchDeviceTool } from './DeviceToolDispatcher';
 import { handleMuseEvent } from './handleMuseEvent';
 import { requestDeviceToolApproval } from './requestDeviceToolApproval';
 import type { DeviceToolCallRequest } from '@/src/types/context';
 import { deviceId } from './deviceIdentity';
 
-type ChannelState = 'idle' | 'connecting' | 'open' | 'closed';
+export type ChannelState = 'idle' | 'connecting' | 'open' | 'closed';
+
+/**
+ * React Native's WebSocket takes a third `options` argument with request
+ * headers. The DOM lib in tsconfig only declares the two-argument form, so the
+ * constructor is widened here instead of sprinkling casts at the call site.
+ */
+type RNWebSocketConstructor = new (
+  url: string,
+  protocols?: string | string[] | null,
+  options?: { headers?: Record<string, string> },
+) => WebSocket;
 
 type Listener = (state: ChannelState) => void;
 
@@ -50,9 +63,19 @@ class DeviceChannel {
     // The cloud parks a promise per call and waits for our tool_result frame,
     // so the device id must be stable across reconnects.
     const url = `${API_BASE_URL.replace(/^http/, 'ws')}/v1/ws?deviceId=${encodeURIComponent(deviceId())}&platform=${Platform.OS}`;
+    // A deployment with BOT_API_TOKEN rejects the upgrade with 401. The token
+    // must travel on this connection too — chat working over HTTP says nothing
+    // about the socket, and without it the phone never registers as online.
+    // A header is used instead of `?token=` so the credential stays out of
+    // nginx access logs. It is read per attempt: the first connect can race
+    // SecureStore hydration and the retry picks the token up.
+    const token = getCachedToken();
     let socket: WebSocket;
     try {
-      socket = new WebSocket(url);
+      const Open = WebSocket as unknown as RNWebSocketConstructor;
+      socket = token
+        ? new Open(url, null, { headers: { Authorization: `Bearer ${token}` } })
+        : new Open(url, null);
     } catch {
       this.scheduleReconnect();
       return;
@@ -61,6 +84,10 @@ class DeviceChannel {
 
     socket.onopen = () => {
       this.attempts = 0;
+      diagnostics.info('device-channel', '已连接到云端', {
+        hasToken: Boolean(token),
+        platform: Platform.OS,
+      });
       this.setState('open');
       this.startHeartbeat();
       // The socket is the only realtime path for approvals and proactive
@@ -125,9 +152,19 @@ class DeviceChannel {
       // onclose handles retry scheduling.
     };
 
-    socket.onclose = () => {
+    socket.onclose = (event) => {
+      // A replaced socket (manual reconnect) closes after `this.socket` has
+      // already moved on. Ignoring it here keeps the stale close handler from
+      // nulling the live socket and spawning a second retry loop.
+      if (this.socket !== socket) return;
       this.stopHeartbeat();
       this.socket = null;
+      diagnostics.warn('device-channel', '连接已断开', {
+        code: event.code,
+        reason: event.reason || undefined,
+        hadToken: Boolean(getCachedToken()),
+        willRetry: !this.manualClose,
+      });
       this.setState('closed');
       if (!this.manualClose) this.scheduleReconnect();
     };
@@ -150,6 +187,33 @@ class DeviceChannel {
     } catch {
       // The cloud call will time out; reconnect replays the next request.
     }
+  }
+
+  /**
+   * Drops the current socket and reconnects immediately. Used after the API
+   * token changes: the upgrade is authenticated at connect time, so a token
+   * saved while a rejected/retrying socket is alive must not wait for backoff.
+   */
+  reconnect(): void {
+    const previous = this.socket;
+    this.manualClose = true;
+    this.stopHeartbeat();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    // Null first so the old socket's close handler is treated as stale.
+    this.socket = null;
+    this.attempts = 0;
+    if (previous) {
+      try {
+        previous.close();
+      } catch {
+        // Already closed.
+      }
+    }
+    this.manualClose = false;
+    this.connect();
   }
 
   disconnect(): void {

@@ -21,6 +21,7 @@ import {
 } from '@/src/components/ui/spec';
 import { Typography } from '@/src/theme/tokens';
 import { clearAuthToken, hasAuthToken, loadAuthToken, saveAuthToken } from '@/src/services/authToken';
+import { deviceChannel, type ChannelState } from '@/src/services/context/DeviceChannel';
 import { diagnostics, type DiagnosticEvent } from '@/src/services/diagnostics';
 import { useMuseStore } from '@/src/store/useMuseStore';
 
@@ -162,10 +163,30 @@ function ServerPanel() {
   const palette = useSpecPalette();
   const [token, setToken] = useState('');
   const [saved, setSaved] = useState(false);
+  // Live socket state, not just "a token is stored": the two diverged on the
+  // production build and the panel happily reported "已设置 Token" while the
+  // device was offline.
+  const [channel, setChannel] = useState<ChannelState>('idle');
 
   useEffect(() => {
     void loadAuthToken().then((value) => setSaved(Boolean(value)));
+    return deviceChannel.subscribe(setChannel);
   }, []);
+
+  const channelLabel =
+    channel === 'open'
+      ? '已连接'
+      : channel === 'connecting'
+        ? '连接中'
+        : channel === 'closed'
+          ? '已断开，自动重试'
+          : '未启动';
+  const channelColor =
+    channel === 'open'
+      ? palette.statusRunning
+      : channel === 'closed'
+        ? palette.statusDanger
+        : palette.statusWarning;
 
   return (
     <>
@@ -181,12 +202,19 @@ function ServerPanel() {
 
       <View>
         <ListRow
-          title="设备配对状态"
-          description="WebSocket 通道与访问令牌"
+          title="访问令牌"
+          description="服务端 BOT_API_TOKEN，聊天与设备通道共用"
           right={
             <Text style={[Typography.caption, { color: saved ? palette.statusRunning : palette.textTertiary }]}>
               {saved ? '已设置 Token' : '未设置 Token'}
             </Text>
+          }
+        />
+        <ListRow
+          title="实时通道"
+          description="手机能力调用与主动消息依赖的 WebSocket"
+          right={
+            <Text style={[Typography.caption, { color: channelColor }]}>{channelLabel}</Text>
           }
         />
         <View style={{ paddingVertical: 12, gap: 8 }}>
@@ -197,10 +225,20 @@ function ServerPanel() {
               onPress={async () => {
                 await clearAuthToken();
                 setSaved(false);
+                // Re-authenticate immediately instead of waiting for backoff:
+                // the running socket still carries the old credential.
+                deviceChannel.reconnect();
                 Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
               }}
             />
           ) : null}
+          <TextButton
+            label="重新连接通道"
+            onPress={() => {
+              deviceChannel.reconnect();
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            }}
+          />
           <Text style={[Typography.caption, { color: palette.textSecondary }]}>
             如果服务端配置了 BOT_API_TOKEN，这里必须填入同样的值，否则所有请求都会返回 401。令牌保存在 Android Keystore。
           </Text>
@@ -217,10 +255,13 @@ function ServerPanel() {
             disabled={!token.trim()}
             onPress={async () => {
               await saveAuthToken(token);
+              // The socket authenticated during its handshake with the previous
+              // (possibly empty) token; it will never recover on its own.
+              deviceChannel.reconnect();
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
               setSaved(true);
               setToken('');
-              Alert.alert('已保存', '之后的请求都会带上这个 Token。');
+              Alert.alert('已保存', '之后的请求与设备通道都会使用这个 Token。');
             }}
           />
         </View>
