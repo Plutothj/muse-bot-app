@@ -269,18 +269,17 @@ export function MultiFunctionalComposer({
 
       // Muse declares its own `RecognitionService` because the assistant role
       // requires an `android:recognitionService`. The recognizer library then
-      // resolves a service — and it picked Muse's, which only existed to satisfy
-      // the manifest and answered with an immediate error. That is why the mic
-      // flashed and reverted: no audio was ever captured.
+      // resolved *that* service, which answered with an immediate error, so the
+      // mic flashed and reverted before any audio was captured.
       //
-      // Pointing the recognizer explicitly at a real service keeps the
-      // assistant declaration and the dictation path independent.
+      // Point the recognizer at a real service when one is visible. This is only
+      // a preference, never a gate: the list comes from
+      // `queryIntentServices`, which is subject to package-visibility rules and
+      // can come back empty on a device that does have a recognizer. Deciding
+      // "no speech available" from an empty list is what produced the bogus
+      // "本机没有可用的语音识别服务" message.
       const services = ExpoSpeechRecognitionModule.getSpeechRecognitionServices?.() ?? [];
       const external = services.filter((pkg) => pkg !== APP_PACKAGE);
-      if (Platform.OS === 'android' && external.length === 0) {
-        setDictationError('本机没有可用的语音识别服务（需要系统语音服务或 Google 应用）');
-        return;
-      }
 
       setTranscript('');
       stopRequestedRef.current = false;
@@ -295,7 +294,8 @@ export function MultiFunctionalComposer({
         // just looped on a fixed animation regardless of whether anyone spoke.
         // 60ms matches the waveform's spring settling time; slower reads as jerky.
         volumeChangeEventOptions: { enabled: true, intervalMillis: 60 },
-        // Never let this resolve back to our own placeholder service.
+        // Skip our own placeholder when a real service is known; otherwise let
+        // the library resolve one itself.
         ...(external[0] ? { androidRecognitionServicePackage: external[0] } : {}),
         // Give short phrases a moment before the service declares the utterance
         // finished, so "嗯" or a two-word command is not cut off.

@@ -92,6 +92,25 @@ const withMuseAndroidAgent = (config) =>
       });
     }
 
+    // `getSpeechRecognitionServices()` only sees packages this app declares
+    // visibility of. Without this query it returns an empty list on Android 11+
+    // even when Google's recognizer is installed, which made the composer
+    // conclude "本机没有可用的语音识别服务" on a device that has three.
+    const hasRecognitionQuery = manifest.queries.some((query) =>
+      (query.intent || []).some((intent) =>
+        (intent.action || []).some(
+          (action) => action.$['android:name'] === 'android.speech.RecognitionService',
+        ),
+      ),
+    );
+    if (!hasRecognitionQuery) {
+      manifest.queries.push({
+        intent: [
+          { action: [{ $: { 'android:name': 'android.speech.RecognitionService' } }] },
+        ],
+      });
+    }
+
     // --- services ----------------------------------------------------------
     app.service = app.service || [];
     const hasService = (name) =>
