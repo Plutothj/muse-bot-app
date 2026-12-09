@@ -82,7 +82,7 @@ class MuseForegroundService : Service() {
     return NotificationCompat.Builder(this, CHANNEL_ID)
       .setContentTitle(title)
       .setContentText(text)
-      .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+      .setSmallIcon(R.drawable.ic_stat_muse)
       .setOngoing(true)
       .setShowWhen(false)
       .setPriority(NotificationCompat.PRIORITY_LOW)
