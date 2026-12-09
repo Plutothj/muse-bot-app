@@ -55,6 +55,14 @@ export type ComposerAttachment = {
   uri: string;
   name: string;
   uploadProgress: number;
+  /**
+   * Local OCR sidecar for a shared image. The image and this text travel
+   * together, but only one is sent: text-heavy screenshots go as text, visual
+   * ones upload the original.
+   */
+  ocrText?: string;
+  /** Which channel this shared image uses. Absent for picker/camera images. */
+  ocrRoute?: 'text' | 'image';
 };
 
 export type QuoteReplyRef = {
@@ -99,6 +107,9 @@ type Props = {
   onPickLocation?: () => Promise<ComposerAttachment[]>;
   clipboardHint?: string | null;
   onAcceptClipboard?: () => void;
+  /** Local OCR state for a shared image; renders the text/image switch. */
+  shareOcr?: { chars: number; mode: 'text' | 'image' } | null;
+  onToggleShareRoute?: () => void;
   bottomInset?: number;
 };
 
@@ -140,6 +151,8 @@ export function MultiFunctionalComposer({
   onPickLocation,
   clipboardHint,
   onAcceptClipboard,
+  shareOcr,
+  onToggleShareRoute,
 }: Props) {
   const palette = useFlatPalette();
   const isDark = useColorScheme() === 'dark';
@@ -521,6 +534,22 @@ export function MultiFunctionalComposer({
         </View>
       ) : null}
 
+      {shareOcr ? (
+        <Pressable
+          testID="share-ocr-route"
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            onToggleShareRoute?.();
+          }}
+          style={[styles.shareRoute, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
+          <Text style={{ color: palette.textSecondary, fontSize: 11.5 }}>
+            {shareOcr.mode === 'text'
+              ? `已本地识别 ${shareOcr.chars} 字 · 改用原图`
+              : '原图模式 · 改用本地文字'}
+          </Text>
+        </Pressable>
+      ) : null}
+
       {attachments.length > 0 ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.attachRow}>
           <AnimatePresence>
@@ -808,6 +837,13 @@ const styles = StyleSheet.create({
   clipboard: { borderRadius: FlatRadii.pill, paddingHorizontal: 12, paddingVertical: 7, alignSelf: 'flex-start' },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: FlatRadii.pill, paddingHorizontal: 10, paddingVertical: 5 },
+  shareRoute: {
+    alignSelf: 'flex-start',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: FlatRadii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
   attachRow: { gap: 8 },
   attachCard: { width: 64, height: 64, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
   attachProgressTrack: {

@@ -4,6 +4,7 @@ import { MotiView } from 'moti';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
+import { restorePII } from '@/src/ai/local/piiRedaction';
 import { FlatRadii, useFlatPalette } from '@/src/theme/flat';
 import type { InputCardPayload, InputFieldSpec } from '@/src/types/muse';
 
@@ -74,7 +75,7 @@ export function InputCard({ card, onSubmit, onSkip }: Props) {
       >
         <Icon size={15} color={skipped ? palette.textTertiary : palette.success} />
         <Text numberOfLines={1} style={[styles.receiptText, { color: palette.textSecondary }]}>
-          {card.resolvedSummary ?? (skipped ? `已跳过 · ${card.title}` : `已提交 · ${card.title}`)}
+          {card.resolvedSummary ?? (skipped ? `已跳过 · ${restorePII(card.title)}` : `已提交 · ${restorePII(card.title)}`)}
         </Text>
       </View>
     );
@@ -110,15 +111,15 @@ export function InputCard({ card, onSubmit, onSkip }: Props) {
       animate={{ opacity: 1, translateY: 0 }}
       style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}
     >
-      <Text style={[styles.title, { color: palette.text }]}>{card.title}</Text>
+      <Text style={[styles.title, { color: palette.text }]}>{restorePII(card.title)}</Text>
       {card.subtitle ? (
-        <Text style={[styles.subtitle, { color: palette.textSecondary }]}>{card.subtitle}</Text>
+        <Text style={[styles.subtitle, { color: palette.textSecondary }]}>{restorePII(card.subtitle)}</Text>
       ) : null}
 
       {card.fields.map((field) => (
         <View key={field.name} style={styles.field}>
           <Text style={[styles.label, { color: palette.textSecondary }]}>
-            {field.label}
+            {restorePII(field.label)}
             {field.required ? '' : '（可选）'}
           </Text>
 

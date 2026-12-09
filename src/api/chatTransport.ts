@@ -1,5 +1,6 @@
 import { DefaultChatTransport, type UIMessage } from 'ai';
 
+import { redactPII } from '@/src/ai/local/piiRedaction';
 import { apiStream } from '@/src/api/http';
 import { diagnostics } from '@/src/services/diagnostics';
 import { forgetRunId, rememberRunId } from '@/src/api/runControl';
@@ -70,12 +71,39 @@ export function createMuseChatTransport(threadId: string) {
   });
 }
 
+/** Redacts PII from every text part before the request leaves the device. */
+function redactChatBody(body: unknown): unknown {
+  if (!body || typeof body !== 'object') return body;
+  const record = body as Record<string, unknown>;
+  const next: Record<string, unknown> = { ...record };
+
+  if (typeof next.message === 'string') next.message = redactPII(next.message);
+  if (Array.isArray(next.messages)) {
+    next.messages = next.messages.map((message) => {
+      if (!message || typeof message !== 'object') return message;
+      const entry = message as Record<string, unknown>;
+      if (!Array.isArray(entry.parts)) return message;
+      return {
+        ...entry,
+        parts: entry.parts.map((part) => {
+          if (!part || typeof part !== 'object') return part;
+          const item = part as Record<string, unknown>;
+          return item.type === 'text' && typeof item.text === 'string'
+            ? { ...item, text: redactPII(item.text) }
+            : part;
+        }),
+      };
+    });
+  }
+  return next;
+}
+
 /** Reads the AI SDK request body into a plain JSON value. */
 async function readRequestBody(body: BodyInit | null | undefined): Promise<unknown> {
   if (body == null) return undefined;
   if (typeof body === 'string') {
     try {
-      return JSON.parse(body);
+      return redactChatBody(JSON.parse(body));
     } catch {
       return undefined;
     }
@@ -85,10 +113,10 @@ async function readRequestBody(body: BodyInit | null | undefined): Promise<unkno
   try {
     if (typeof (body as ReadableStream).getReader === 'function') {
       const text = await new Response(body as ReadableStream).text();
-      return JSON.parse(text);
+      return redactChatBody(JSON.parse(text));
     }
     if (typeof (body as Blob).text === 'function') {
-      return JSON.parse(await (body as Blob).text());
+      return redactChatBody(JSON.parse(await (body as Blob).text()));
     }
   } catch {
     // Fall through: nothing usable.

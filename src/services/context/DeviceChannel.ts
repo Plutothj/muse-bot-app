@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 
 import { API_BASE_URL } from '@/src/api/http';
+import { redactContactNames, redactPII } from '@/src/ai/local/piiRedaction';
 import {
   startDeviceChannelService,
   stopDeviceChannelService,
@@ -103,11 +104,18 @@ class DeviceChannel {
 
         try {
           const result = await dispatchDeviceTool(call);
-          this.reportCallResult(call.callId, result);
+          // Tool results are another outbound path: contact numbers, addresses
+          // and screenshots must reach the cloud as placeholders. The mapping
+          // created here lets the next `send_sms` call restore the real number.
+          const withNames =
+            call.tool === 'device.search_contact'
+              ? redactContactNames(result.message)
+              : result.message;
+          this.reportCallResult(call.callId, { ...result, message: redactPII(withNames) });
         } catch (error) {
           this.reportCallResult(call.callId, {
             ok: false,
-            error: error instanceof Error ? error.message : 'dispatch failed',
+            error: redactPII(error instanceof Error ? error.message : 'dispatch failed'),
           });
         }
       }

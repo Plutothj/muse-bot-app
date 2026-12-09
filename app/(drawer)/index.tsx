@@ -160,6 +160,17 @@ export default function ChatScreen() {
   const [showJumpPill, setShowJumpPill] = useState(false);
   const [clipboardHint, setClipboardHint] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  /**
+   * OCR sidecar of a shared image, if one is attached. Drives the composer's
+   * "local text / original image" switch.
+   */
+  const shareOcr = useMemo(() => {
+    const item = attachments.find(
+      (attachment) => attachment.kind === 'image' && attachment.ocrText && attachment.ocrRoute,
+    );
+    if (!item?.ocrText || !item.ocrRoute) return null;
+    return { chars: item.ocrText.length, mode: item.ocrRoute };
+  }, [attachments]);
   const listRef = useRef<any>(null);
   const isAtBottomRef = useRef(true);
   const lastLengthRef = useRef(0);
@@ -419,13 +430,23 @@ export default function ChatScreen() {
     clearDraft(activeThreadId);
     isAtBottomRef.current = true;
 
+    // Shared screenshots carry a local OCR sidecar. In `text` mode the image is
+    // not uploaded at all — the compact text goes instead; `image` mode uploads
+    // the original for multimodal understanding. Picker/camera images have no
+    // route and always upload.
+    const textRoute = files.filter(
+      (file) => file.kind === 'image' && file.ocrRoute === 'text' && file.ocrText?.trim(),
+    );
+    const textRouteIds = new Set(textRoute.map((file) => file.id));
+    const uploadFiles = files.filter((file) => !textRouteIds.has(file.id));
+
     // Kick the upload off first but keep the composer non-blocking: the bubble
     // lands immediately with the local URIs, and the request waits on the
     // upload so the agent receives real file ids.
     // Each upload reports its own byte progress; the composer repaints that
     // chip only, so a large photo does not re-render the whole sheet.
     const uploads = Promise.all(
-      files.map((file) =>
+      uploadFiles.map((file) =>
         uploadAttachment({
           uri: file.uri,
           name: file.name,
@@ -459,23 +480,47 @@ export default function ChatScreen() {
       attachmentUris: files.filter((file) => file.kind === 'image').map((file) => file.uri),
     });
 
+    // OCR text is available before the upload finishes, so it can also be kept
+    // in the offline retry payload. Without this, an offline text-route share
+    // would retry with the prompt alone and silently lose the recognized bill.
+    const ocrBlock = textRoute
+      .map((file) => `[本地识别：${file.name}]\n${file.ocrText?.trim() ?? ''}`)
+      .join('\n\n');
+    const quotedLine =
+      quoted && quoted.messageId
+        ? `> 引用「${quoted.previewText.replace(/\n+/g, ' ')}」\n`
+        : '';
+    const retryText = [quotedLine, value, ocrBlock].filter(Boolean).join('\n');
+
     try {
       const uploaded = await uploads;
 
-      if (uploaded.length === 0 && files.length > 0) {
+      if (uploaded.length === 0 && uploadFiles.length > 0) {
         // Every upload failed. Still send the text so the turn is not lost, but
         // tell the user their files did not make it.
         setUploadError('附件上传失败，已仅发送文字');
       }
 
       const attachmentLines = uploaded
+        // Images travel as file parts (vision input), not as a markdown link.
+        // Non-image files still need the link so the agent can read them.
+        .filter((file) => file.kind !== 'image')
         .map((file) => `[附件 ${file.name}](${file.url ?? file.fileId})`)
         .join('\n');
-      const quotedLine =
-        quoted && quoted.messageId
-          ? `> 引用「${quoted.previewText.replace(/\n+/g, ' ')}」\n`
-          : '';
-      const base = uploaded.length ? `${value}\n\n${attachmentLines}` : value;
+      // Uploaded images are sent as AI SDK file parts. The backend turns the
+      // URL into an image part for the multimodal model; a text link alone would
+      // never be seen as an image.
+      const imageParts = uploaded
+        .filter((file) => file.kind === 'image' && file.url)
+        .map((file) => ({
+          type: 'file' as const,
+          mediaType: file.mimeType ?? 'image/jpeg',
+          filename: file.name,
+          url: file.url as string,
+        }));
+      // OCR text is inserted as a labelled block rather than pretending to be
+      // the user's own words, so the model can tell transcription from intent.
+      const base = [value, ocrBlock, attachmentLines].filter(Boolean).join('\n\n');
       const text = quotedLine ? `${quotedLine}\n${base}` : base;
 
       // The user answered by typing instead of tapping: any choice card still
@@ -485,7 +530,7 @@ export default function ChatScreen() {
       await sendMessage({
         id: clientMessageId,
         role: 'user',
-        parts: [{ type: 'text', text }],
+        parts: [{ type: 'text', text }, ...imageParts],
       });
       // A delivered message leaves nothing queued under its id.
       void removeOutbox(`outbox-${clientMessageId}`).catch(() => undefined);
@@ -494,7 +539,7 @@ export default function ChatScreen() {
       // retried on reconnect instead of silently vanishing from the thread.
       void enqueueOutbox({
         threadId: activeThreadId,
-        text: value,
+        text: retryText,
         clientMessageId,
       }).catch((error) => console.warn('[chat] outbox enqueue failed', error));
     }
@@ -504,14 +549,30 @@ export default function ChatScreen() {
   // have shared the wrong screenshot and should see what will be asked.
   useEffect(() => {
     return onSharedIntake((intake: SharedIntake) => {
-      const attachmentNames = intake.fileUris.length
-        ? `
-（已附带 ${intake.fileUris.length} 个文件）`
-        : '';
+      // Shared images arrive with a local OCR sidecar. Text-heavy screenshots
+      // default to the text route; charts/photos keep the original image. The
+      // composer chip flips the route before sending.
+      const firstImageIndex = intake.files.findIndex((file) => file.kind === 'image');
+      const sharedAttachments: ComposerAttachment[] = intake.files.map((file, index) => ({
+        id: `share-${intake.intakeId}-${index}`,
+        kind: file.kind,
+        uri: file.uri,
+        name: file.name,
+        uploadProgress: 100,
+        ...(index === firstImageIndex && intake.ocrText
+          ? { ocrText: intake.ocrText, ocrRoute: intake.route ?? 'image' }
+          : {}),
+      }));
+
+      if (sharedAttachments.length > 0) {
+        setAttachments((current) => [...current, ...sharedAttachments].slice(0, 6));
+      }
       // Composer is controlled by `input`, so setting it is enough to show the
-      // suggestion; the chip tells the user why the text appeared.
-      setInput(`${intake.analysis.suggestedPrompt}${attachmentNames}`);
-      setClipboardHint(`识别为${intake.analysis.label}`);
+      // suggestion. The old code reused `clipboardHint` for this, which made the
+      // clipboard pill's "查一下" action insert the share label as if it were a
+      // tracking number; clear it instead.
+      setInput(intake.analysis.suggestedPrompt);
+      setClipboardHint(null);
     });
   }, []);
 
@@ -691,6 +752,16 @@ export default function ChatScreen() {
             setInput((current) => `帮我查一下 ${clipboardHint} 的动态。${current}`);
             setClipboardHint(null);
           }}
+          shareOcr={shareOcr}
+          onToggleShareRoute={() =>
+            setAttachments((current) =>
+              current.map((item) =>
+                item.ocrText && item.ocrRoute
+                  ? { ...item, ocrRoute: item.ocrRoute === 'text' ? 'image' : 'text' }
+                  : item,
+              ),
+            )
+          }
         />
 
       {/* Real layout space matching the IME, so the composer sits directly on

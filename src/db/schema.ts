@@ -118,6 +118,24 @@ export function getDb(): Promise<SQLiteTypes.SQLiteDatabase> {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+
+      -- L0 notification extraction. Raw notification text is processed on the
+      -- phone and only structured fields are stored here; the context sync never
+      -- uploads this table.
+      CREATE TABLE IF NOT EXISTS local_notifications (
+        id TEXT PRIMARY KEY NOT NULL,
+        notification_key TEXT NOT NULL,
+        app TEXT NOT NULL,
+        title TEXT,
+        text TEXT,
+        category TEXT NOT NULL,
+        importance TEXT NOT NULL,
+        payload_json TEXT,
+        posted_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_local_notifications_time
+        ON local_notifications(posted_at DESC);
     `);
     return db;
   })();
@@ -150,6 +168,7 @@ export async function resetLocalDb(): Promise<void> {
     DROP TABLE IF EXISTS outbox;
     DROP TABLE IF EXISTS space_cache;
     DROP TABLE IF EXISTS context_queue;
+    DROP TABLE IF EXISTS local_notifications;
   `);
   dbPromise = null;
   await getDb();

@@ -16,6 +16,9 @@ type NativeAgent = {
   listReplyableNotifications?: () => Promise<
     Array<{ key: string; sender: string; app: string; preview: string; canReply: boolean }>
   >;
+  listRecentNotifications?: () => Promise<
+    Array<{ key: string; app: string; title: string; text: string; postedAt: number }>
+  >;
   replyToNotification?: (key: string, text: string) => Promise<boolean>;
   hasUsageAccess?: () => Promise<boolean>;
   getUsageSummary?: (range: 'today' | 'last_24h') => Promise<
@@ -97,6 +100,25 @@ export async function listReplyableNotifications(): Promise<ReplyableNotificatio
   if (!agent?.listReplyableNotifications) return [];
   try {
     return await agent.listReplyableNotifications();
+  } catch {
+    return [];
+  }
+}
+
+export type RecentNotification = {
+  key: string;
+  app: string;
+  title: string;
+  text: string;
+  postedAt: number;
+};
+
+/** Recent notifications for the local L0 extractor. Never uploaded as-is. */
+export async function listRecentNotifications(): Promise<RecentNotification[]> {
+  const agent = loadNativeAgent();
+  if (!agent?.listRecentNotifications) return [];
+  try {
+    return await agent.listRecentNotifications();
   } catch {
     return [];
   }
@@ -602,6 +624,39 @@ export async function readRecentScreenshotText(): Promise<{
     return {
       ok: false,
       message: error instanceof Error ? error.message : '读取截图失败',
+    };
+  }
+}
+
+/**
+ * OCRs an image shared into Muse (or any other local image URI).
+ *
+ * The text never leaves the device here; callers decide whether to send the
+ * extracted text, the original image, or both.
+ */
+export async function recognizeTextFromUri(uri: string): Promise<{
+  ok: boolean;
+  text?: string;
+  blocks?: number;
+  message?: string;
+}> {
+  const agent = loadNativeAgent() as {
+    recognizeTextFromUri?: (uri: string) => Promise<{
+      ok: boolean;
+      text?: string;
+      blocks?: number;
+      message?: string;
+    }>;
+  } | null;
+  if (!agent?.recognizeTextFromUri) {
+    return { ok: false, message: '当前原生构建不支持本地图片识别' };
+  }
+  try {
+    return await agent.recognizeTextFromUri(uri);
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : '本地图片识别失败',
     };
   }
 }

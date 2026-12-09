@@ -1,5 +1,6 @@
 import { useA2UIStore } from '@/src/components/a2ui/useA2UIStore';
 import type { A2UIMessage } from '@/src/components/a2ui/types';
+import { restorePII } from '@/src/ai/local/piiRedaction';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import type {
   AgentStatus,
@@ -186,8 +187,8 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
       // unanswered message when they come back.
       const threadId = String(event.threadId ?? 'main');
       const messageId = String(event.messageId ?? '');
-      const preview = String(event.previewText ?? '');
-      const title = String(event.title ?? 'Muse');
+      const preview = restorePII(String(event.previewText ?? ''));
+      const title = restorePII(String(event.title ?? 'Muse'));
       if (!preview) break;
 
       // A notification is not a transcript. If the app is in the foreground the

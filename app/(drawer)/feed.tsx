@@ -5,6 +5,7 @@ import { Text, View } from 'react-native';
 
 import { SpecPage, Segmented, SurfaceBlock, TextButton, hairline, useSpecPalette } from '@/src/components/ui/spec';
 import { apiFetch } from '@/src/api/http';
+import { restorePII } from '@/src/ai/local/piiRedaction';
 import { useContextStore } from '@/src/store/useContextStore';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { Typography } from '@/src/theme/tokens';
@@ -30,7 +31,7 @@ const TABS: ReadonlyArray<{ key: FeedTab; label: string }> = [
  * is derived, not stored, so it can never contradict the edition.
  */
 function categoryOf(edition: FeedEdition): Exclude<FeedTab, 'all'> {
-  const text = `${edition.title} ${edition.summaryBullets.join(' ')}`;
+  const text = `${restorePII(edition.title)} ${edition.summaryBullets.join(' ')}`;
   return /航班|机场|高铁|出行|路况|行程|差旅|酒店|登机/.test(text) ? 'trip' : 'remind';
 }
 
@@ -82,7 +83,7 @@ export default function FeedScreen() {
       threadId: 'main',
       role: 'user',
       kind: 'text',
-      content: `关于「${edition.title}」这份简报，我想再了解：`,
+      content: `关于「${restorePII(edition.title)}」这份简报，我想再了解：`,
       createdAt: new Date().toISOString(),
       deliveryState: 'sent',
     });
@@ -120,7 +121,7 @@ export default function FeedScreen() {
               }}>
               <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
                 <Text style={[Typography.sectionTitle, { flex: 1, color: palette.textPrimary }]}>
-                  {edition.title}
+                  {restorePII(edition.title)}
                 </Text>
                 <Text style={[Typography.caption, { color: palette.textTertiary }]}>
                   {timeLabel(edition.createdAt)}
@@ -132,7 +133,7 @@ export default function FeedScreen() {
                   Typography.bodyChat,
                   { color: palette.textSecondary, marginTop: 6, marginBottom: 10 },
                 ]}>
-                {edition.summaryBullets.map(plainText).join(' ')}
+                {restorePII(edition.summaryBullets.map(plainText).join(' '))}
               </Text>
               <TextButton label="追问 Muse" onPress={() => openChatWith(edition)} />
             </View>

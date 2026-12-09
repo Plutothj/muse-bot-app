@@ -10,6 +10,7 @@ import {
   SpecPage,
   useSpecPalette,
 } from '@/src/components/ui/spec';
+import { restorePII } from '@/src/ai/local/piiRedaction';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { Typography } from '@/src/theme/tokens';
 import type { ArtifactRef } from '@/src/types/muse';
@@ -73,8 +74,8 @@ export default function LibraryScreen() {
             <ListRow
               key={artifact.id}
               last={index === visible.length - 1}
-              title={artifact.title}
-              description={`${TYPE_LABEL[artifact.type]} · ${artifact.summary}`}
+              title={restorePII(artifact.title)}
+              description={`${TYPE_LABEL[artifact.type]} · ${restorePII(artifact.summary)}`}
               onPress={() => open(artifact)}
               right={<ChevronRight size={16} color={palette.textTertiary} />}
               titleStyle={{ fontWeight: '600' }}

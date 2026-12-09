@@ -30,6 +30,7 @@ import { useServerSpacesSync } from '@/src/services/useServerSpacesSync';
 import { startLocalFirst } from '@/src/services/localFirst';
 import { ShareIntentProvider } from 'expo-share-intent';
 import { useShareIntake } from '@/src/services/share/useShareIntake';
+import { useLocalNotificationL0 } from '@/src/services/notifications/useLocalNotificationL0';
 import { startStepAccumulator } from '@/src/services/context/MotionTracker';
 import { restoreGeofences } from '@/src/services/context/Geofencing';
 import { startLocationRefresh } from '@/src/services/context/locationRefresher';
@@ -248,6 +249,8 @@ function AppShell({ colorScheme }: { colorScheme: 'light' | 'dark' }) {
   // Watches the system share sheet; emits a context event and hands content
   // to the chat screen.
   useShareIntake();
+  // Drains the notification listener into the local L0 table while foregrounded.
+  useLocalNotificationL0();
   // Foreground step accumulation. Android cannot report steps retroactively,
   // so the daily total is built from these deltas.
   useEffect(() => startStepAccumulator(), []);

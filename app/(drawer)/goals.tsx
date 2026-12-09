@@ -9,6 +9,7 @@ import { useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
+import { restorePII } from '@/src/ai/local/piiRedaction';
 import {
   FieldLabel,
   PrimaryButton,
@@ -135,7 +136,7 @@ export default function GoalsScreen() {
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 }}>
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={[Typography.rowTitle, { color: palette.textPrimary, fontWeight: '600' }]}>
-                        {goal.title}
+                        {restorePII(goal.title)}
                       </Text>
                       <Text style={[Typography.caption, { color: palette.textSecondary, marginTop: 2 }]}>
                         {goal.scheduleLabel ?? statusLabel(goal)}

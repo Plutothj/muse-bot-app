@@ -2,6 +2,7 @@ import { useShareIntent } from 'expo-share-intent';
 import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 
+import { recognizeTextFromUri } from '@/src/services/device/nativeAgent';
 import { analyzeShared, type SharedAnalysis } from './shareAnalysis';
 import { useContextStore } from '@/src/store/useContextStore';
 
@@ -13,17 +14,44 @@ import { useContextStore } from '@/src/store/useContextStore';
  * should already know what it is. Classification happens locally, then the item
  * is handed to the chat as a queued message with a prefilled prompt.
  *
+ * Shared images get a local ML Kit OCR pass first. The OCR text is a *sidecar*,
+ * not a replacement for the image: text-heavy screenshots (receipts, tickets)
+ * can be sent as compact text, while charts, photos and UI screenshots keep the
+ * original image for multimodal understanding. The chat composer exposes the
+ * switch; nothing is uploaded until the user sends.
+ *
  * Also emits `input.screenshot_shared` as a context event so the proactive engine
  * and the memory extractor can see that the user fed something in.
  */
+
+export type SharedFile = {
+  uri: string;
+  name: string;
+  mimeType?: string;
+  kind: 'image' | 'file';
+};
 
 export type SharedIntake = {
   analysis: SharedAnalysis;
   text: string;
   fileUris: string[];
+  files: SharedFile[];
+  /** Local OCR result for an image share; never sent unless the route is `text`. */
+  ocrText?: string;
+  /** Which channel the composer should send by default. */
+  route?: 'text' | 'image';
   /** Stable id so the chat does not double-insert the same share. */
   intakeId: string;
 };
+
+/** OCR longer than this is truncated before it enters the chat prompt. */
+const MAX_OCR_PROMPT_CHARS = 8_000;
+/** A stalled OCR call must not hold the share intake hostage. */
+const OCR_TIMEOUT_MS = 6_000;
+/** Below this, OCR is too sparse to be more useful than the image itself. */
+const OCR_TEXT_DENSE_MIN_CHARS = 40;
+/** Kinds whose screenshots are text-heavy even when the OCR string is short. */
+const TEXT_DENSE_KINDS = new Set(['receipt', 'ticket', 'flight', 'document']);
 
 type Handler = (intake: SharedIntake) => void;
 
@@ -48,8 +76,22 @@ export function buildIntake(shareIntent: {
   type?: string | null;
   files?: Array<{ fileName?: string; mimeType?: string; path?: string; contentUri?: string }> | null;
 }): SharedIntake | null {
-  const files = shareIntent.files ?? [];
-  const firstFile = files[0];
+  const rawFiles = shareIntent.files ?? [];
+  const files: SharedFile[] = rawFiles
+    .map((file, index): SharedFile | null => {
+      const uri = (file.path ?? file.contentUri ?? '').trim();
+      if (!uri) return null;
+      const mimeType = file.mimeType ?? '';
+      const name = file.fileName ?? (mimeType.startsWith('image/') ? `图片 ${index + 1}` : `文件 ${index + 1}`);
+      return {
+        uri,
+        name,
+        mimeType: mimeType || undefined,
+        kind: mimeType.startsWith('image/') ? 'image' : 'file',
+      };
+    })
+    .filter((file): file is SharedFile => file !== null);
+  const firstFile = rawFiles[0];
   const text = (shareIntent.text ?? shareIntent.webUrl ?? '').trim();
   if (!text && files.length === 0) return null;
 
@@ -60,19 +102,60 @@ export function buildIntake(shareIntent: {
     type: shareIntent.type,
   });
 
-  const fileUris = files
-    .map((file) => file.path ?? file.contentUri ?? '')
-    .filter((uri): uri is string => Boolean(uri));
-
   return {
     analysis,
     text,
-    fileUris,
+    fileUris: files.map((file) => file.uri),
+    files,
     // Filename + type + text hash keeps repeated shares idempotent without
     // pulling in a crypto dependency.
     intakeId: `share-${Date.now()}-${(text + (firstFile?.fileName ?? '')).slice(0, 24).replace(/\W/g, '')}`,
   };
 }
+
+/**
+ * Runs local OCR on the first shared image and reclassifies the intake.
+ *
+ * The route is a default, not a verdict: `text` means the OCR text is compact
+ * and complete enough to send instead of the image, `image` means the visual
+ * content matters (chart, photo, UI) and the original should go to the
+ * multimodal model. The composer can flip either way.
+ */
+export async function enrichIntakeWithOcr(intake: SharedIntake): Promise<SharedIntake> {
+  const image = intake.files.find((file) => file.kind === 'image');
+  if (!image) return intake;
+
+  const ocr = await Promise.race([
+    recognizeTextFromUri(image.uri),
+    new Promise<{ ok: false; message: string }>((resolve) => {
+      setTimeout(() => resolve({ ok: false, message: '本地 OCR 超时' }), OCR_TIMEOUT_MS);
+    }),
+  ]);
+  const text = 'text' in ocr ? (ocr.text ?? '').trim() : '';
+  if (!ocr.ok || !text) return intake;
+
+  // Reclassify with the OCR text: an image that arrived as `image` may actually
+  // be a receipt, boarding pass or delivery notice.
+  const analysis = analyzeShared({
+    text,
+    fileName: image.name,
+    mimeType: image.mimeType,
+    type: 'media',
+  });
+  const route: 'text' | 'image' =
+    text.length >= OCR_TEXT_DENSE_MIN_CHARS || TEXT_DENSE_KINDS.has(analysis.kind)
+      ? 'text'
+      : 'image';
+
+  return {
+    ...intake,
+    analysis,
+    ocrText: text.slice(0, MAX_OCR_PROMPT_CHARS),
+    route,
+  };
+}
+
+export { OCR_TEXT_DENSE_MIN_CHARS, MAX_OCR_PROMPT_CHARS };
 
 /**
  * Watches for share intents. Mount once, inside ShareIntentProvider.
@@ -85,6 +168,8 @@ export function useShareIntake(): void {
     debug: false,
   });
   const handled = useRef<string | null>(null);
+  /** Newest share wins if two arrive while the first OCR is still running. */
+  const latestIntakeId = useRef<string | null>(null);
 
   useEffect(() => {
     if (Platform.OS === 'web' || !isReady || !hasShareIntent) return;
@@ -96,24 +181,35 @@ export function useShareIntake(): void {
     }
     if (handled.current === intake.intakeId) return;
     handled.current = intake.intakeId;
+    latestIntakeId.current = intake.intakeId;
 
-    // Semantic event: the cloud gate decides what to do with it, and the memory
-    // extractor can learn that this kind of share matters to the user.
-    useContextStore.getState().simulateScenario({
-      id: 'share-intake',
-      label: `分享：${intake.analysis.label}`,
-      group: '隐形入口',
-      eventType: 'input.screenshot_shared',
-      payload: {
-        kind: intake.analysis.kind,
-        label: intake.analysis.label,
-        entities: intake.analysis.entities,
-        hasFiles: intake.fileUris.length > 0,
-      },
-      snapshotDelta: {},
+    // OCR is local and may take a second on a large screenshot. Let the share
+    // intent stay pending until it returns; if a newer share arrives meanwhile,
+    // its id wins and this result is dropped.
+    void enrichIntakeWithOcr(intake).then((enriched) => {
+      if (latestIntakeId.current !== enriched.intakeId) return;
+
+      // Semantic event: the cloud gate decides what to do with it, and the memory
+      // extractor can learn that this kind of share matters to the user.
+      useContextStore.getState().simulateScenario({
+        id: 'share-intake',
+        label: `分享：${enriched.analysis.label}`,
+        group: '隐形入口',
+        eventType: 'input.screenshot_shared',
+        payload: {
+          kind: enriched.analysis.kind,
+          label: enriched.analysis.label,
+          entities: enriched.analysis.entities,
+          hasFiles: enriched.fileUris.length > 0,
+          hasOcr: Boolean(enriched.ocrText),
+          ocrChars: enriched.ocrText?.length ?? 0,
+          route: enriched.route ?? 'image',
+        },
+        snapshotDelta: {},
+      });
+
+      emitSharedIntake(enriched);
+      resetShareIntent();
     });
-
-    emitSharedIntake(intake);
-    resetShareIntent();
   }, [hasShareIntent, shareIntent, isReady, resetShareIntent]);
 }

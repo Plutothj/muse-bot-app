@@ -137,8 +137,12 @@ export interface LocalAIEngine {
 ## 6. 分阶段演进路线图（零干扰主线）
 
 - **Phase 1（极轻起步 · 零 LLM 体积）**：
-  - [ ] 落地 L0 通知/验证码/账单正则提取引擎 + 本地 PII 正则脱敏映射表。
-  - [ ] 集成 Android ML Kit 中文 OCR（~5MB），实现分享截图先本机转文字再按需发云端。
+  - [x] 落地 L0 通知/验证码/账单正则提取引擎 + 本地 PII 正则脱敏映射表。
+  - [x] 集成 Android ML Kit 中文 OCR（~5MB），实现分享截图先本机转文字再按需发云端。
+- **Phase 1 落地说明**：
+  - L0：`src/ai/local/l0Extractors.ts`；通知监听缓存 + 前台 `useLocalNotificationL0` 写入本地 `local_notifications` 表，原文不上传。
+  - PII：`src/ai/local/piiRedaction.ts`；聊天请求出口统一替换占位符，聊天/审批/工具结果在本机还原，设备工具参数在原生调用前还原。
+  - OCR：分享图片经 `recognizeTextFromUri` 本机识别，默认按“文字 / 原图”路由；原图走多模态图片 part。
 - **Phase 2（本地语义大脑 · ~60MB）**：
   - [ ] 通过 Feature Flag 接入 `react-native-executorch` 的 `useEmbeddings`，给本地 `expo-sqlite` 聊天与灵感库建立离线语义搜索（仅夜间充电增量补全）。
 - **Phase 3（端侧微 LLM 满血 · Wi-Fi 按需下载）**：

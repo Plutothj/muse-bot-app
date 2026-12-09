@@ -12,6 +12,7 @@ import {
   hairline,
   useSpecPalette,
 } from '@/src/components/ui/spec';
+import { restorePII } from '@/src/ai/local/piiRedaction';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { Typography } from '@/src/theme/tokens';
 import type { IdeaCard } from '@/src/types/muse';
@@ -119,7 +120,7 @@ export default function IdeasScreen() {
                   borderBottomWidth: index === ideas.length - 1 ? 0 : hairline,
                   borderBottomColor: palette.borderSubtle,
                 }}>
-                <Text style={[Typography.bodyChat, { color: palette.textPrimary }]}>{idea.title}</Text>
+                <Text style={[Typography.bodyChat, { color: palette.textPrimary }]}>{restorePII(idea.title)}</Text>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, gap: 12 }}>
                   <Text style={[Typography.caption, { color: palette.textTertiary, flex: 1 }]} numberOfLines={1}>
                     {timeLabel(idea)}
@@ -137,7 +138,7 @@ export default function IdeasScreen() {
 
       <UndoBar
         visible={Boolean(undoIdea)}
-        text={`已归档「${undoIdea?.title ?? ''}」`}
+        text={`已归档「${restorePII(undoIdea?.title ?? '')}」`}
         onUndo={() => {
           if (undoIdea) addIdea(undoIdea);
           setUndoIdea(null);

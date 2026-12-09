@@ -8,6 +8,7 @@ import { Alert, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 
 import { useColorScheme } from '@/components/useColorScheme';
+import { restorePII } from '@/src/ai/local/piiRedaction';
 import {
   FieldInput,
   IconButton,
@@ -137,7 +138,7 @@ export default function ArtifactViewerScreen() {
 
   const title = detail?.title ?? cached?.title ?? 'Artifact';
   const subtitle = detail?.summary ?? cached?.summary ?? '';
-  const body = detail?.htmlContent ?? '';
+  const body = restorePII(detail?.htmlContent ?? '');
   const hasFile = Boolean(detail?.fileUrl) && !body;
 
   const html = useMemo(

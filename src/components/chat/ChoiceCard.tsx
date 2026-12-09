@@ -4,6 +4,7 @@ import { AnimatePresence, MotiView } from 'moti';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { restorePII } from '@/src/ai/local/piiRedaction';
 import { FlatRadii, useFlatPalette } from '@/src/theme/flat';
 import type { ChoiceCardPayload, ChoiceCardOption } from '@/src/types/muse';
 
@@ -39,7 +40,7 @@ export function ChoiceCard({ card, onChoose, onFreeText }: Props) {
     const Icon = skipped ? SlidersHorizontal : CheckCircle2;
     const text =
       card.resolvedSummary ??
-      (skipped ? `已跳过 · ${card.title}` : `已选择 · ${card.title}`);
+      (skipped ? `已跳过 · ${restorePII(card.title)}` : `已选择 · ${restorePII(card.title)}`);
 
     return (
       <View
@@ -98,9 +99,9 @@ export function ChoiceCard({ card, onChoose, onFreeText }: Props) {
       animate={{ opacity: 1, translateY: 0 }}
       style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}
     >
-      <Text style={[styles.title, { color: palette.text }]}>{card.title}</Text>
+      <Text style={[styles.title, { color: palette.text }]}>{restorePII(card.title)}</Text>
       {card.subtitle ? (
-        <Text style={[styles.subtitle, { color: palette.textSecondary }]}>{card.subtitle}</Text>
+        <Text style={[styles.subtitle, { color: palette.textSecondary }]}>{restorePII(card.subtitle)}</Text>
       ) : null}
 
       <AnimatePresence>
@@ -125,7 +126,7 @@ export function ChoiceCard({ card, onChoose, onFreeText }: Props) {
                 <View style={styles.optionMain}>
                   <View style={styles.optionTitleRow}>
                     <Text style={[styles.optionLabel, { color: palette.text }]}>
-                      {option.label}
+                      {restorePII(option.label)}
                     </Text>
                     {option.badge ? (
                       <View style={[styles.badge, { backgroundColor: palette.primarySoft }]}>
@@ -140,7 +141,7 @@ export function ChoiceCard({ card, onChoose, onFreeText }: Props) {
                       numberOfLines={1}
                       style={[styles.optionDesc, { color: palette.textTertiary }]}
                     >
-                      {option.description}
+                      {restorePII(option.description)}
                     </Text>
                   ) : null}
                 </View>

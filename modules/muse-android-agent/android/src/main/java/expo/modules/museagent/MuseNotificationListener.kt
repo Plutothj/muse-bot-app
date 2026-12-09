@@ -19,8 +19,11 @@ data class ReplyActionHolder(val action: Notification.Action, val at: Long)
 class MuseNotificationListener : NotificationListenerService() {
   companion object {
     private const val TTL_MS = 30 * 60 * 1000L
+    private const val MAX_RECENT = 40
     private val pendingReplies = ConcurrentHashMap<String, ReplyActionHolder>()
     private val previews = ConcurrentHashMap<String, Map<String, Any?>>()
+    /** Every recent notification, replyable or not, for local L0 extraction. */
+    private val recent = ConcurrentHashMap<String, Map<String, Any?>>()
 
     /**
      * Application context captured when the service is created.
@@ -37,6 +40,40 @@ class MuseNotificationListener : NotificationListenerService() {
     }
 
     fun listReplyable(): List<Map<String, Any?>> = previews.values.toList()
+
+    /**
+     * Recent notifications, newest first. The payload stays in this process;
+     * the JS layer extracts L0 fields into local SQLite and never uploads the
+     * raw text.
+     */
+    fun listRecent(): List<Map<String, Any?>> =
+      recent.values.sortedByDescending { it["postedAt"] as? Long ?: 0L }
+
+    private fun rememberRecent(
+      key: String,
+      app: String,
+      title: String,
+      text: String,
+      postedAt: Long,
+    ) {
+      if (title.isBlank() && text.isBlank()) return
+      recent[key] = mapOf(
+        "key" to key,
+        "app" to app,
+        "title" to title,
+        "text" to text,
+        "postedAt" to postedAt,
+      )
+
+      val cutoff = System.currentTimeMillis() - TTL_MS
+      recent.entries.removeIf { (it.value["postedAt"] as? Long ?: 0L) < cutoff }
+      if (recent.size > MAX_RECENT) {
+        recent.entries
+          .sortedBy { it.value["postedAt"] as? Long ?: 0L }
+          .take(recent.size - MAX_RECENT)
+          .forEach { recent.remove(it.key) }
+      }
+    }
 
     fun reply(key: String, text: String): Boolean {
       val holder = pendingReplies[key] ?: return false
@@ -80,19 +117,28 @@ class MuseNotificationListener : NotificationListenerService() {
 
   override fun onNotificationPosted(sbn: StatusBarNotification) {
     val notification = sbn.notification ?: return
-    val actions = notification.actions ?: return
+    val key = sbn.key ?: return
+    val title = notification.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+    val text = notification.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
 
+    // Keep every notification for the local L0 extractor, including OTPs. This
+    // cache is process memory only; the raw text is never sent upstream.
+    rememberRecent(
+      key = key,
+      app = sbn.packageName ?: "",
+      title = title,
+      text = text ?: "",
+      postedAt = sbn.postTime,
+    )
+
+    val actions = notification.actions ?: return
     val replyAction = actions.firstOrNull { action ->
       action.remoteInputs?.isNotEmpty() == true
     } ?: return
 
-    val title = notification.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
-    val text = notification.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-
-    // Drop one-time codes entirely: never cached, never reported upstream.
+    // Drop one-time codes from the reply cache: they must never be auto-replied.
     if (matchesOtp(text)) return
 
-    val key = sbn.key ?: return
     pendingReplies[key] = ReplyActionHolder(replyAction, System.currentTimeMillis())
 
     previews[key] = mapOf(

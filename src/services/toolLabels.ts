@@ -29,14 +29,13 @@ const TOOL_LABELS: Record<string, string> = {
   web_search: '搜索网页',
   knowledge_search: '检索个人知识库',
   knowledge_read: '读取知识文档',
+  calculate: '计算数值',
 
   // Location / weather / itinerary.
   resolve_location: '解析位置',
   search_nearby_places: '搜索附近地点',
   estimate_route: '估算路线',
   local_weather: '读取本地天气',
-  'get-weather': '查询天气',
-  'fetch-weather': '查询天气',
   resolve_place: '解析地点',
   plan_leg: '规划路段',
   plan_trip: '规划行程',

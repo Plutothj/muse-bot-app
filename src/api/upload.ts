@@ -125,7 +125,7 @@ async function uploadBytes(input: {
     form.append('name', input.name);
     // The browser reports no upload progress on fetch; the chip simply shows
     // the completed state once the response arrives.
-    const response = await apiFetch<UploadResponse>('/v1/files', {
+    const response = await apiFetch<UploadResponse>('/uploads', {
       method: 'POST',
       body: form,
       timeoutMs: 120_000,
@@ -136,7 +136,7 @@ async function uploadBytes(input: {
 
   const file = new File(input.uri);
   const token = getAuthToken();
-  const result = await file.upload(`${API_BASE_URL}/v1/files`, {
+  const result = await file.upload(`${API_BASE_URL}/uploads`, {
     httpMethod: 'POST',
     uploadType: UploadType.MULTIPART,
     fieldName: 'file',

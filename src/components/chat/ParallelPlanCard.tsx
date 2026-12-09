@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
+import { restorePII } from '@/src/ai/local/piiRedaction';
 import { FlatRadii, useFlatPalette, type FlatColorScheme } from '@/src/theme/flat';
 import { MotionPresets } from '@/src/theme/motion';
 import type { ParallelPlanState, PlanTaskNode } from '@/src/types/muse';
@@ -57,11 +58,11 @@ function LaneRow({ task, palette }: { task: PlanTaskNode; palette: FlatColorSche
       </View>
       <View style={{ flex: 1 }}>
         <Text style={{ color: palette.text, fontSize: 12.5, fontWeight: '600' }} numberOfLines={1}>
-          {task.title}
+          {restorePII(task.title)}
         </Text>
         {task.progressText ? (
           <Text style={{ color: palette.textTertiary, fontSize: 11 }} numberOfLines={2}>
-            {task.progressText}
+            {restorePII(task.progressText)}
           </Text>
         ) : null}
       </View>
@@ -119,7 +120,7 @@ export function ParallelPlanCard({ plan }: { plan: ParallelPlanState }) {
       </Pressable>
 
       <Text style={{ color: palette.textSecondary, fontSize: 12, marginTop: 6 }} numberOfLines={2}>
-        {plan.goalSummary}
+        {restorePII(plan.goalSummary)}
       </Text>
 
       <AnimatePresence>

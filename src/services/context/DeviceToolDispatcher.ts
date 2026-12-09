@@ -39,9 +39,14 @@ import {
 } from '@/src/services/device/liveSensors';
 import { scheduleLocalReminder, speakBriefing } from '@/src/services/device/deviceActions';
 import { promptPermission } from '@/src/services/context/permissionPrompts';
+import { restorePIIValue } from '@/src/ai/local/piiRedaction';
 import { saveChecklist, toggleChecklistItem } from '@/src/db/checklists';
 
 export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{ ok: boolean; message: string }> {
+  // Cloud tool arguments carry placeholders, never the real phone number or
+  // contact name. Restore them here, at the last possible moment before native
+  // code runs. Local callers pass real values and are unaffected.
+  call = { ...call, args: restorePIIValue(call.args) };
   const store = useContextStore.getState();
 
   switch (call.tool) {

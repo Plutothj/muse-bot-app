@@ -39,6 +39,7 @@ import { ConfirmationMark } from '@/src/components/animations/ConfirmationMark';
 import { MarkdownBody } from '@/src/components/chat/MarkdownBody';
 import { speakBriefing } from '@/src/services/device/deviceActions';
 import { humanizeToolLabel } from '@/src/services/toolLabels';
+import { restorePII } from '@/src/ai/local/piiRedaction';
 import { ParallelPlanCard } from '@/src/components/chat/ParallelPlanCard';
 import { ChoiceCard } from '@/src/components/chat/ChoiceCard';
 import { InputCard } from '@/src/components/chat/InputCard';
@@ -513,11 +514,12 @@ const StreamingText = memo(function StreamingText({
   palette: FlatColorScheme;
   isFirstInGroup?: boolean;
 }) {
+  const display = restorePII(text);
   const blocks = useMemo(() => {
-    const parts = text.split('\n\n');
+    const parts = display.split('\n\n');
     const active = parts.pop() ?? '';
     return { stable: parts, active };
-  }, [text]);
+  }, [display]);
 
   return (
     <View
@@ -566,6 +568,7 @@ const PlainText = memo(function PlainText({
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [speakError, setSpeakError] = useState<string | null>(null);
+  const display = restorePII(text);
 
   return (
     <View
@@ -574,14 +577,14 @@ const PlainText = memo(function PlainText({
         { backgroundColor: palette.bubbleAgent },
         !isFirstInGroup && { borderTopLeftRadius: 6 },
       ]}>
-      <MarkdownBody text={text} palette={palette} />
+      <MarkdownBody text={display} palette={palette} />
       {/* Action bar sits inside the bubble so it never shifts the layout when
           it appears; a long reply is exactly when the user wants it. */}
       <View style={[styles.messageActions, { borderTopColor: palette.border }]}>
         <Pressable
           hitSlop={6}
           onPress={() => {
-            void Clipboard.setStringAsync(text);
+            void Clipboard.setStringAsync(display);
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
             setCopied(true);
             setTimeout(() => setCopied(false), 1500);
@@ -606,7 +609,7 @@ const PlainText = memo(function PlainText({
             setSpeaking(true);
             setSpeakError(null);
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            void speakBriefing(text)
+            void speakBriefing(display)
               .then((result) => {
                 if (!result.ok) setSpeakError(result.message);
               })
@@ -655,10 +658,12 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
   // reach the Text, and the Text was `flex: 1` inside a `flex-start` row whose
   // width is content-derived — so the label resolved to zero width and the pill
   // rendered as a dot and a chevron with nothing between them.
-  const summary = humanizeToolLabel(
-    message.content?.trim() ||
-      (lastStep ? lastStep.label : '') ||
-      (steps.length > 0 ? `${running ? '正在执行' : '已完成'} ${steps.length} 步` : '工具调用'),
+  const summary = restorePII(
+    humanizeToolLabel(
+      message.content?.trim() ||
+        (lastStep ? lastStep.label : '') ||
+        (steps.length > 0 ? `${running ? '正在执行' : '已完成'} ${steps.length} 步` : '工具调用'),
+    ),
   );
   // After merging repeated calls the pill can stand for several attempts; show
   // that as a suffix so a collapsed run is not mistaken for a single call.
@@ -724,7 +729,7 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
                 {step.status === 'done' ? '✓' : step.status === 'error' ? '✕' : '◌'}
               </Text>
               <Text style={{ color: palette.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
-                {humanizeToolLabel(step.label)}
+                {restorePII(humanizeToolLabel(step.label))}
               </Text>
               {step.durationMs !== undefined ? (
                 <Text style={{ color: palette.textTertiary, fontSize: 11 }}>
@@ -816,6 +821,14 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
   // Drives the whole visual tiering. The server enforces the same rule, so this
   // is presentation only — it cannot be trusted to be the guard.
   const highRisk = isHighRiskApproval(approval);
+  // Approval payloads may contain PII placeholders from the local shield; the
+  // user must see the real number/address they are approving.
+  const displayTitle = restorePII(approval.title);
+  const displayService = restorePII(approval.serviceName);
+  const displayDetails = approval.details.map((detail) => ({
+    label: restorePII(detail.label),
+    value: restorePII(detail.value),
+  }));
 
   function resolve(next: 'approved' | 'rejected') {
     // Optimistic lock: the first tap wins, so a double tap can never fire twice.
@@ -856,7 +869,7 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
         <Text
           numberOfLines={1}
           style={{ color: palette.text, fontSize: 13, fontWeight: '500', flex: 1 }}>
-          {approval.title}
+          {displayTitle}
         </Text>
         <Text
           style={{
@@ -881,7 +894,7 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
       ]}>
       <View style={styles.cardHeaderRow}>
         <ShieldAlert size={16} color={highRisk ? palette.warning : palette.textSecondary} />
-        <Text style={{ color: palette.text, fontSize: 15, fontWeight: '700', flex: 1 }}>{approval.title}</Text>
+        <Text style={{ color: palette.text, fontSize: 15, fontWeight: '700', flex: 1 }}>{displayTitle}</Text>
         <View
           style={[
             styles.tinyTag,
@@ -897,7 +910,7 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
           </Text>
         </View>
       </View>
-      <Text style={{ color: palette.textSecondary, fontSize: 12, marginTop: 2 }}>{approval.serviceName}</Text>
+      <Text style={{ color: palette.textSecondary, fontSize: 12, marginTop: 2 }}>{displayService}</Text>
 
       {highRisk ? (
         // Says out loud why this one is different, before the details table.
@@ -911,7 +924,7 @@ function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palett
       <View style={[styles.insetBlock, { backgroundColor: highRisk ? palette.warningSoft : palette.surfaceAlt }]}>
         {/* Full values, never truncated: a phone number cut with an ellipsis is
             exactly the detail the user needs in order to say no. */}
-        {approval.details.map((detail) => (
+        {displayDetails.map((detail) => (
           <View key={detail.label} style={styles.detailRow}>
             <Text style={{ color: palette.textSecondary, fontSize: 12.5 }}>{detail.label}</Text>
             <Text style={{ color: palette.text, fontSize: 12.5, fontWeight: '500', flexShrink: 1 }}>
@@ -1050,9 +1063,9 @@ function ArtifactCard({ artifact, palette }: { artifact: ArtifactRef; palette: F
         <LayoutDashboard size={17} color={palette.primary} />
       </View>
       <View style={{ flex: 1 }}>
-        <Text style={{ color: palette.text, fontSize: 14, fontWeight: '600' }}>{artifact.title}</Text>
+        <Text style={{ color: palette.text, fontSize: 14, fontWeight: '600' }}>{restorePII(artifact.title)}</Text>
         <Text style={{ color: palette.textSecondary, fontSize: 12, marginTop: 2 }} numberOfLines={1}>
-          {artifact.summary}
+          {restorePII(artifact.summary)}
         </Text>
       </View>
       <View style={[styles.openTag, { backgroundColor: palette.primarySoft }]}>
@@ -1140,14 +1153,14 @@ export function TranscriptRow({
     return (
       <View style={[styles.userRow, item.isFirstInGroup && styles.userRowFirst]}>
         <MessageMenu
-          item={{ id: item.id, role: 'user', text: item.text }}
+          item={{ id: item.id, role: 'user', text: restorePII(item.text) }}
           actions={actions}
           style={[
             styles.userBubble,
             { backgroundColor: palette.bubbleUser },
             item.isFirstInGroup === false && { borderTopRightRadius: 6 },
           ]}>
-          <Text style={{ color: palette.bubbleUserText, fontSize: 15.5, lineHeight: 23.5, includeFontPadding: false }}>{item.text}</Text>
+          <Text style={{ color: palette.bubbleUserText, fontSize: 15.5, lineHeight: 23.5, includeFontPadding: false }}>{restorePII(item.text)}</Text>
           {/* Images render as a grid; other files stay as chips. A single photo
               should reach the agent and the user's own memory of the turn as
               the image it was, not as a filename. */}
@@ -1188,7 +1201,7 @@ export function TranscriptRow({
           ✨ 主动提醒{item.source ? ` · ${item.source}` : ''}
         </Text>
         <View style={[styles.bubble, { backgroundColor: palette.bubbleAgent }]}>
-          <Text style={{ color: palette.bubbleAgentText, fontSize: 15.5, lineHeight: 23.5, includeFontPadding: false }}>{item.text}</Text>
+          <Text style={{ color: palette.bubbleAgentText, fontSize: 15.5, lineHeight: 23.5, includeFontPadding: false }}>{restorePII(item.text)}</Text>
         </View>
       </AgentRow>
     );
@@ -1198,7 +1211,7 @@ export function TranscriptRow({
     <AgentRow>
       {item.kind === 'agent-text' ? (
         <MessageMenu
-          item={{ id: item.id, role: 'agent', text: item.text }}
+          item={{ id: item.id, role: 'agent', text: restorePII(item.text) }}
           actions={actions}>
           {item.streaming ? (
             <StreamingText

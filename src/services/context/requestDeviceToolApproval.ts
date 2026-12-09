@@ -1,3 +1,4 @@
+import { restorePIIValue } from '@/src/ai/local/piiRedaction';
 import type { DeviceToolCallRequest } from '@/src/types/deviceTools';
 import type { ApprovalPayload } from '@/src/types/muse';
 import { useMuseStore } from '@/src/store/useMuseStore';
@@ -22,7 +23,9 @@ type ToolPresentation = {
 };
 
 function describeCall(call: DeviceToolCallRequest): ToolPresentation {
-  const args = call.args ?? {};
+  // The cloud only knows placeholders; the person approving must see the real
+  // number, address and contact name.
+  const args = restorePIIValue(call.args ?? {}) as Record<string, unknown>;
 
   switch (call.tool) {
     case 'device.reply_notification':

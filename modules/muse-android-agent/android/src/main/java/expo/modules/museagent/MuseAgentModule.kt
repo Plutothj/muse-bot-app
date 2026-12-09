@@ -21,6 +21,11 @@ class MuseAgentModule : Module() {
       MuseNotificationListener.listReplyable()
     }
 
+    /** Recent notifications for local L0 extraction; never uploaded as-is. */
+    AsyncFunction("listRecentNotifications") {
+      MuseNotificationListener.listRecent()
+    }
+
     AsyncFunction("replyToNotification") { key: String, text: String ->
       MuseNotificationListener.reply(key, text)
     }
@@ -74,6 +79,19 @@ class MuseAgentModule : Module() {
         return@AsyncFunction
       }
       ScreenshotOcr.recognize(context, latest.first, latest.second, promise)
+    }
+
+    /**
+     * OCRs an image handed over by the system share sheet. The share grant is
+     * enough to read the URI, so this works without photo-library permission.
+     */
+    AsyncFunction("recognizeTextFromUri") { uri: String, promise: Promise ->
+      val context = appContext.reactContext
+      if (context == null) {
+        promise.resolve(mapOf("ok" to false, "message" to "原生上下文不可用"))
+        return@AsyncFunction
+      }
+      ScreenshotOcr.recognizeUri(context, uri, promise)
     }
 
     AsyncFunction("runPhoneUseActions") { actions: List<Map<String, Any?>> ->
