@@ -83,7 +83,9 @@ export default function RootLayout() {
     // The task handler has to be registered once per process, before Android
     // asks for a render (which can happen before any screen mounts).
     registerWidgets();
-    registerApprovalCategory();
+    // Best-effort: a failure here must not surface as an unhandled rejection
+    // in a build where the notifications module is unavailable.
+    void registerApprovalCategory().catch(() => undefined);
     connectDeviceChannel();
 
     // Global JS error capture. Without this the diagnostics console only ever

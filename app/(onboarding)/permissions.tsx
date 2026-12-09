@@ -56,13 +56,15 @@ export default function PermissionsScreen() {
           const Location = await import('expo-location');
           await Location.requestForegroundPermissionsAsync();
         } else if (key === 'notifications') {
-          // Goes through the notifications module rather than the raw API:
-          // this is also what registers the push token with the cloud, and it
-          // had no caller at all before, so approvals could never reach the
-          // device in the background.
+          // Only the OS grant decides this switch. Push-token registration is
+          // best-effort: a deployment without FCM must not make the toggle look
+          // broken when the user has already allowed notifications.
           const { enableNotifications } = await import('@/src/notifications');
-          const token = await enableNotifications();
-          if (!token) return;
+          const result = await enableNotifications();
+          if (!result.granted) return;
+          if (result.pushError) {
+            console.warn('[onboarding] push registration skipped:', result.pushError);
+          }
         } else if (key === 'motion') {
           // Steps come from the activity/pedometer APIs; asking here means the
           // toggle reflects a real system grant instead of local state only.

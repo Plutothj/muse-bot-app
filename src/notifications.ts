@@ -1,6 +1,17 @@
 // Web placeholder: push notifications only exist on native devices.
-export async function enableNotifications(): Promise<string | null> {
-  return null;
+
+export type EnableNotificationsResult = {
+  granted: boolean;
+  token: string | null;
+  pushError?: string;
+};
+
+export async function enableNotifications(): Promise<EnableNotificationsResult> {
+  return { granted: false, token: null, pushError: 'Web 预览不支持系统通知' };
+}
+
+export async function hasNotificationPermission(): Promise<boolean> {
+  return false;
 }
 
 export async function registerApprovalCategory(): Promise<void> {}

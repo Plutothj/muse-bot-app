@@ -3,29 +3,107 @@ import { Platform } from 'react-native';
 
 import { apiFetch } from './api/http';
 
-export async function enableNotifications(): Promise<string | null> {
-  const current = await Device.getPermissionsAsync();
-  const permission = current.granted ? current : await Device.requestPermissionsAsync();
-  if (!permission.granted) return null;
+/**
+ * Enables local notifications and, when possible, cloud push.
+ *
+ * These are two different capabilities and must not be coupled:
+ *
+ *  - **Local notifications** only need POST_NOTIFICATIONS. Everything the agent
+ *    schedules on-device (approvals, reminders, live-task progress) works with
+ *    just that grant.
+ *  - **Cloud push** additionally needs an FCM setup (google-services.json or an
+ *    EAS project). `getDevicePushTokenAsync` *throws* when that is missing.
+ *
+ * The old version treated the second as part of the first: a missing FCM config
+ * made the whole call throw, the caller's catch swallowed it, and the onboarding
+ * switch snapped back to off even though the user had just granted permission.
+ * Now the token is best-effort and the result says which half succeeded.
+ */
+export type EnableNotificationsResult = {
+  /** POST_NOTIFICATIONS is granted; local notifications will work. */
+  granted: boolean;
+  /** Device push token, when FCM/EAS is configured. */
+  token: string | null;
+  /** Why the token is missing, for the settings row. */
+  pushError?: string;
+};
+
+export async function enableNotifications(): Promise<EnableNotificationsResult> {
+  try {
+    const current = await Device.getPermissionsAsync();
+    const permission = current.granted ? current : await Device.requestPermissionsAsync();
+    if (!permission.granted) return { granted: false, token: null };
+  } catch (error) {
+    return {
+      granted: false,
+      token: null,
+      pushError: error instanceof Error ? error.message : '无法请求通知权限',
+    };
+  }
 
   if (Platform.OS === 'android') {
+    // The channel matrix is created elsewhere; this legacy channel stays so any
+    // older scheduled notification still has somewhere to land.
     await Device.setNotificationChannelAsync('default', {
       name: 'Muse',
       importance: Device.AndroidImportance.MAX,
-    });
+    }).catch(() => undefined);
   }
 
-  const projectId = process.env.EXPO_PUBLIC_EAS_PROJECT_ID;
-  const token = projectId
-    ? (await Device.getExpoPushTokenAsync({ projectId })).data
-    : (await Device.getDevicePushTokenAsync()).data;
+  return { granted: true, ...(await registerPushToken()) };
+}
 
-  await apiFetch('/devices', {
-    method: 'POST',
-    body: { token, platform: Platform.OS },
-  });
+/**
+ * Best-effort token registration.
+ *
+ * Never throws: a missing FCM config is a deployment gap, not a reason to claim
+ * notifications are unavailable.
+ */
+async function registerPushToken(): Promise<{ token: string | null; pushError?: string }> {
+  let token: string | null = null;
+  try {
+    const projectId = process.env.EXPO_PUBLIC_EAS_PROJECT_ID;
+    token = projectId
+      ? (await Device.getExpoPushTokenAsync({ projectId })).data
+      : (await Device.getDevicePushTokenAsync()).data;
+  } catch (error) {
+    return {
+      token: null,
+      pushError:
+        error instanceof Error
+          ? error.message
+          : '未配置 FCM / EAS，云端推送不可用（本地通知仍正常）',
+    };
+  }
 
-  return token;
+  if (!token) return { token: null, pushError: '没有取得推送 token' };
+
+  try {
+    await apiFetch('/devices', {
+      method: 'POST',
+      body: { token, platform: Platform.OS },
+      timeoutMs: 8000,
+    });
+  } catch (error) {
+    // The token exists but the server did not accept it; keep it so a later
+    // retry can resend without asking the OS again.
+    return {
+      token,
+      pushError: error instanceof Error ? error.message : '无法把设备注册到云端',
+    };
+  }
+
+  return { token };
+}
+
+/** Whether the OS currently allows notifications. */
+export async function hasNotificationPermission(): Promise<boolean> {
+  try {
+    const current = await Device.getPermissionsAsync();
+    return current.granted;
+  } catch {
+    return false;
+  }
 }
 
 export async function registerApprovalCategory(): Promise<void> {
