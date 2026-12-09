@@ -95,6 +95,50 @@ function EyeMark({ geometry, smile }: { geometry: EyeGeometry; smile: boolean })
 }
 
 const AnimatedCircle = Reanimated.createAnimatedComponent(Circle);
+const AnimatedG = Reanimated.createAnimatedComponent(G);
+
+/**
+ * One eye, with its own UI-thread offset and openness.
+ *
+ * Uses an animated `G` so the geometry (which is computed in the 100×100
+ * viewBox space) can be shifted without re-rendering React: `translate` and
+ * `scale` are SVG presentation attributes, driven straight from shared values.
+ */
+function AnimatedEye({
+  geometry,
+  smile,
+  dx,
+  dy,
+  open,
+  unit,
+}: {
+  geometry: EyeGeometry;
+  smile: boolean;
+  dx: { value: number };
+  dy: { value: number };
+  open: { value: number };
+  unit: number;
+}) {
+  const animatedProps = useAnimatedProps(() => {
+    // Additive offset; a neutral state leaves it at 0. Clamped so a negative
+    // contribution cannot invert the eye (see eyeStyle for the same guard).
+    const scaleY = Math.max(0.08, 1 + open.value * 0.35);
+    return {
+      translateX: dx.value * unit,
+      translateY: dy.value * unit,
+      scale: scaleY,
+      // SVG scale is around the origin, so anchor it on the eye's own centre.
+      originX: geometry.cx,
+      originY: geometry.cy,
+    };
+  });
+
+  return (
+    <AnimatedG animatedProps={animatedProps}>
+      <EyeMark geometry={geometry} smile={smile} />
+    </AnimatedG>
+  );
+}
 
 /**
  * Spinning dashed arc for the working/thinking states.
@@ -124,8 +168,52 @@ function OrbitArc() {
   );
 }
 
-function SvgZzz({ x, y, opacity }: { x: number; y: number; opacity: number }) {
+/**
+ * Curling ribbon that orbits the sphere on 任务完成 (33).
+ *
+ * `body.ribbons` was declared in the emotion table but never rendered, so the
+ * table's description ("自旋甩彩带") described motion that did not exist. Two
+ * sine-modulated arcs give the impression of a ribbon spiralling around the
+ * ball; both run on the UI thread with the rest of the orb.
+ */
+function RibbonSwirl({ strength }: { strength: number }) {
+  const phase = useSharedValue(0);
+  useEffect(() => {
+    phase.value = withRepeat(withTiming(1, { duration: 2600, easing: REasing.linear }), -1, false);
+  }, [phase]);
+
+  const animProps = useAnimatedProps(() => ({
+    rotation: phase.value * 360,
+    originX: 50,
+    originY: 50,
+  }));
+
   return (
+    <AnimatedG animatedProps={animProps} opacity={strength}>
+      {/* Two offset arcs read as a ribbon rather than a plain ring. */}
+      <Path
+        d="M12 46 A40 40 0 0 1 88 40"
+        fill="none"
+        stroke="#FFFFFF"
+        strokeOpacity={0.7}
+        strokeWidth={3.2}
+        strokeLinecap="round"
+        strokeDasharray="30 150"
+      />
+      <Path
+        d="M88 56 A40 40 0 0 1 14 60"
+        fill="none"
+        stroke="#FFFFFF"
+        strokeOpacity={0.42}
+        strokeWidth={2.4}
+        strokeLinecap="round"
+        strokeDasharray="22 158"
+      />
+    </AnimatedG>
+  );
+}
+
+function SvgZzz({ x, y, opacity }: { x: number; y: number; opacity: number }) {  return (
     <G opacity={opacity}>
       <Path
         d={`M${x} ${y} h7 l-7 7 h7`}
@@ -222,6 +310,13 @@ export function MuseBall({
   const animPulse = useSharedValue(1);
   /** Per-eye "lighting up" contribution from `blink` anims (加载苏醒). */
   const animEyeOpen = useSharedValue(0);
+  /** Offsets for anims whose `target` is `left` / `right` (one eye at a time). */
+  const animLeftX = useSharedValue(0);
+  const animLeftY = useSharedValue(0);
+  const animLeftOpen = useSharedValue(0);
+  const animRightX = useSharedValue(0);
+  const animRightY = useSharedValue(0);
+  const animRightOpen = useSharedValue(0);
   /** 1 = open, ~0.06 = closed. */
   const blink = useSharedValue(1);
   /** Tap squash & stretch. */
@@ -282,20 +377,43 @@ export function MuseBall({
     let pulse = 1;
     /** Lighting-up value from `blink` anims (加载苏醒), applied per eye. */
     let eyeOpenBoost = 0;
+    /** Per-eye offsets for anims whose `target` is `left` / `right`. */
+    let leftX = 0;
+    let leftY = 0;
+    let leftOpen = 0;
+    let rightX = 0;
+    let rightY = 0;
+    let rightOpen = 0;
 
     for (const anim of anims) {
       const amp = anim.amp ?? 0;
       const phase = anim.phase ?? 0;
 
+      // `target` decides which layer an anim drives. It was never read, so the
+      // per-eye anims in 05 加载苏醒 / 20 困惑 / 36 联网加载 were applied to both
+      // eyes at once and their whole point (one eye at a time) was lost.
+      const target = anim.target ?? 'eyes';
+
+      // Resolved once per anim so the branches below stay readable. `dPulse` is
+      // a multiplier (1 = unchanged); `dScale` is an additive offset used by the
+      // `scale` prop.
+      let dx = 0;
+      let dy = 0;
+      let dRot = 0;
+      let dJitter = 0;
+      let dPulse = 1;
+      let dOpen = 0;
+
       if (anim.type === 'sine' || anim.type === 'scan') {
         const period = Math.max(0.2, (anim.period ?? 3000) / 1000);
         const wave = Math.sin((t / period) * Math.PI * 2 + phase) * amp;
-        if (anim.prop === 'lookX') x += wave;
-        else if (anim.prop === 'lookY') y += wave;
-        else if (anim.prop === 'y') y += wave;
-        else if (anim.prop === 'x') jitter += wave;
-        else if (anim.prop === 'rotate') rot += wave;
-        else if (anim.prop === 'scale') pulse += wave;
+        if (anim.prop === 'lookX') dx = wave;
+        else if (anim.prop === 'lookY') dy = wave;
+        else if (anim.prop === 'y') dy = wave;
+        else if (anim.prop === 'x') dJitter = wave;
+        else if (anim.prop === 'rotate') dRot = wave;
+        else if (anim.prop === 'scale') dPulse = 1 + wave;
+        else if (anim.prop === 'open') dOpen = wave;
       } else if (anim.type === 'glance') {
         // 待机放空 and 开心 both lead with a `glance`: hold on one side, then
         // swing to the other. It was simply missing from this switch, so the
@@ -305,34 +423,63 @@ export function MuseBall({
         // A smooth -1..1 hold curve: dwell at each extreme instead of sweeping
         // sinusoidally, which is what reads as "looking around".
         const raw = Math.sin((t / period) * Math.PI * 2 + phase);
-        const dwell = Math.sign(raw) * Math.pow(Math.abs(raw), 0.45);
-        if (anim.prop === 'lookX') x += dwell * amp;
-        else if (anim.prop === 'lookY') y += dwell * amp;
-        else if (anim.prop === 'x') jitter += dwell * amp;
-        else if (anim.prop === 'y') y += dwell * amp;
+        const dwell = Math.sign(raw) * Math.pow(Math.abs(raw), 0.45) * amp;
+        if (anim.prop === 'lookX') dx = dwell;
+        else if (anim.prop === 'lookY') dy = dwell;
+        else if (anim.prop === 'x') dJitter = dwell;
+        else if (anim.prop === 'y') dy = dwell;
       } else if (anim.type === 'jitter') {
         const speed = anim.speed ?? 8;
         // Two out-of-phase waves approximate a jitter without a random source.
         const wave = (Math.sin(t * speed) + Math.sin(t * speed * 1.7 + phase)) * 0.5 * amp;
-        if (anim.prop === 'x') jitter += wave;
-        else if (anim.prop === 'rotate') rot += wave;
-        else if (anim.prop === 'lookX') x += wave;
-        else if (anim.prop === 'lookY') y += wave;
+        // `decay` fades a jitter out over time — 07 抖动唤醒 and 34 出错 use it
+        // so the shake stops instead of buzzing forever. Unimplemented until
+        // now, which made those states twitch indefinitely.
+        const decayMs = anim.decay ?? 0;
+        const envelope = decayMs > 0 ? Math.max(0, 1 - (t * 1000) / decayMs) : 1;
+        const shaped = wave * envelope;
+        if (anim.prop === 'x') dJitter = shaped;
+        else if (anim.prop === 'rotate') dRot = shaped;
+        else if (anim.prop === 'lookX') dx = shaped;
+        else if (anim.prop === 'lookY') dy = shaped;
       } else if (anim.type === 'pulse') {
         const period = Math.max(0.2, (anim.period ?? 1000) / 1000);
-        pulse += Math.sin((t / period) * Math.PI * 2) * (anim.amp ?? 0.05);
+        dPulse = 1 + Math.sin((t / period) * Math.PI * 2) * (anim.amp ?? 0.05);
       } else if (anim.type === 'blink') {
-        // 加载苏醒 (05) lights the eyes up in an alternating rhythm. No state
-        // maps to 05 today, but leaving the branch out made the table's own
-        // vocabulary incomplete; `animEyeOpen` folds into the eye scale.
+        // 加载苏醒 (05) / 联网加载 (36) light the eyes up alternately. `phaseMs`
+        // offsets the second eye so the two never move together.
         const interval = Math.max(200, anim.interval ?? 1600) / 1000;
         const dur = Math.max(80, anim.dur ?? 700) / 1000;
         const offset = (anim.phaseMs ?? 0) / 1000;
         const local = ((t + offset) % interval) / dur;
         if (local <= 1 && anim.prop === 'open') {
           // 0 → 1 → 0 triangle: open, then close again.
-          eyeOpenBoost = Math.max(eyeOpenBoost, 1 - Math.abs(local * 2 - 1));
+          dOpen = 1 - Math.abs(local * 2 - 1);
         }
+      }
+
+      if (target === 'body') {
+        jitter += dJitter;
+        rot += dRot;
+        if (dy) y += dy;
+        if (dx) x += dx;
+        if (dPulse !== 1) pulse *= dPulse;
+      } else if (target === 'left') {
+        leftX += dx;
+        leftY += dy;
+        // Additive, not max: 15 疲惫 drives `open` through a sine whose negative
+        // half is the eyelid sinking, and clamping at 0 discarded it.
+        leftOpen += dOpen;
+      } else if (target === 'right') {
+        rightX += dx;
+        rightY += dy;
+        rightOpen += dOpen;
+      } else {
+        // `eyes`: both eyes move together, which is the default.
+        x += dx;
+        y += dy;
+        if (dPulse !== 1) pulse *= dPulse;
+        eyeOpenBoost += dOpen;
       }
     }
 
@@ -342,6 +489,12 @@ export function MuseBall({
     animJitterX.value = jitter;
     animPulse.value = pulse;
     animEyeOpen.value = eyeOpenBoost;
+    animLeftX.value = leftX;
+    animLeftY.value = leftY;
+    animLeftOpen.value = leftOpen;
+    animRightX.value = rightX;
+    animRightY.value = rightY;
+    animRightOpen.value = rightOpen;
   }, anims.length > 0);
 
   // --- random glance state machine ------------------------------------------
@@ -494,8 +647,10 @@ export function MuseBall({
     const squash = 1 - Math.min(0.12, Math.abs(x) * 0.012);
     const pulse = animPulse.value;
     // `blink` anims (加载苏醒) add a per-eye opening on top of the normal
-    // blink value; neutral states leave animEyeOpen at 0.
-    const open = Math.min(1.35, blink.value + animEyeOpen.value * 0.35);
+    // blink value; neutral states leave animEyeOpen at 0. Clamped at both ends:
+    // 15 疲惫 drives it negative (eyelids sinking) and a negative scaleY would
+    // flip the eye inside out.
+    const open = Math.max(0.06, Math.min(1.35, blink.value + animEyeOpen.value * 0.35));
     return {
       transform: [
         { translateX: x * unit },
@@ -565,15 +720,34 @@ export function MuseBall({
           {/* Agent working states: orbiting arc. The arc spins on the UI thread
               so 思考中 / 执行中 read as alive even when nothing else moves. */}
           {spec.body.orbit ? <OrbitArc /> : null}
+          {/* 33 任务完成: the ribbon the table describes. */}
+          {spec.body.ribbons ? <RibbonSwirl strength={spec.body.ribbons} /> : null}
         </Svg>
 
-        {/* Face layer: translated/squashed independently for the 3D turn. */}
+        {/* Face layer: translated/squashed independently for the 3D turn.
+            Each eye is its own view so anims whose `target` is `left` / `right`
+            can move one eye at a time (05 加载苏醒, 20 困惑, 36 联网加载). The
+            shared `eyeStyle` still drives the pair movement. */}
         <Reanimated.View
           pointerEvents="none"
           style={[StyleSheet.absoluteFill, eyeStyle]}>
           <Svg width="100%" height="100%" viewBox="0 0 100 100">
-            <EyeMark geometry={leftEye} smile={smile} />
-            <EyeMark geometry={rightEye} smile={smile} />
+            <AnimatedEye
+              geometry={leftEye}
+              smile={smile}
+              dx={animLeftX}
+              dy={animLeftY}
+              open={animLeftOpen}
+              unit={unit}
+            />
+            <AnimatedEye
+              geometry={rightEye}
+              smile={smile}
+              dx={animRightX}
+              dy={animRightY}
+              open={animRightOpen}
+              unit={unit}
+            />
           </Svg>
         </Reanimated.View>
       </Reanimated.View>
