@@ -14,6 +14,7 @@ import {
   hasAccessibilityEnabled,
   hasNotificationAccess,
   hasUsageAccess,
+  isIgnoringBatteryOptimizations,
   requestAssistantRole,
   startWakeWordListener,
   stopWakeWordListener,
@@ -31,6 +32,7 @@ type Status = {
   usage: boolean;
   location: boolean;
   backgroundLocation: boolean;
+  batteryExempt: boolean;
 };
 
 const ITEMS = [
@@ -63,6 +65,7 @@ export default function AndroidPermissionsScreen() {
     usage: false,
     location: false,
     backgroundLocation: false,
+    batteryExempt: false,
   });
   const [wake, setWake] = useState<{ running: boolean; hasModel: boolean; error?: string | null }>({
     running: false,
@@ -80,18 +83,27 @@ export default function AndroidPermissionsScreen() {
    */
   const refresh = useCallback(async () => {
     if (Platform.OS !== 'android') return;
-    const [accessibility, notifications, usage, location, background] = await Promise.all([
-      hasAccessibilityEnabled(),
-      hasNotificationAccess(),
-      hasUsageAccess(),
-      Location.getForegroundPermissionsAsync()
-        .then((result) => result.granted)
-        .catch(() => false),
-      Location.getBackgroundPermissionsAsync()
-        .then((result) => result.granted)
-        .catch(() => false),
-    ]);
-    setStatus({ accessibility, notifications, usage, location, backgroundLocation: background });
+    const [accessibility, notifications, usage, location, background, batteryExempt] =
+      await Promise.all([
+        hasAccessibilityEnabled(),
+        hasNotificationAccess(),
+        hasUsageAccess(),
+        Location.getForegroundPermissionsAsync()
+          .then((result) => result.granted)
+          .catch(() => false),
+        Location.getBackgroundPermissionsAsync()
+          .then((result) => result.granted)
+          .catch(() => false),
+        isIgnoringBatteryOptimizations(),
+      ]);
+    setStatus({
+      accessibility,
+      notifications,
+      usage,
+      location,
+      backgroundLocation: background,
+      batteryExempt,
+    });
     setWake(await getWakeWordState());
     setAssistantRole(await getAssistantRoleState());
   }, []);
@@ -153,11 +165,26 @@ export default function AndroidPermissionsScreen() {
         await refresh();
         return;
       }
-      // Battery optimisation: the direct request needs the package id too.
-      await IntentLauncher.startActivityAsync(
-        'android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
-        { data: `package:${APP_PACKAGE}` },
-      );
+      // Battery optimisation: the direct request needs the manifest permission
+      // as well as the package data URI. If the ROM refuses the dialog, fall
+      // back to the app details page instead of failing where the user cannot
+      // see it.
+      try {
+        await IntentLauncher.startActivityAsync(
+          'android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+          { data: `package:${APP_PACKAGE}` },
+        );
+      } catch {
+        await IntentLauncher.startActivityAsync(
+          'android.settings.APPLICATION_DETAILS_SETTINGS',
+          { data: `package:${APP_PACKAGE}` },
+        );
+        Alert.alert(
+          '请在应用详情中关闭电池优化',
+          '这个系统版本没有提供一键豁免对话框，请在「电池 → 不受限制」中手动关闭。',
+        );
+      }
+      await refresh();
     } catch (error) {
       // Now visible instead of silently doing nothing.
       Alert.alert(
@@ -181,7 +208,9 @@ export default function AndroidPermissionsScreen() {
               ? status.notifications
               : item.key === 'location'
                 ? status.backgroundLocation
-                : undefined;
+                : item.key === 'battery'
+                  ? status.batteryExempt
+                  : undefined;
         return (
           <Card key={item.key} className="border-border bg-card">
             <CardHeader>
@@ -256,9 +285,24 @@ export default function AndroidPermissionsScreen() {
           <Button
             variant={wake.running ? 'destructive' : 'secondary'}
             onPress={async () => {
-              if (wake.running) await stopWakeWordListener();
-              else await startWakeWordListener();
-              setWake(await getWakeWordState());
+              try {
+                if (wake.running) {
+                  await stopWakeWordListener();
+                } else {
+                  // Returns false when the microphone permission was denied;
+                  // the previous version flipped the switch anyway and only the
+                  // service-side error text hinted at why.
+                  const started = await startWakeWordListener();
+                  if (!started) {
+                    Alert.alert(
+                      '无法开启唤醒词',
+                      '需要麦克风权限，并且不能在与其他录音应用冲突时开启。请允许麦克风后重试。',
+                    );
+                  }
+                }
+              } finally {
+                setWake(await getWakeWordState());
+              }
             }}>
             <Text>{wake.running ? '关闭唤醒词' : '开启唤醒词'}</Text>
           </Button>
@@ -283,10 +327,18 @@ export default function AndroidPermissionsScreen() {
           <Button
             variant="secondary"
             onPress={async () => {
+              // The role dialog is async: `requestAssistantRole` resolves as soon
+              // as the intent is dispatched, so re-reading the state immediately
+              // always reported "未设置" even when the user accepted. Re-check on
+              // the next foreground instead of trusting the instant read.
               await requestAssistantRole();
               setAssistantRole(await getAssistantRoleState());
+              Alert.alert(
+                '在系统对话框中选择 Muse',
+                '如果列表里没有 Muse，请确认「设置 → 应用 → 默认应用 → 数字助理」中已选中 Muse。',
+              );
             }}>
-            <Text>设为默认助理</Text>
+            <Text>{assistantRole ? '重新设置默认助理' : '设为默认助理'}</Text>
           </Button>
         </CardContent>
       </Card>

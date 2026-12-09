@@ -191,6 +191,20 @@ class MuseAgentModule : Module() {
       )
     }
 
+    /**
+     * Whether Muse is exempt from battery optimisation.
+     *
+     * The settings screen had no way to read this, so even after the user
+     * granted the exemption the row showed nothing and looked like the button
+     * had failed.
+     */
+    AsyncFunction("isIgnoringBatteryOptimizations") {
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      val power = context.getSystemService(android.content.Context.POWER_SERVICE)
+        as? android.os.PowerManager ?: return@AsyncFunction false
+      power.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
     OnCreate {
       CallStateObserver.start(appContext.reactContext)
     }

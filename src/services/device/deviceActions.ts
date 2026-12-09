@@ -80,10 +80,21 @@ export async function speakBriefing(text: string): Promise<{ ok: boolean; messag
       body: JSON.stringify({ text: trimmed }),
     });
     if (!planResponse.ok) {
-      return { ok: false, message: `语音合成不可用 (${planResponse.status})` };
+      // 503 from the server means TTS is not configured; anything else is a
+      // transport problem. Both used to collapse into an invisible failure.
+      return {
+        ok: false,
+        message:
+          planResponse.status === 503
+            ? '语音合成未配置（服务端缺少 DEEPSEEK_API_KEY）'
+            : `语音合成不可用 (${planResponse.status})`,
+      };
     }
-    const plan = (await planResponse.json()) as { chunks?: number; asr?: boolean; tts?: boolean };
-    if (!plan.tts || !plan.chunks) return { ok: false, message: '服务端未启用语音合成' };
+    // The server's plan payload is `{ chunks, totalChars, chunkChars }`. It has
+    // never carried a `tts` flag, so the old `if (!plan.tts)` guard was always
+    // true and every "朗读" tap returned before a single audio request was made.
+    const plan = (await planResponse.json()) as { chunks?: number };
+    if (!plan.chunks) return { ok: false, message: '服务端没有可合成的文本' };
 
     await setAudioModeAsync({ playsInSilentMode: true });
 

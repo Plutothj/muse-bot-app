@@ -159,3 +159,61 @@ async function uploadBytes(input: {
   const parsed = result.body ? (JSON.parse(result.body) as UploadResponse) : ({} as UploadResponse);
   return parsed;
 }
+
+/**
+ * Uploads a recorded clip to the ASR endpoint and returns the transcript.
+ *
+ * The voice screen used to build a `FormData` and append a React-Native-shaped
+ * `{ uri, name, type }` object cast to `Blob`. `fetchWithAuth` goes through
+ * `expo/fetch`, whose FormData converter explicitly rejects a part that is
+ * neither a string nor a real Blob ("Unsupported FormDataPart implementation"),
+ * so every voice turn failed before the request left the device.
+ *
+ * Multipart is therefore built by the native uploader on device, exactly like
+ * attachment uploads. Web keeps the Blob path, where `File.upload` does not
+ * exist.
+ */
+export async function transcribeAudio(input: {
+  uri: string;
+  mimeType: string;
+  name?: string;
+}): Promise<{ text: string }> {
+  const fileName = input.name ?? 'clip.m4a';
+
+  if (Platform.OS === 'web') {
+    const form = new FormData();
+    const blob = await (await fetch(input.uri)).blob();
+    form.append('file', blob, fileName);
+    return apiFetch<{ text: string }>('/v1/asr', {
+      method: 'POST',
+      body: form,
+      timeoutMs: 120_000,
+    });
+  }
+
+  const file = new File(input.uri);
+  const token = getAuthToken();
+  const result = await file.upload(`${API_BASE_URL}/v1/asr`, {
+    httpMethod: 'POST',
+    uploadType: UploadType.MULTIPART,
+    fieldName: 'file',
+    mimeType: input.mimeType,
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  });
+
+  if (result.status < 200 || result.status >= 300) {
+    // The ASR route reports the reason in a JSON body; surface it rather than a
+    // bare status code, which is all the voice screen had before.
+    let detail = '';
+    try {
+      const parsed = result.body ? (JSON.parse(result.body) as { error?: string }) : null;
+      detail = parsed?.error ?? '';
+    } catch {
+      // Non-JSON error body; the status is the message.
+    }
+    throw new Error(detail || `语音识别失败 (${result.status})`);
+  }
+
+  const parsed = result.body ? (JSON.parse(result.body) as { text?: string }) : null;
+  return { text: parsed?.text ?? '' };
+}

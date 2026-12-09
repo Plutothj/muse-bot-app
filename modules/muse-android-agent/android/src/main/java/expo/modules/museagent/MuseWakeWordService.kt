@@ -48,14 +48,35 @@ class MuseWakeWordService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     createChannel()
     val notification = buildNotification()
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      startForeground(
-        NOTIFICATION_ID,
-        notification,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-      )
-    } else {
-      startForeground(NOTIFICATION_ID, notification)
+    // RECORD_AUDIO may not be granted yet. On Android 14+ startForeground()
+    // then throws SecurityException for the microphone type; uncaught, that
+    // kills the whole process and the tap reads as an app crash. Report the
+    // reason in state instead and stop the service cleanly.
+    val micGranted = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+      android.content.pm.PackageManager.PERMISSION_GRANTED
+    if (!micGranted) {
+      lastError = "缺少麦克风权限，无法监听唤醒词"
+      isRunning = false
+      stopSelf()
+      return START_NOT_STICKY
+    }
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        startForeground(
+          NOTIFICATION_ID,
+          notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+        )
+      } else {
+        startForeground(NOTIFICATION_ID, notification)
+      }
+    } catch (error: Throwable) {
+      // Some ROMs refuse the microphone FGS type outright (background start
+      // restrictions, or a revoked-in-flight permission). Never let it escape.
+      lastError = error.message ?: "无法启动唤醒词前台服务"
+      isRunning = false
+      stopSelf()
+      return START_NOT_STICKY
     }
 
     if (!running) {

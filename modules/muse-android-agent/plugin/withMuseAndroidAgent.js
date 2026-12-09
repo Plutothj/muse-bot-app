@@ -39,6 +39,10 @@ const PERMISSIONS = [
   // NFC tag routines (sleep, desk, car).
   'android.permission.NFC',
   // Post-call suggestion reads the name from contacts.
+  // Battery optimisation exemption: without this declared, the
+  // ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS intent resolves to no activity
+  // and the "忽略电池优化" button silently does nothing.
+  'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
 ];
 
 const withMuseAndroidAgent = (config) =>
@@ -176,6 +180,10 @@ const withMuseAndroidAgent = (config) =>
 
     // Default digital assistant role. Android requires the interaction service
     // plus its session service to appear under Default apps → Digital assistant.
+    // The `<intent-filter>` for android.service.voice.VoiceInteractionService is
+    // what makes the service discoverable as a ROLE_ASSISTANT candidate; without
+    // it the role dialog lists no Muse at all, so requesting the role silently
+    // did nothing.
     if (!hasService('expo.modules.museagent.MuseVoiceInteractionService')) {
       app.service.push({
         $: {
@@ -183,6 +191,13 @@ const withMuseAndroidAgent = (config) =>
           'android:exported': 'true',
           'android:permission': 'android.permission.BIND_VOICE_INTERACTION',
         },
+        'intent-filter': [
+          {
+            action: [
+              { $: { 'android:name': 'android.service.voice.VoiceInteractionService' } },
+            ],
+          },
+        ],
         'meta-data': [
           { $: { 'android:name': 'android.voice_interaction', 'android:resource': '@xml/muse_voice_interaction' } },
         ],
@@ -195,6 +210,23 @@ const withMuseAndroidAgent = (config) =>
           'android:exported': 'false',
           'android:permission': 'android.permission.BIND_VOICE_INTERACTION',
         },
+      });
+    }
+    // Referenced by android:recognitionService in muse_voice_interaction.xml.
+    if (!hasService('expo.modules.museagent.MuseRecognitionService')) {
+      app.service.push({
+        $: {
+          'android:name': 'expo.modules.museagent.MuseRecognitionService',
+          'android:exported': 'true',
+          'android:permission': 'android.permission.BIND_SPEECH_RECOGNITION_SERVICE',
+        },
+        'intent-filter': [
+          {
+            action: [
+              { $: { 'android:name': 'android.speech.RecognitionService' } },
+            ],
+          },
+        ],
       });
     }
 

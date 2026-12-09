@@ -19,7 +19,13 @@ import {
   replyToNotification,
   runPhoneUseActions,
 } from '@/src/services/device/nativeAgent';
-import { getPreciseLocation, readHealthSummary } from '@/src/services/device/liveSensors';
+import {
+  describeDeviceStatus,
+  getPreciseLocation,
+  readCurrentCity,
+  readDeviceStatus,
+  readHealthSummary,
+} from '@/src/services/device/liveSensors';
 import { scheduleLocalReminder, speakBriefing } from '@/src/services/device/deviceActions';
 import { saveChecklist, toggleChecklistItem } from '@/src/db/checklists';
 
@@ -27,6 +33,21 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
   const store = useContextStore.getState();
 
   switch (call.tool) {
+    case 'device.get_device_status': {
+      // Battery / charging / model read at call time. Answering "how much
+      // battery" from the snapshot meant quoting a number that could be an hour
+      // old, which reads as the agent lying about a phone that is plugged in.
+      const status = await readDeviceStatus();
+      return { ok: true, message: describeDeviceStatus(status) };
+    }
+    case 'device.get_current_city': {
+      const place = await readCurrentCity();
+      if (!place) {
+        return { ok: false, message: '当前位置不可用（未授权定位或反向地理编码失败）' };
+      }
+      const label = [place.city, place.district, place.placeName].filter(Boolean).join(' · ');
+      return { ok: true, message: label || place.address || '未知位置' };
+    }
     case 'device.get_precise_location': {
       // Reads the GPS right now; the cached snapshot can be minutes old and the
       // agent asks for "precise" when it actually needs a fix.

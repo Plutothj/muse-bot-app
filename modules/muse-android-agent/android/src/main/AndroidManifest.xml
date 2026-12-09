@@ -15,6 +15,12 @@
     android:name="android.permission.PACKAGE_USAGE_STATS"
     tools:ignore="ProtectedPermissions" />
 
+  <!-- Required for the "忽略电池优化" button. Without this declaration the
+       REQUEST_IGNORE_BATTERY_OPTIMIZATIONS intent resolves to no activity, so
+       tapping the button did nothing at all (and did not throw, so the catch
+       that shows a fallback alert never ran either). -->
+  <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
   <application>
     <!-- Accessibility + notification-listener services are injected by the
          withMuseAndroidAgent config plugin so the merged manifest stays the

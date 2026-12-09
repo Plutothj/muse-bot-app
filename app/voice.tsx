@@ -14,7 +14,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 
-import { API_BASE_URL, fetchWithAuth } from '@/src/api/http';
+import { fetchWithAuth } from '@/src/api/http';
+import { transcribeAudio } from '@/src/api/upload';
 import { useMuseChat } from '@/src/services/useMuseChat';
 
 /**
@@ -158,20 +159,17 @@ export default function VoiceScreen() {
         const uri = recorder.uri;
         if (!uri) throw new Error('没有录到音频');
 
-        const form = new FormData();
-        form.append('file', {
+        // `RecordingPresets.HIGH_QUALITY` records AAC in an `.m4a` container.
+        // Building a FormData with `{ uri, name, type }` here used to fail inside
+        // expo/fetch's converter ("Unsupported FormDataPart implementation"),
+        // and the old `clip.wav` / `audio/wav` labels described a format the
+        // recorder never produced.
+        const { text: recognized } = await transcribeAudio({
           uri,
-          name: 'clip.wav',
-          type: 'audio/wav',
-        } as unknown as Blob);
-
-        const response = await fetchWithAuth('/v1/asr', { method: 'POST', body: form });
-        if (!response.ok) {
-          const detail = (await response.json().catch(() => ({}))) as { error?: string };
-          throw new Error(detail.error ?? `ASR ${response.status}`);
-        }
-        const data = (await response.json()) as { text?: string };
-        const said = (data.text ?? '').trim();
+          name: 'clip.m4a',
+          mimeType: 'audio/m4a',
+        });
+        const said = recognized.trim();
         if (!said) {
           setPhase('idle');
           return;

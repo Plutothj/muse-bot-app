@@ -33,9 +33,12 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
   ]);
 
   if (batteryResult.status === 'fulfilled') {
+    const level = batteryResult.value.batteryLevel;
     patch.device = {
       ...state.snapshot.device,
-      batteryLevel: batteryResult.value.batteryLevel ?? state.snapshot.device.batteryLevel,
+      // `-1` means the platform could not read a level; keep whatever we had
+      // rather than storing a negative percentage.
+      ...(typeof level === 'number' && level >= 0 ? { batteryLevel: level } : {}),
       isCharging: batteryResult.value.batteryState === Battery.BatteryState.CHARGING,
       lowPowerMode: batteryResult.value.lowPowerMode ?? false,
     };
@@ -159,7 +162,11 @@ export async function syncDeviceSnapshot(): Promise<SensorSyncResult> {
   return {
     ok: true,
     patch,
-    message: `电量 ${Math.round((snapshot.device.batteryLevel ?? 0) * 100)}% · ${snapshot.device.networkType} · 运动 ${snapshot.motion?.currentActivity ?? 'unknown'} · ${snapshot.motion?.todaySteps ?? 0} 步`,
+    message: `电量 ${
+      snapshot.device.batteryLevel === undefined
+        ? '未知'
+        : `${Math.round(snapshot.device.batteryLevel * 100)}%`
+    } · ${snapshot.device.networkType} · 运动 ${snapshot.motion?.currentActivity ?? 'unknown'} · ${snapshot.motion?.todaySteps ?? 0} 步`,
   };
 }
 

@@ -337,6 +337,7 @@ const PlainText = memo(function PlainText({
 }) {
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [speakError, setSpeakError] = useState<string | null>(null);
 
   return (
     <View
@@ -371,21 +372,37 @@ const PlainText = memo(function PlainText({
           hitSlop={6}
           disabled={speaking}
           onPress={() => {
-            // Same backend TTS the voice screen uses; failure is reported by
-            // the button returning to its idle state.
+            // Same backend TTS the voice screen uses. A failure used to be
+            // swallowed, so an unconfigured server looked like a dead button;
+            // surface the reason on the label instead.
             setSpeaking(true);
+            setSpeakError(null);
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
             void speakBriefing(text)
-              .catch(() => undefined)
+              .then((result) => {
+                if (!result.ok) setSpeakError(result.message);
+              })
+              .catch((error: unknown) => {
+                setSpeakError(error instanceof Error ? error.message : '朗读失败');
+              })
               .finally(() => setSpeaking(false));
           }}
           style={styles.messageAction}>
           <Volume2 size={12} color={speaking ? palette.primary : palette.textSecondary} />
-          <Text style={{ color: speaking ? palette.primary : palette.textSecondary, fontSize: 11 }}>
-            {speaking ? '朗读中…' : '朗读'}
+          <Text
+            style={{
+              color: speaking ? palette.primary : palette.textSecondary,
+              fontSize: 11,
+            }}>
+            {speaking ? '朗读中…' : speakError ? '朗读失败' : '朗读'}
           </Text>
         </Pressable>
       </View>
+      {speakError ? (
+        <Text style={{ color: palette.danger, fontSize: 10.5, marginTop: 2 }} numberOfLines={2}>
+          {speakError}
+        </Text>
+      ) : null}
     </View>
   );
 });
@@ -394,11 +411,16 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
   const [expanded, setExpanded] = useState(false);
   const steps = message.toolSteps ?? [];
   const running = steps.some((step) => step.status === 'running');
+  const lastStep = steps[steps.length - 1];
 
-  // An empty summary rendered as a hollow capsule with just a dot and a
-  // chevron, which reads as a bug. Fall back to a step count.
+  // Collapsed label priority: an explicit summary, else the step being run,
+  // else the count. The old fallback chain still allowed an empty string to
+  // reach the Text, and the Text was `flex: 1` inside a `flex-start` row whose
+  // width is content-derived — so the label resolved to zero width and the pill
+  // rendered as a dot and a chevron with nothing between them.
   const summary =
     message.content?.trim() ||
+    (lastStep ? lastStep.label : '') ||
     (steps.length > 0 ? `${running ? '正在执行' : '已完成'} ${steps.length} 步` : '工具调用');
 
   return (
@@ -419,7 +441,12 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
       ]}>
       <View style={styles.pillRow}>
         <View style={[styles.statusDot, { backgroundColor: running ? palette.warning : palette.success }]} />
-        <Text style={{ color: palette.textSecondary, fontSize: 12.5, flex: 1 }}>{summary}</Text>
+        <Text
+          style={{ color: palette.textSecondary, fontSize: 12.5, flexShrink: 1 }}
+          numberOfLines={expanded ? undefined : 1}
+          ellipsizeMode="tail">
+          {summary}
+        </Text>
         <MotiView animate={{ rotate: expanded ? '180deg' : '0deg' }} transition={MotionPresets.springSmooth}>
           <ChevronDown size={14} color={palette.textTertiary} />
         </MotiView>

@@ -354,8 +354,11 @@ export default function SensingScreen() {
             {snapshot.motion?.currentActivity ?? 'unknown'} · 步数 {snapshot.motion?.todaySteps ?? 0}
           </Text>
           <Text className="text-xs text-muted-foreground">
-            电量 {Math.round((snapshot.device.batteryLevel ?? 0) * 100)}% · 网络{' '}
-            {snapshot.device.networkType} · 最近决策 {decisions[0]?.tier ?? '—'}
+            电量{' '}
+            {snapshot.device.batteryLevel === undefined
+              ? '未知'
+              : `${Math.round(snapshot.device.batteryLevel * 100)}%`}{' '}
+            · 网络 {snapshot.device.networkType} · 最近决策 {decisions[0]?.tier ?? '—'}
           </Text>
         </CardContent>
       </Card>

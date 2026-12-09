@@ -37,7 +37,12 @@ export interface LiveContextSnapshot {
     photoUri?: string;
   };
   device: {
-    batteryLevel: number;
+    /**
+     * Absent until a real battery read happens. It must stay optional: a
+     * placeholder here was pushed to the cloud as if measured and the agent
+     * confidently reported the wrong number.
+     */
+    batteryLevel?: number;
     isCharging: boolean;
     lowPowerMode: boolean;
     networkType: 'wifi' | 'cellular' | 'offline';

@@ -1,6 +1,10 @@
+import * as Battery from 'expo-battery';
+import * as Device from 'expo-device';
 import * as Location from 'expo-location';
+import * as Network from 'expo-network';
 
 import { readHealthConnect } from '@/src/services/device/nativeAgent';
+import { resolveLocation } from '@/src/services/context/amapClient';
 import { useContextStore } from '@/src/store/useContextStore';
 
 /**
@@ -51,6 +55,107 @@ export type HealthSummary = {
   /** True when no health provider is connected, so the caller can say so. */
   unavailable?: boolean;
 };
+
+/**
+ * Live device status.
+ *
+ * The cloud agent holds only the context snapshot it was last pushed, and that
+ * snapshot is deliberately refreshed on a slow, power-aware cadence. Asked "how
+ * much battery do I have", reading the snapshot meant answering with minutes-old
+ * (or placeholder) numbers — the phone was at 90% and plugged in while the
+ * answer said 80%. This reads the hardware at call time.
+ */
+export type DeviceStatus = {
+  batteryLevel: number | null;
+  isCharging: boolean | null;
+  lowPowerMode: boolean | null;
+  model: string | null;
+  manufacturer: string | null;
+  osName: string | null;
+  osVersion: string | null;
+  networkType: string | null;
+};
+
+export async function readDeviceStatus(): Promise<DeviceStatus> {
+  const [power, network] = await Promise.all([
+    Battery.getPowerStateAsync().catch(() => null),
+    Network.getNetworkStateAsync().catch(() => null),
+  ]);
+
+  // `Battery.getPowerStateAsync` returns a level in 0..1 on both platforms.
+  const level = power?.batteryLevel;
+  const networkType =
+    network?.type === Network.NetworkStateType.WIFI
+      ? 'wifi'
+      : network?.type === Network.NetworkStateType.CELLULAR
+        ? 'cellular'
+        : network?.isConnected
+          ? 'unknown'
+          : 'offline';
+
+  return {
+    batteryLevel: typeof level === 'number' && level >= 0 ? level : null,
+    isCharging: power ? power.batteryState === Battery.BatteryState.CHARGING : null,
+    lowPowerMode: power?.lowPowerMode ?? null,
+    model: Device.modelName ?? null,
+    manufacturer: Device.manufacturer ?? null,
+    osName: Device.osName ?? null,
+    osVersion: Device.osVersion ?? null,
+    networkType,
+  };
+}
+
+/** Formats a status reading as one line the agent can quote verbatim. */
+export function describeDeviceStatus(status: DeviceStatus): string {
+  const parts: string[] = [];
+  if (status.batteryLevel !== null) {
+    parts.push(
+      `电量 ${Math.round(status.batteryLevel * 100)}%${status.isCharging ? '（充电中）' : ''}`,
+    );
+  }
+  if (status.lowPowerMode) parts.push('已开启省电模式');
+  const deviceName = [status.manufacturer, status.model].filter(Boolean).join(' ');
+  if (deviceName) parts.push(deviceName);
+  if (status.osName) parts.push(`${status.osName} ${status.osVersion ?? ''}`.trim());
+  if (status.networkType) parts.push(status.networkType);
+  return parts.length ? parts.join(' · ') : '设备信息不可用';
+}
+
+/**
+ * Current city/district, resolved live.
+ *
+ * Deliberately does not read the snapshot: a stale or placeholder city is what
+ * made the agent keep insisting the user was in Beijing after they moved and
+ * deleted that place.
+ */
+export async function readCurrentCity(): Promise<{
+  city?: string;
+  district?: string;
+  address?: string;
+  placeName?: string;
+} | null> {
+  try {
+    const permission = await Location.getForegroundPermissionsAsync();
+    if (!permission.granted) return null;
+    const position = await Location.getCurrentPositionAsync({
+      accuracy: Location.Accuracy.Balanced,
+    });
+    const resolved = await resolveLocation({
+      lat: position.coords.latitude,
+      lng: position.coords.longitude,
+    });
+    if (!resolved?.found) return null;
+    return {
+      city: resolved.city,
+      district: resolved.district,
+      address: resolved.address,
+      placeName: resolved.poiName,
+    };
+  } catch (error) {
+    console.warn('[device] current city failed', error);
+    return null;
+  }
+}
 
 /**
  * Health summary.

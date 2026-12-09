@@ -5,8 +5,14 @@
   Android reads this to decide what the assistant can do when invoked from the
   power button / gesture navigation. The session itself only launches the app's
   voice screen — the recording → ASR → chat → TTS loop lives there.
+
+  `recognitionService` is required by the platform attrs, and Android 12+
+  silently resets an assistant whose config omits it. Its absence is why Muse
+  never appeared in the system assistant chooser, so "设为默认助理" opened a
+  chooser with nothing in it.
 -->
 <voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:sessionService="expo.modules.museagent.MuseVoiceSessionService"
+    android:recognitionService="expo.modules.museagent.MuseRecognitionService"
     android:supportsAssist="true"
     android:supportsLaunchVoiceAssistFromKeyguard="false" />

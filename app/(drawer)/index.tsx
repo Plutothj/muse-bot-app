@@ -7,7 +7,7 @@ import { Redirect, router, useNavigation } from 'expo-router';
 import { AnimatePresence, MotiView } from 'moti';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { KeyboardStickyView } from 'react-native-keyboard-controller';
+import { KeyboardAvoidingView, KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ActivitySheet } from '@/src/components/ActivitySheet';
@@ -505,7 +505,17 @@ export default function ChatScreen() {
       {/* Wrapping the transcript in BlurTargetView is what lets the composer's
           BlurView actually sample the scrolling content underneath it on
           Android. Without this ref expo-blur falls back to no blur.
-          `box-none` keeps the wrapper from swallowing taps meant for cards. */}
+          `box-none` keeps the wrapper from swallowing taps meant for cards.
+
+          Under edge-to-edge the window no longer resizes for the IME, so
+          `adjustResize` on MainActivity is a no-op and only the composer moved
+          (KeyboardStickyView). The transcript therefore kept its full height and
+          its lower messages sat behind the keyboard. This view shrinks with the
+          keyboard so the list viewport ends where the composer begins. */}
+      <KeyboardAvoidingView
+        style={styles.list}
+        behavior="height"
+        automaticOffset>
       <BlurTargetView ref={blurTargetRef} style={styles.list} pointerEvents="box-none">
       {Platform.OS === 'web' ? (
         <ScrollView
@@ -544,6 +554,7 @@ export default function ChatScreen() {
         />
       )}
       </BlurTargetView>
+      </KeyboardAvoidingView>
 
       {uploadError ? (
         <Pressable

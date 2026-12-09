@@ -1,16 +1,25 @@
 import type { ContextEventEnvelope, LiveContextSnapshot, QuietHours } from '@/src/types/context';
 
+/**
+ * Seed snapshot used only until the first real sensor sync lands.
+ *
+ * Every field here must be *absent*, not a plausible-looking placeholder. The
+ * seed previously carried `city: '北京'` and `batteryLevel: 0.68`, and because
+ * the snapshot is what gets pushed to the cloud, the agent repeated that fake
+ * city (long after the user left Beijing) and that fake 68% battery (while the
+ * phone was at 90% and charging) as if it had measured them. `undefined` lets
+ * the agent say "not known yet", which is the truth.
+ */
 export const defaultSnapshot: LiveContextSnapshot = {
   updatedAt: new Date().toISOString(),
-  timezone: 'Asia/Shanghai',
-  location: { precision: 'city', city: '北京', placeTag: 'unknown', isMoving: false },
-  motion: { currentActivity: 'stationary', activityConfidence: 'medium', todaySteps: 0, sedentaryMinutes: 0 },
+  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'Asia/Shanghai',
+  location: { precision: 'city', placeTag: 'unknown', isMoving: false },
+  motion: { currentActivity: 'unknown', activityConfidence: 'low', todaySteps: 0, sedentaryMinutes: 0 },
   health: { readinessLevel: 'normal' },
   device: {
-    batteryLevel: 0.68,
     isCharging: false,
     lowPowerMode: false,
-    networkType: 'wifi',
+    networkType: 'offline',
     appState: 'active',
     audioOutput: 'unknown',
   },

@@ -1,4 +1,12 @@
 export type DeviceToolName =
+  // Live device read: battery, charging, model, OS. The cloud only sees the
+  // last snapshot it was pushed, so "how much battery do I have" and "what
+  // phone is this" have to hit the hardware directly.
+  | 'device.get_device_status'
+  // Reverse-geocoded city/district read right now. The snapshot's city goes
+  // stale (and starts as a placeholder), so a location question must not be
+  // answered from it.
+  | 'device.get_current_city'
   | 'device.get_precise_location'
   | 'device.read_health_summary'
   | 'device.schedule_local_reminder'

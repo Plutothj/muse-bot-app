@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { requestRecordingPermissionsAsync } from 'expo-audio';
 
 /**
  * Bridge to the optional native module `muse-android-agent`.
@@ -41,6 +42,7 @@ type NativeAgent = {
   }>;
   getCallState?: () => Promise<{ inCall: boolean; ringing: boolean; lastCallEndedAt: number }>;
   getLastCallPeer?: () => Promise<{ peer: string | null; known: boolean }>;
+  isIgnoringBatteryOptimizations?: () => Promise<boolean>;
   startForegroundService?: (title?: string, text?: string) => Promise<boolean>;
   stopForegroundService?: () => Promise<boolean>;
   isForegroundServiceRunning?: () => Promise<boolean>;
@@ -252,6 +254,18 @@ export async function getWakeWordState(): Promise<WakeWordState> {
 export async function startWakeWordListener(): Promise<boolean> {
   const agent = loadNativeAgent();
   if (!agent?.startWakeWord) return false;
+
+  // Android 14+ throws SecurityException from startForeground() when the
+  // microphone type is requested without RECORD_AUDIO. That throw happens on
+  // the service side, outside this try/catch, so the process was killed and the
+  // screen looked like it "crashed on tap". Ask for the grant first.
+  try {
+    const permission = await requestRecordingPermissionsAsync();
+    if (!permission.granted) return false;
+  } catch {
+    return false;
+  }
+
   try {
     return await agent.startWakeWord();
   } catch {
@@ -305,6 +319,22 @@ export async function getAssistantRoleState(): Promise<boolean> {
   if (!agent?.isAssistantRoleHeld) return false;
   try {
     return await agent.isAssistantRoleHeld();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether Muse is exempt from battery optimisation.
+ *
+ * Without this the settings row had no state to show, so granting the exemption
+ * still looked like the button had done nothing.
+ */
+export async function isIgnoringBatteryOptimizations(): Promise<boolean> {
+  const agent = loadNativeAgent();
+  if (!agent?.isIgnoringBatteryOptimizations) return false;
+  try {
+    return await agent.isIgnoringBatteryOptimizations();
   } catch {
     return false;
   }
