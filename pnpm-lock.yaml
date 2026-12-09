@@ -257,6 +257,9 @@ importers:
       react-native:
         specifier: 0.88.1
         version: 0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0)
+      react-native-android-widget:
+        specifier: ^0.26.1
+        version: 0.26.1(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)
       react-native-css-interop:
         specifier: ^0.2.7
         version: 0.2.7(d717c47b4668823e0119488c619fec92)
@@ -4015,6 +4018,16 @@ packages:
 
   react-is@19.3.1:
     resolution: {integrity: sha512-RRieF6IyxQBkcK6pP8xOHprLTPW6QjRkbGdImtqNme+/hYVwCZkLQLdlZGOhUqXwkS9IEynaGvPJtv6XB/cz0Q==}
+
+  react-native-android-widget@0.26.1:
+    resolution: {integrity: sha512-4YbqquoYcpnYmO9wEtiY7N/WXdZHhHij/8sx913hbExfDSiunn+DHl03m2RznX6+OgbzdirG3K/ve9pGsn4Mew==}
+    peerDependencies:
+      expo: '>=54.0.0'
+      react: '*'
+      react-native: '*'
+    peerDependenciesMeta:
+      expo:
+        optional: true
 
   react-native-css-interop@0.2.7:
     resolution: {integrity: sha512-8ztp+gkiUE6tJGLFsnLGGAG1cxxkMDxwtoDx2oe18GMl6QRC1lmZ0b2QcE+Ha0fAdG3VmTJggjDitj8FLeIKTA==}
@@ -8970,6 +8983,13 @@ snapshots:
   react-is@18.0.0: {}
 
   react-is@19.3.1: {}
+
+  react-native-android-widget@0.26.1(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0):
+    dependencies:
+      react: 19.3.0
+      react-native: 0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0)
+    optionalDependencies:
+      expo: 58.1.1(a4e90edf211dcbfd41ea91a94b1da34a)
 
   react-native-css-interop@0.2.7(d717c47b4668823e0119488c619fec92):
     dependencies:
