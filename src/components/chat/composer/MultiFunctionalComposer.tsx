@@ -1,15 +1,13 @@
 import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
 import {
-  RecordingPresets,
-  requestRecordingPermissionsAsync,
-  setAudioModeAsync,
-  useAudioRecorder,
-  useAudioRecorderState,
-} from 'expo-audio';
+  ExpoSpeechRecognitionModule,
+  useSpeechRecognitionEvent,
+} from 'expo-speech-recognition';
 
 import { transcribeAudio } from '@/src/api/upload';
-import { DictationWaveform, useRecorderVolume } from './DictationWaveform';
+import { APP_PACKAGE } from '@/src/constants/app';
+import { DictationWaveform, useDictationVolume } from './DictationWaveform';
 import {
   AudioLines,
   ArrowUp,
@@ -148,35 +146,61 @@ export function MultiFunctionalComposer({
   const [focused, setFocused] = useState(false);
   /** Why dictation failed, surfaced inline rather than silently reverting. */
   const [dictationError, setDictationError] = useState<string | null>(null);
-  /** True while the recorded clip is being uploaded and transcribed. */
+  /** True while the clip is being uploaded and transcribed by the backend. */
   const [transcribing, setTranscribing] = useState(false);
+  /** Live partial transcript from the device recognizer. */
+  const [partial, setPartial] = useState('');
 
   /**
-   * Dictation is press-and-hold: press starts recording, release stops it and
-   * sends the clip to the backend ASR.
+   * Dictation runs on two tracks, and the device recognizer is the one that
+   * makes it feel live.
    *
-   * Not `expo-speech-recognition`: DeepSeek's ASR only accepts a whole file and
-   * returns one JSON result (no `/stream`, `/realtime` or `/ws`), so there are no
-   * live partials to show. Given that, hold-to-talk is the honest interaction —
-   * the user knows nothing appears until they let go.
+   * `expo-speech-recognition` drives the platform recognizer (Google's here),
+   * which emits partial results as you speak — that is the "边说边出字" part.
+   * DeepSeek's ASR cannot do that: it accepts one whole file and returns one
+   * JSON result, with no streaming endpoint.
+   *
+   * So the recognizer also persists the audio (`recordingOptions.persist`).
+   * On Android that writes 16 kHz WAV, which is exactly what DeepSeek wants.
+   * If the recognizer produces nothing — no service, noisy room, an immediate
+   * `error` — the saved file is uploaded as a fallback and its transcript
+   * replaces the live one.
    */
-  const recorder = useAudioRecorder({
-    ...RecordingPresets.HIGH_QUALITY,
-    isMeteringEnabled: true,
-  });
-  const recorderState = useAudioRecorderState(recorder, 60);
+  const [recordingPath, setRecordingPath] = useState<string | null>(null);
   /**
-   * Guards against a press/release race: `prepareToRecordAsync` + `record()` are
-   * async, so a very quick tap can release before recording has actually begun.
-   * Holding the in-flight promise lets the release path await it and then stop
-   * cleanly instead of calling `stop()` on a recorder that never started.
+   * Guards against a press/release race: starting the recognizer is async, so a
+   * very quick tap can release before it has begun.
    */
   const startingRef = useRef<Promise<void> | null>(null);
   const holdingRef = useRef(false);
+  const partialRef = useRef('');
+  const recordingPathRef = useRef<string | null>(null);
   const [userSkills, setUserSkills] = useState<
     Array<{ id: string; label: string; prompt: string }>
   >([]);
   const inputRef = useRef<any>(null);
+
+  // --- live partials from the device recognizer ------------------------------
+  useSpeechRecognitionEvent('result', (event) => {
+    const said = event.results?.[0]?.transcript ?? '';
+    partialRef.current = said;
+    setPartial(said);
+  });
+
+  // The recorder writes the clip here; Android produces 16 kHz WAV. Mirrored
+  // into a ref because `stopDictation` reads it right after an await, where the
+  // state update may not have committed yet.
+  useSpeechRecognitionEvent('audioend', (event) => {
+    if (!event.uri) return;
+    recordingPathRef.current = event.uri;
+    setRecordingPath(event.uri);
+  });
+
+  useSpeechRecognitionEvent('error', (event) => {
+    // Do not surface this immediately: the persisted audio may still transcribe
+    // fine on the backend, so the release path gets to decide.
+    console.warn('[dictation] recognizer error', event.error, event.message);
+  });
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -194,7 +218,9 @@ export function MultiFunctionalComposer({
 
   // Level lives in a SharedValue, not state: metering updates ~16x/s and
   // re-rendering the composer that often made typing lag while dictating.
-  const dictationVolume = useRecorderVolume(ui.dictating, recorderState.metering);
+  // Level is fed by the recognizer's `volumechange` event; it lands every 60ms
+  // and is written into a SharedValue so it never re-renders the composer.
+  const dictationVolume = useDictationVolume(ui.dictating);
 
   const mode: ComposerMode = ui.dictating
     ? 'dictating'
@@ -260,37 +286,51 @@ export function MultiFunctionalComposer({
   }, [ui]);
 
   /**
-   * Press: start recording.
+   * Press: start the device recognizer.
    *
-   * Deliberately *not* using `expo-speech-recognition`: DeepSeek's ASR accepts a
-   * whole file and returns one JSON result (`POST /v1/tools/asr` has no
-   * streaming variant — `/stream`, `/realtime` and `/ws` all 404), so a live
-   * partial transcript cannot come from it. Dictation therefore records a clip
-   * with `expo-audio` and posts it on release, exactly like the voice screen.
+   * It emits partial results while you speak (the live transcript) and, because
+   * `recordingOptions.persist` is on, also writes the audio to disk. That file
+   * is the backend fallback: Android persists 16 kHz WAV, which DeepSeek accepts
+   * directly.
    */
   function startDictation() {
     setDictationError(null);
+    setPartial('');
+    partialRef.current = '';
+    setRecordingPath(null);
+    recordingPathRef.current = null;
     holdingRef.current = true;
 
     const start = (async () => {
-      const permission = await requestRecordingPermissionsAsync();
+      const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
       if (!permission.granted) {
         setDictationError('未授予麦克风权限');
         holdingRef.current = false;
         return;
       }
 
-      await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: true });
-      await recorder.prepareToRecordAsync();
-      recorder.record();
-      // Only claim the recording UI once audio is actually rolling, so a failed
-      // permission or prepare does not flash the dictating state.
+      // Prefer a recognizer that is not Muse's own service. Muse declares one
+      // for the assistant role, and resolving back to it yields an immediate
+      // error — the old "mic flashes and reverts" bug.
+      const services = ExpoSpeechRecognitionModule.getSpeechRecognitionServices?.() ?? [];
+      const external = services.filter((pkg) => pkg !== APP_PACKAGE);
+
       if (holdingRef.current) ui.setDictating(true);
+      ExpoSpeechRecognitionModule.start({
+        lang: 'zh-CN',
+        interimResults: true,
+        continuous: true,
+        volumeChangeEventOptions: { enabled: true, intervalMillis: 60 },
+        // Keep the audio: the fallback path uploads it when live recognition
+        // yields nothing.
+        recordingOptions: { persist: true },
+        ...(external[0] ? { androidRecognitionServicePackage: external[0] } : {}),
+      });
     })().catch((error: unknown) => {
       holdingRef.current = false;
       ui.setDictating(false);
       setDictationError(
-        error instanceof Error ? `无法开始录音：${error.message}` : '无法开始录音',
+        error instanceof Error ? `无法开始语音识别：${error.message}` : '无法开始语音识别',
       );
     });
 
@@ -298,15 +338,11 @@ export function MultiFunctionalComposer({
   }
 
   /**
-   * Release: stop recording, then transcribe the clip.
+   * Release: settle the live transcript, or fall back to the backend.
    *
-   * Awaits the start promise first — a quick tap can release before
-   * `prepareToRecordAsync()` has resolved, and calling `stop()` on a recorder
-   * that never began throws.
-   *
-   * `RecordingPresets.HIGH_QUALITY` produces AAC in an `.m4a` container; sending
-   * it as `clip.wav` / `audio/wav` (the old labels) described a format the
-   * recorder never produced.
+   * The recognizer's own result is preferred — it is instant and needs no
+   * network. Only when it produced nothing usable does the persisted clip get
+   * uploaded to the backend ASR.
    */
   async function stopDictation() {
     holdingRef.current = false;
@@ -315,25 +351,37 @@ export function MultiFunctionalComposer({
 
     ui.setDictating(false);
 
-    let uri: string | null = null;
     try {
-      await recorder.stop();
-      uri = recorder.uri;
-    } catch (error) {
-      setDictationError(
-        error instanceof Error ? `录音结束失败：${error.message}` : '录音结束失败',
-      );
+      ExpoSpeechRecognitionModule.stop();
+    } catch {
+      // Already stopped by the platform.
+    }
+
+    // `audioend` may land a moment after `stop()`; give it a beat before
+    // deciding there is no file.
+    await new Promise((resolve) => setTimeout(resolve, 260));
+
+    const live = partialRef.current.trim();
+    if (live) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      onChangeText(`${value}${live}`);
+      setPartial('');
       return;
     }
 
-    if (!uri) return;
+    // No live result: transcribe the persisted clip on the server.
+    const clip = recordingPathRef.current;
+    if (!clip) {
+      setDictationError('没有识别到语音内容，请重试');
+      return;
+    }
 
     setTranscribing(true);
     try {
       const { text } = await transcribeAudio({
-        uri,
-        name: 'clip.m4a',
-        mimeType: 'audio/m4a',
+        uri: clip,
+        name: 'clip.wav',
+        mimeType: 'audio/wav',
       });
       const said = text.trim();
       if (!said) {
@@ -620,7 +668,11 @@ export function MultiFunctionalComposer({
             <Text numberOfLines={1} style={{ color: palette.textSecondary, fontSize: 12, flex: 1, marginLeft: 8 }}>
               {/* Hold-to-talk: releasing is the only way to finish, so the hint
                   names that action rather than offering separate buttons. */}
-              {transcribing ? '识别中…' : '松手转文字'}
+              {/* Live partials as you speak; the fallback upload only starts
+                  after release when nothing was recognised. */}
+              {transcribing
+                ? '识别中…'
+                : partial || '按住说话…'}
             </Text>
           </View>
         ) : (

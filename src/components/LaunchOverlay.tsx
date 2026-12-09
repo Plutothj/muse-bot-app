@@ -1,6 +1,7 @@
+import { BlurView } from 'expo-blur';
 import { MotiView } from 'moti';
 import { useCallback, useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   runOnJS,
@@ -16,18 +17,16 @@ import { MotionPresets } from '@/src/theme/motion';
 /**
  * Launch screen shown while the JS bundle boots.
  *
- * Two layers, deliberately:
- *  - the native splash (`splash-icon.png`) appears instantly, before any JS runs;
- *  - this overlay takes over the moment React mounts and drives the *same* orb
- *    through the emotion engine, so the launch animation is the product's own
- *    character rather than a static image that snaps to a different one.
+ * The orb is deliberately huge — 80% of the screen width — because a launch
+ * screen has exactly one job: make the product's character the first thing you
+ * see. A small orb floating in whitespace reads as a placeholder.
  *
- * It fades out once the boot work finishes, which is why the orb is drawn at the
- * same on-screen size and position as the splash art: the hand-off is invisible.
+ * It sits on a pale blue frosted panel rather than flat white, so the launch
+ * state has depth instead of looking like an empty screen that is still loading.
  */
 
-/** Matches the size ratio baked into splash-icon.png (52% of the 1024 canvas). */
-const ORB_RATIO = 0.52;
+/** Orb diameter as a fraction of screen width. */
+const ORB_WIDTH_RATIO = 0.8;
 
 export function LaunchOverlay({
   visible,
@@ -37,21 +36,22 @@ export function LaunchOverlay({
   onHidden?: () => void;
 }) {
   const scheme = useColorScheme();
-  const [size, setSize] = useState(0);
+  const isDark = scheme === 'dark';
+  const [orbSize, setOrbSize] = useState(0);
   const [gone, setGone] = useState(false);
   const opacity = useSharedValue(1);
-  const orbScale = useSharedValue(0.94);
+  const orbScale = useSharedValue(0.9);
 
-  // A brief breath on entry so the orb does not simply pop in.
+  // Orb settles in rather than popping, so the first frame feels intentional.
   useEffect(() => {
-    orbScale.value = withTiming(1, { duration: 420, easing: Easing.out(Easing.cubic) });
+    orbScale.value = withTiming(1, { duration: 480, easing: Easing.out(Easing.cubic) });
   }, [orbScale]);
 
   /** Runs on the JS thread once the fade animation finishes on the UI thread. */
   const handleFaded = useCallback(() => setGone(true), []);
 
   const fadeOut = useCallback(() => {
-    opacity.value = withTiming(0, { duration: 260, easing: Easing.out(Easing.quad) }, (done) => {
+    opacity.value = withTiming(0, { duration: 280, easing: Easing.out(Easing.quad) }, (done) => {
       if (!done) return;
       // The completion callback runs on the **UI thread**, so React state cannot
       // be touched here — calling setState directly throws
@@ -78,32 +78,73 @@ export function LaunchOverlay({
   return (
     <Animated.View
       pointerEvents={visible ? 'auto' : 'none'}
-      style={[StyleSheet.absoluteFill, styles.shell, { backgroundColor: scheme === 'dark' ? '#0B0C0F' : '#FFFFFF' }, shellStyle]}>
+      style={[
+        StyleSheet.absoluteFill,
+        styles.shell,
+        { backgroundColor: isDark ? '#0B0C0F' : '#F2F7FF' },
+        shellStyle,
+      ]}>
+      {/* Pale blue wash behind the glass so the frost has something to sample.
+          Two soft spheres at opposite corners give the blur a gradient to work
+          with; a flat tint would blur to a flat rectangle. */}
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        <View style={[styles.wash, styles.washTop, { backgroundColor: isDark ? '#1E3A8A' : '#BFDBFE' }]} />
+        <View style={[styles.wash, styles.washBottom, { backgroundColor: isDark ? '#1E40AF' : '#DBEAFE' }]} />
+      </View>
+
       <View
         style={styles.center}
         onLayout={(event) => {
-          // Size the orb from the smaller edge so it matches the splash art on
-          // any aspect ratio.
-          const { width, height } = event.nativeEvent.layout;
-          setSize(Math.min(width, height) * ORB_RATIO);
+          // Width, not the smaller edge: the orb should feel oversized, and on a
+          // tall phone the width is the binding constraint anyway.
+          const { width } = event.nativeEvent.layout;
+          setOrbSize(width * ORB_WIDTH_RATIO);
         }}>
-        {size > 0 ? (
-          <Animated.View style={orbStyle}>
-            {/* 01 唤醒: the orb opens its eyes as the app comes alive, then
-                settles into 02 待机放空 on its own. */}
-            <MuseBall emotion="01" size={size} interactive={false} />
-          </Animated.View>
-        ) : null}
+        {/* Frosted panel. `blurMethod` is required on Android — without it
+            expo-blur renders a flat translucent rectangle instead of blurring. */}
+        <View
+          style={[
+            styles.glass,
+            {
+              borderColor: isDark ? 'rgba(147,197,253,0.28)' : 'rgba(37,99,235,0.14)',
+              backgroundColor: isDark ? 'rgba(30,58,138,0.28)' : 'rgba(255,255,255,0.42)',
+            },
+          ]}>
+          <BlurView
+            intensity={70}
+            tint={isDark ? 'dark' : 'light'}
+            blurMethod={Platform.OS === 'android' ? 'dimezisBlurView' : undefined}
+            style={StyleSheet.absoluteFill}
+          />
+          {/* Rim highlight over the blur, so the panel edge stays crisp. */}
+          <View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              styles.glassRim,
+              { borderColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.65)' },
+            ]}
+          />
 
-        <MotiView
-          from={{ opacity: 0, translateY: 8 }}
-          animate={{ opacity: 1, translateY: 0 }}
-          transition={{ ...(MotionPresets.springSmooth as object), delay: 260 } as never}
-          style={styles.captionWrap}>
-          <Text style={[styles.caption, { color: scheme === 'dark' ? '#9CA3AF' : '#5B6270' }]}>
-            正在准备你的助理
-          </Text>
-        </MotiView>
+          <View style={styles.orbWrap}>
+            {orbSize > 0 ? (
+              <Animated.View style={orbStyle}>
+                {/* 01 唤醒: the orb opens its eyes as the app comes alive. */}
+                <MuseBall emotion="01" size={orbSize} interactive={false} />
+              </Animated.View>
+            ) : null}
+          </View>
+
+          <MotiView
+            from={{ opacity: 0, translateY: 10 }}
+            animate={{ opacity: 1, translateY: 0 }}
+            transition={{ ...(MotionPresets.springSmooth as object), delay: 240 } as never}
+            style={styles.captionWrap}>
+            <Text style={[styles.caption, { color: isDark ? '#BFDBFE' : '#1E3A8A' }]}>
+              正在准备你的助理
+            </Text>
+          </MotiView>
+        </View>
       </View>
     </Animated.View>
   );
@@ -111,7 +152,21 @@ export function LaunchOverlay({
 
 const styles = StyleSheet.create({
   shell: { alignItems: 'center', justifyContent: 'center' },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 18 },
-  captionWrap: { alignItems: 'center' },
-  caption: { fontSize: 13, letterSpacing: 0.2 },
+  wash: { position: 'absolute', width: 420, height: 420, borderRadius: 210 },
+  washTop: { top: -140, right: -120, opacity: 0.9 },
+  washBottom: { bottom: -160, left: -130, opacity: 0.75 },
+  center: { flex: 1, width: '100%', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
+  glass: {
+    width: '100%',
+    borderRadius: 36,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    paddingVertical: 28,
+    alignItems: 'center',
+    gap: 10,
+  },
+  glassRim: { borderRadius: 36, borderWidth: StyleSheet.hairlineWidth },
+  orbWrap: { alignItems: 'center', justifyContent: 'center' },
+  captionWrap: { alignItems: 'center', paddingBottom: 4 },
+  caption: { fontSize: 13.5, letterSpacing: 0.3, fontWeight: '500' },
 });
