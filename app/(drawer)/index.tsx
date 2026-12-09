@@ -11,6 +11,7 @@ import Animated, { runOnJS, useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ActivitySheet } from '@/src/components/ActivitySheet';
+import { MessageActionProvider } from '@/src/components/chat/MessageActionSheet';
 import {
   buildTranscript,
   TranscriptRow,
@@ -187,17 +188,10 @@ export default function ChatScreen() {
           previewText: item.text.slice(0, 120),
         }),
       onDelete: (id) => {
-        Alert.alert('删除这条消息？', '只从这台设备移除，不影响云端记录。', [
-          { text: '取消', style: 'cancel' },
-          {
-            text: '删除',
-            style: 'destructive',
-            onPress: () => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-              removeMessage(id);
-            },
-          },
-        ]);
+        // No extra confirmation here: the sheet's delete row flips to
+        // "确认删除？" on first tap, so the two-step stays inside one surface
+        // instead of stacking a system Alert over a custom sheet.
+        removeMessage(id);
       },
     }),
     [removeMessage],
@@ -527,6 +521,7 @@ export default function ChatScreen() {
   }
 
   return (
+    <MessageActionProvider onDelete={removeMessage} onQuote={messageActions.onQuote}>
     <View style={styles.container}>
       <MuseHeader
         onActivityPress={() => {
@@ -672,6 +667,7 @@ export default function ChatScreen() {
 
       <ActivitySheet ref={activityRef} />
     </View>
+    </MessageActionProvider>
   );
 }
 

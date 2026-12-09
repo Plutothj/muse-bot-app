@@ -30,7 +30,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { MenuView, type MenuAction } from '@react-native-menu/menu';
+import { useMessageActions } from '@/src/components/chat/MessageActionSheet';
 import { useMarkdown, type MarkedStyles } from 'react-native-marked';
 
 import { A2UISurfaceRenderer } from '@/src/components/a2ui/A2UISurfaceRenderer';
@@ -231,7 +231,54 @@ export function buildTranscript(
     withDividers.push(item);
   }
 
-  return withGrouping(withDividers);
+  return withGrouping(coalesceToolItems(withDividers));
+}
+
+/**
+ * Collapses runs of identical tool calls into a single pill.
+ *
+ * The agent retried the same device tool four times in a row and the transcript
+ * dutifully drew four "调用手机能力" capsules — the user sees repetition, not
+ * information. Consecutive tool items whose labels match are merged into the
+ * first one, with the step list concatenated so expanding still shows every
+ * attempt and the total count stays honest.
+ */
+function coalesceToolItems(items: TranscriptItem[]): TranscriptItem[] {
+  const out: TranscriptItem[] = [];
+
+  for (const item of items) {
+    const previous = out[out.length - 1];
+    // A divider between two identical calls means the run was minutes apart;
+    // keeping them separate preserves the timeline.
+    if (
+      item.kind === 'tool' &&
+      previous?.kind === 'tool' &&
+      toolLabel(previous.message) === toolLabel(item.message)
+    ) {
+      const mergedSteps = [...(previous.message.toolSteps ?? []), ...(item.message.toolSteps ?? [])];
+      out[out.length - 1] = {
+        ...previous,
+        // Keep the *first* item's identity so the list key stays stable while
+        // the run streams, and merge the steps so expanding shows every attempt.
+        // `ToolPill` derives its running/done state from the steps, so the
+        // merged list still reports "running" while any attempt is in flight.
+        message: { ...previous.message, toolSteps: mergedSteps },
+      };
+      continue;
+    }
+    out.push(item);
+  }
+
+  return out;
+}
+
+/** The human label a tool pill would render, used as the merge key. */
+function toolLabel(message: ChatMessage): string {
+  return (
+    message.content?.trim() ||
+    message.toolSteps?.[message.toolSteps.length - 1]?.label ||
+    '工具调用'
+  );
 }
 
 /**
@@ -422,6 +469,9 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
     message.content?.trim() ||
     (lastStep ? lastStep.label : '') ||
     (steps.length > 0 ? `${running ? '正在执行' : '已完成'} ${steps.length} 步` : '工具调用');
+  // After merging repeated calls the pill can stand for several attempts; show
+  // that as a suffix so a collapsed run is not mistaken for a single call.
+  const attemptSuffix = steps.length > 1 ? ` · ${steps.length} 次` : '';
 
   return (
     <Pressable
@@ -446,6 +496,9 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
           numberOfLines={expanded ? undefined : 1}
           ellipsizeMode="tail">
           {summary}
+          {attemptSuffix ? (
+            <Text style={{ color: palette.textTertiary, fontSize: 11.5 }}>{attemptSuffix}</Text>
+          ) : null}
         </Text>
         <MotiView animate={{ rotate: expanded ? '180deg' : '0deg' }} transition={MotionPresets.springSmooth}>
           <ChevronDown size={14} color={palette.textTertiary} />
@@ -690,11 +743,13 @@ export type TranscriptActions = {
 };
 
 /**
- * Native long-press menu for a bubble.
+ * Long-press target for a bubble.
  *
- * Wraps the bubble in a MenuView so Android raises its own anchored popover and
- * iOS its context menu, instead of an Alert with three flat buttons. The
- * actions are built per message because quote/delete are optional.
+ * Previously this wrapped the bubble in `@react-native-menu/menu`, which raises
+ * Android's own anchored popover — a platform-styled floating card with
+ * framework icons that looked foreign next to the custom chat surface. Long
+ * press now opens the app's own bottom sheet (see MessageActionSheet), which
+ * shares the surface tokens and can style the destructive row.
  */
 function MessageMenu({
   item,
@@ -708,49 +763,28 @@ function MessageMenu({
   /** StyleProp: the user bubble passes an array of conditional styles. */
   style?: StyleProp<ViewStyle>;
 }) {
-  const menuActions = useMemo(() => {
-    if (!actions) return [];
-    const list: MenuAction[] = [
-      { id: 'copy', title: '复制', image: 'ic_menu_save' },
-    ];
-    if (actions.onQuote) list.push({ id: 'quote', title: '引用回复', image: 'ic_menu_revert' });
-    if (actions.onDelete) {
-      list.push({
-        id: 'delete',
-        title: '删除',
-        image: 'ic_menu_delete',
-        // Red text on iOS and the destructive tint on Android.
-        attributes: { destructive: true },
-      });
-    }
-    return list;
-  }, [actions]);
+  const messageActions = useMessageActions();
 
-  if (menuActions.length === 0) {
+  if (!actions || !messageActions) {
     return <View style={style}>{children}</View>;
   }
 
   return (
-    <MenuView
+    <Pressable
       style={style}
-      actions={menuActions}
-      shouldOpenOnLongPress
-      onPressAction={({ nativeEvent }) => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        switch (nativeEvent.event) {
-          case 'copy':
-            actions?.onCopy(item.text);
-            break;
-          case 'quote':
-            actions?.onQuote?.({ id: item.id, role: item.role, text: item.text });
-            break;
-          case 'delete':
-            actions?.onDelete?.(item.id);
-            break;
-        }
-      }}>
+      onLongPress={() =>
+        messageActions.open({
+          messageId: item.id,
+          role: item.role,
+          text: item.text,
+          canQuote: Boolean(actions.onQuote),
+          canDelete: Boolean(actions.onDelete),
+        })
+      }
+      // Long-press must not swallow taps meant for links inside the bubble.
+      delayLongPress={320}>
       {children}
-    </MenuView>
+    </Pressable>
   );
 }
 
