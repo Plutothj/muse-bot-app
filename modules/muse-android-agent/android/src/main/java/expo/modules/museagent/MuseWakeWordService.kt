@@ -26,7 +26,7 @@ import java.io.File
  *    and is used to validate the pipeline; it does NOT recognize words and says
  *    so in its state.
  *  - `SherpaKeywordDetector` — used when a KWS model is present on disk. It
- *    loads `muse-kws/*.onnx` + `keywords.txt` from the app's files dir through
+ *    loads the onnx model and keywords.txt from the app's files dir through
  *    reflection, so the build does not hard-depend on the native library. When
  *    the files or the library are missing, it reports `unconfigured` instead of
  *    pretending to listen for a phrase.

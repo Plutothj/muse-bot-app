@@ -44,8 +44,9 @@ class MuseVoiceInteractionService : VoiceInteractionService() {
  * the interaction service; without it the assistant role cannot be granted.
  */
 class MuseVoiceSessionService : VoiceInteractionSessionService() {
-  override fun onNewSession(args: Bundle?): VoiceInteractionSession =
-    MuseVoiceSession(this, args)
+  // `VoiceInteractionSession` only offers (Context) and (Context, Handler);
+  // the Bundle the system passes here is not a constructor argument.
+  override fun onNewSession(args: Bundle?): VoiceInteractionSession = MuseVoiceSession(this)
 }
 
 /**
@@ -57,8 +58,7 @@ class MuseVoiceSessionService : VoiceInteractionSessionService() {
  */
 class MuseVoiceSession(
   context: android.content.Context,
-  args: Bundle?,
-) : VoiceInteractionSession(context, args) {
+) : VoiceInteractionSession(context) {
 
   override fun onCreate() {
     super.onCreate()
