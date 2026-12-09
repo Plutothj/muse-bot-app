@@ -30,6 +30,7 @@ import { clearDraft, loadDraft, saveDraft } from '@/src/services/composerDraft';
 import { useMessagesQuery } from '@/src/api/queries';
 import { uploadAttachment } from '@/src/api/upload';
 import { useMuseChat } from '@/src/services/useMuseChat';
+import { supersedePendingChoiceCards } from '@/src/services/choiceCards';
 import { abortCurrentRun } from '@/src/api/runControl';
 import { enqueueOutbox, removeOutbox } from '@/src/db/outbox';
 import { onSharedIntake, type SharedIntake } from '@/src/services/share/useShareIntake';
@@ -471,6 +472,10 @@ export default function ChatScreen() {
           : '';
       const base = uploaded.length ? `${value}\n\n${attachmentLines}` : value;
       const text = quotedLine ? `${quotedLine}\n${base}` : base;
+
+      // The user answered by typing instead of tapping: any choice card still
+      // pending in this thread is now stale, so it must not stay tappable.
+      supersedePendingChoiceCards(activeThreadId);
 
       const clientMessageId = `user-${Date.now()}`;
       await sendMessage({

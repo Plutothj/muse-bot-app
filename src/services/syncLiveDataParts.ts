@@ -16,6 +16,7 @@ import type {
   ApprovalPayload,
   ArtifactRef,
   ChatMessage,
+  ChoiceCardPayload,
   ParallelPlanState,
   WorkflowRecord,
 } from '@/src/types/muse';
@@ -249,6 +250,54 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
         kind: 'parallel_plan',
         createdAt: plan.updatedAt ?? new Date().toISOString(),
         plan,
+      });
+      return true;
+    }
+
+    case 'data-choice-card': {
+      // Keyed by interactionId, not by content: the same part can be replayed
+      // on re-render, and a duplicate card asks the same question twice.
+      const data = asRecord(part.data);
+      const interactionId = String(data.interactionId ?? '');
+      if (!interactionId) return false;
+      const messageId = `choice-msg-${interactionId}`;
+      if (seen.has(messageId)) return false;
+      seen.add(messageId);
+
+      const status = String(data.status ?? 'pending');
+      const card: ChoiceCardPayload = {
+        interactionId,
+        threadId: String(data.threadId ?? threadId),
+        title: String(data.title ?? '请选择'),
+        subtitle: data.subtitle ? String(data.subtitle) : undefined,
+        mode: data.mode === 'multi' ? 'multi' : 'single',
+        allowFreeText: data.allowFreeText !== false,
+        options: Array.isArray(data.options)
+          ? (data.options as ChoiceCardPayload['options']).filter(
+              (option) => option?.id && option?.label,
+            )
+          : [],
+        status:
+          status === 'resolved' ||
+          status === 'rejected' ||
+          status === 'expired' ||
+          status === 'superseded' ||
+          status === 'submitting'
+            ? status
+            : 'pending',
+        createdAt: String(data.createdAt ?? new Date().toISOString()),
+      };
+      // Fewer than two options is not a choice — the model should have just
+      // answered instead of rendering a one-item list.
+      if (card.options.length < 2) return false;
+
+      useMuseStore.getState().addMessage({
+        id: messageId,
+        threadId: card.threadId,
+        role: 'agent',
+        kind: 'choice_card',
+        createdAt: card.createdAt,
+        choice: card,
       });
       return true;
     }

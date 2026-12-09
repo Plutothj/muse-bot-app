@@ -88,6 +88,13 @@ type MuseState = {
    * a local bubble instead, as the old code did, never reached the model.
    */
   pendingSend: { threadId: string; text: string; id: string } | null;
+  /**
+   * Bumped when a card asks for the keyboard. A counter, not a boolean: two
+   * consecutive requests must both focus, and a boolean would be a no-op the
+   * second time because the value would not change.
+   */
+  composerFocusRequest: number;
+  requestComposerFocus: () => void;
   requestSend: (input: { threadId: string; text: string }) => void;
   consumePendingSend: () => { threadId: string; text: string; id: string } | null;
   removeSideChat: (id: string) => void;
@@ -121,6 +128,114 @@ export type ApprovalOutcomeHandler = (
   approvalId: string,
   status: 'approved' | 'rejected',
 ) => void;
+
+/**
+ * Server history and the live SSE stream identify the same message
+ * differently: the stream uses `msg-<uuid>` / `user-<ts>` ids, while
+ * `GET /v1/messages` returns its own row id (a nanoid). Merging by id alone
+ * therefore stored every turn twice — two identical replies, two identical
+ * user bubbles. These helpers recognise the two origins and collapse only
+ * cross-origin copies of the same text.
+ */
+const TEXT_DEDUPE_WINDOW_MS = 15 * 60 * 1000;
+/**
+ * User bubbles are only duplicated by the optimistic/server mirror, which is
+ * written seconds apart. A tight window keeps a genuine repeated "好的" sent a
+ * few minutes later from being swallowed.
+ */
+const USER_DEDUPE_WINDOW_MS = 90 * 1000;
+
+function normalizedText(message: ChatMessage): string {
+  return (message.content ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function messageIdOrigin(id: string): 'optimistic' | 'stream' | 'server' | 'other' {
+  if (id.startsWith('user-')) return 'optimistic';
+  if (id.startsWith('msg-')) return 'stream';
+  if (!id.includes('-')) return 'server';
+  return 'other';
+}
+
+/**
+ * Collapses the local/server mirror of the same turn.
+ *
+ * Messages are sorted oldest-first at the call site. Within each role+text
+ * group, every local copy (optimistic user bubble / streamed assistant reply)
+ * is paired with the *nearest* server copy inside the window, so the same text
+ * sent twice still pairs one-to-one instead of all copies collapsing into the
+ * first one.
+ */
+function dedupeThreadMessages(messages: ChatMessage[]): {
+  messages: ChatMessage[];
+  removed: string[];
+} {
+  const groups = new Map<string, number[]>();
+
+  messages.forEach((message, index) => {
+    if (message.kind !== 'text') return;
+    const text = normalizedText(message);
+    if (!text) return;
+    const key = `${message.role}\u0000${text}`;
+    const indices = groups.get(key);
+    if (indices) indices.push(index);
+    else groups.set(key, [index]);
+  });
+
+  const removed = new Set<string>();
+
+  for (const indices of groups.values()) {
+    if (indices.length < 2) continue;
+    const role = messages[indices[0]].role;
+    const windowMs = role === 'user' ? USER_DEDUPE_WINDOW_MS : TEXT_DEDUPE_WINDOW_MS;
+    const paired = new Set<number>();
+
+    for (const index of indices) {
+      if (paired.has(index)) continue;
+      const local = messages[index];
+      const localOrigin = messageIdOrigin(local.id);
+      const localIsMirror = role === 'user' ? localOrigin === 'optimistic' : localOrigin === 'stream';
+      if (!localIsMirror) continue;
+
+      let bestIndex = -1;
+      let bestGap = Number.POSITIVE_INFINITY;
+
+      for (const candidateIndex of indices) {
+        if (candidateIndex === index || paired.has(candidateIndex)) continue;
+        const candidate = messages[candidateIndex];
+        const candidateOrigin = messageIdOrigin(candidate.id);
+        const candidateIsServer =
+          role === 'user' ? candidateOrigin !== 'optimistic' : candidateOrigin === 'server';
+        if (!candidateIsServer) continue;
+
+        const gap = Math.abs(
+          Date.parse(local.createdAt) - Date.parse(candidate.createdAt),
+        );
+        if (gap <= windowMs && gap < bestGap) {
+          bestGap = gap;
+          bestIndex = candidateIndex;
+        }
+      }
+
+      if (bestIndex < 0) continue;
+
+      paired.add(index);
+      paired.add(bestIndex);
+
+      // Keep the earlier copy (usually the server row, timestamped at request
+      // time) and drop the mirror.
+      const keepIndex =
+        Date.parse(messages[index].createdAt) <= Date.parse(messages[bestIndex].createdAt)
+          ? index
+          : bestIndex;
+      removed.add(messages[keepIndex === index ? bestIndex : index].id);
+    }
+  }
+
+  return {
+    messages: messages.filter((message) => !removed.has(message.id)),
+    removed: [...removed],
+  };
+}
 
 /**
  * Set by the services layer so approving a card can actually run the pending
@@ -168,16 +283,33 @@ export const useMuseStore = create<MuseState>()(
       setActiveThread: (activeThreadId) => set({ activeThreadId }),
       mergeMessages: (threadId, incoming) => {
         if (incoming.length === 0) return;
-        persistMessages(incoming);
-        set((state) => {
-          const known = new Set(state.messages.map((message) => message.id));
-          const additions = incoming.filter((message) => !known.has(message.id));
-          if (additions.length === 0) return state;
-          // Keep the transcript chronological: server rows may predate local ones.
-          const merged = [...state.messages, ...additions].sort(
+
+        const state = get();
+        const known = new Set(state.messages.map((message) => message.id));
+        const additions = incoming.filter((message) => !known.has(message.id));
+
+        // Run the dedupe even when every id is already known: an older build
+        // may already have both copies on disk, and this merge is the cleanup
+        // pass that removes the redundant row.
+        const merged = [...state.messages, ...additions].sort(
+          (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+        );
+        const thread = merged.filter((message) => message.threadId === threadId);
+        const others = merged.filter((message) => message.threadId !== threadId);
+        const { messages: threadKept, removed } = dedupeThreadMessages(thread);
+
+        const removedIds = new Set(removed);
+        const survivors = additions.filter((message) => !removedIds.has(message.id));
+        if (survivors.length > 0) persistMessages(survivors);
+        for (const id of removed) removePersistedMessage(id);
+
+        if (additions.length === 0 && removed.length === 0) return;
+
+        // Keep the transcript chronological: server rows may predate local ones.
+        set({
+          messages: [...others, ...threadKept].sort(
             (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
-          );
-          return { messages: merged };
+          ),
         });
       },
       addMessage: (message) => {
@@ -214,6 +346,9 @@ export const useMuseStore = create<MuseState>()(
           sideChats: state.sideChats.map((chat) => (chat.id === id ? { ...chat, title } : chat)),
         })),
       pendingSend: null,
+      composerFocusRequest: 0,
+      requestComposerFocus: () =>
+        set((state) => ({ composerFocusRequest: state.composerFocusRequest + 1 })),
       requestSend: ({ threadId, text }) =>
         set({ pendingSend: { threadId, text, id: `send-${Date.now()}` } }),
       consumePendingSend: () => {

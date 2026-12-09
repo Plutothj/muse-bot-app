@@ -28,6 +28,8 @@ import {
 import { AnimatePresence, MotiView } from 'moti';
 import { apiFetch } from '@/src/api/http';
 import { useEffect, useRef, useState } from 'react';
+
+import { useMuseStore } from '@/src/store/useMuseStore';
 import {
   Keyboard,
   Platform,
@@ -179,6 +181,18 @@ export function MultiFunctionalComposer({
     Array<{ id: string; label: string; prompt: string }>
   >([]);
   const inputRef = useRef<any>(null);
+
+  /**
+   * A choice card's "都不是 / 直接输入" tap cannot reach this ref, so it bumps a
+   * counter in the store. Watching the counter (not a boolean) keeps repeat
+   * requests working.
+   */
+  const composerFocusRequest = useMuseStore((s) => s.composerFocusRequest);
+  useEffect(() => {
+    if (composerFocusRequest === 0) return;
+    const timer = setTimeout(() => inputRef.current?.focus(), 60);
+    return () => clearTimeout(timer);
+  }, [composerFocusRequest]);
 
   // --- live partials from the device recognizer ------------------------------
   useSpeechRecognitionEvent('result', (event) => {

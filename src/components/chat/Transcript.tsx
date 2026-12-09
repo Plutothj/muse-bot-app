@@ -39,6 +39,8 @@ import { ConfirmationMark } from '@/src/components/animations/ConfirmationMark';
 import { MarkdownBody } from '@/src/components/chat/MarkdownBody';
 import { speakBriefing } from '@/src/services/device/deviceActions';
 import { ParallelPlanCard } from '@/src/components/chat/ParallelPlanCard';
+import { ChoiceCard } from '@/src/components/chat/ChoiceCard';
+import { focusComposerForChoice, resolveChoiceCard } from '@/src/services/choiceCards';
 import { WorkflowProposalCard } from '@/src/components/chat/WorkflowProposalCard';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { FlatRadii, useFlatPalette, type FlatColorScheme } from '@/src/theme/flat';
@@ -48,6 +50,7 @@ import type {
   ArtifactRef,
   BrowserLivePayload,
   ChatMessage,
+  ChoiceCardPayload,
   ParallelPlanState,
   WorkflowRecord,
 } from '@/src/types/muse';
@@ -59,6 +62,17 @@ const USER_WIDTH = '74%' as const;
 const DIVIDER_GAP_MS = 5 * 60 * 1000;
 /** Consecutive bubbles from the same side within 2 minutes merge into one group. */
 const BUBBLE_GROUP_GAP_MS = 2 * 60 * 1000;
+/**
+ * The server history row and the live stream message can carry the same reply
+ * under different ids. The store now collapses them, but the transcript also
+ * skips a live copy whose text already exists in history so a merge that has
+ * not landed yet cannot flash a duplicate bubble.
+ */
+const DUPLICATE_TEXT_WINDOW_MS = 15 * 60 * 1000;
+
+function normalizedText(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
 
 export type TranscriptItem =
   | { kind: 'divider'; id: string; time: Date }
@@ -88,6 +102,7 @@ export type TranscriptItem =
   | { kind: 'artifact'; id: string; artifact: ArtifactRef; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | { kind: 'a2ui'; id: string; surfaceId: string; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | { kind: 'plan'; id: string; plan: ParallelPlanState; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
+  | { kind: 'choice'; id: string; choice: ChoiceCardPayload; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | { kind: 'workflow'; id: string; workflow: WorkflowRecord; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | {
       kind: 'proactive';
@@ -136,10 +151,14 @@ export function buildTranscript(
   const persistedUserTexts = new Map<string, number>();
   for (const message of history) {
     if (message.role === 'user' && message.kind === 'text') {
-      const text = message.content ?? '';
+      const text = normalizedText(message.content ?? '');
       persistedUserTexts.set(text, (persistedUserTexts.get(text) ?? 0) + 1);
     }
   }
+
+  // Text → timestamp of the last agent reply already in history. Used both to
+  // collapse a duplicated history pair and to suppress the matching live copy.
+  const agentTextSeen = new Map<string, number>();
 
   // Agent replies are persisted with the same id as their live counterpart.
   const persistedIds = new Set(history.map((message) => message.id));
@@ -148,26 +167,26 @@ export function buildTranscript(
     const createdAt = new Date(message.createdAt);
     switch (message.kind) {
       case 'text':
-        items.push(
-          message.role === 'user'
-            ? {
-                kind: 'user',
-                id: message.id,
-                text: message.content ?? '',
-                createdAt,
-                attachmentNames: message.attachmentNames,
-                attachmentUris: message.attachmentUris,
-                deliveryState: message.deliveryState,
-              }
-            : {
-                kind: 'agent-text',
-                id: message.id,
-                // The server may append `[emotion:10]` as a side-channel hint;
-                // it drives the orb but must never reach the bubble.
-                text: extractEmotionTag(message.content ?? '').cleaned,
-                createdAt,
-              },
-        );
+        if (message.role !== 'user') {
+          const text = extractEmotionTag(message.content ?? '').cleaned;
+          const key = normalizedText(text);
+          const seenAt = agentTextSeen.get(key);
+          if (seenAt !== undefined && Math.abs(createdAt.getTime() - seenAt) < DUPLICATE_TEXT_WINDOW_MS) {
+            break;
+          }
+          agentTextSeen.set(key, createdAt.getTime());
+          items.push({ kind: 'agent-text', id: message.id, text, createdAt });
+          break;
+        }
+        items.push({
+          kind: 'user',
+          id: message.id,
+          text: message.content ?? '',
+          createdAt,
+          attachmentNames: message.attachmentNames,
+          attachmentUris: message.attachmentUris,
+          deliveryState: message.deliveryState,
+        });
         break;
       case 'tool_progress':
         items.push({ kind: 'tool', id: message.id, message, createdAt });
@@ -198,6 +217,9 @@ export function buildTranscript(
       case 'parallel_plan':
         if (message.plan) items.push({ kind: 'plan', id: message.id, plan: message.plan, createdAt });
         break;
+      case 'choice_card':
+        if (message.choice) items.push({ kind: 'choice', id: message.id, choice: message.choice, createdAt });
+        break;
       case 'workflow_proposal':
         if (message.workflow) items.push({ kind: 'workflow', id: message.id, workflow: message.workflow, createdAt });
         break;
@@ -214,9 +236,10 @@ export function buildTranscript(
 
     if (message.role === 'user') {
       // Skip if this line is already rendered from persisted history.
-      const remaining = persistedUserTexts.get(text) ?? 0;
+      const key = normalizedText(text);
+      const remaining = persistedUserTexts.get(key) ?? 0;
       if (remaining > 0) {
-        persistedUserTexts.set(text, remaining - 1);
+        persistedUserTexts.set(key, remaining - 1);
         continue;
       }
       items.push({ kind: 'user', id: message.id, text, createdAt });
@@ -228,6 +251,16 @@ export function buildTranscript(
 
     const cleaned = extractEmotionTag(text).cleaned;
     if (!cleaned) continue;
+
+    // The same reply may already be in history under the server's row id; a
+    // 15-minute window keeps genuinely repeated short replies ("好的") intact
+    // while hiding the local/server mirror pair.
+    const key = normalizedText(cleaned);
+    const seenAt = agentTextSeen.get(key);
+    if (seenAt !== undefined && Math.abs(createdAt.getTime() - seenAt) < DUPLICATE_TEXT_WINDOW_MS) {
+      continue;
+    }
+    agentTextSeen.set(key, createdAt.getTime());
 
     items.push({ kind: 'agent-text', id: message.id, text: cleaned, createdAt, streaming: isStreaming });
   }
@@ -892,13 +925,19 @@ export function TranscriptRow({
         <BrowserCard live={item.live} palette={palette} />
       ) : item.kind === 'a2ui' ? (
         <A2UISurfaceRenderer surfaceId={item.surfaceId} />
+      ) : item.kind === 'choice' ? (
+        <ChoiceCard
+          card={item.choice}
+          onChoose={(option) => resolveChoiceCard(item.id, item.choice, [option])}
+          onFreeText={() => focusComposerForChoice(item.id, item.choice)}
+        />
       ) : item.kind === 'plan' ? (
         <ParallelPlanCard plan={item.plan} />
       ) : item.kind === 'workflow' ? (
         <WorkflowProposalCard workflow={item.workflow} />
-      ) : (
+      ) : item.kind === 'artifact' ? (
         <ArtifactCard artifact={item.artifact} palette={palette} />
-      )}
+      ) : null}
     </AgentRow>
   );
 }

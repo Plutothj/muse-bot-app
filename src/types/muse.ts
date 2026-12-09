@@ -16,7 +16,50 @@ export type MessageKind =
   | 'proactive_notice'
   | 'a2ui_surface'
   | 'parallel_plan'
-  | 'workflow_proposal';
+  | 'workflow_proposal'
+  // Zero-risk interaction cards, deliberately distinct from `approval_request`:
+  // they must never look like an approval, or the confirm tap stops carrying
+  // weight when it actually matters.
+  | 'choice_card'
+  | 'input_card'
+  | 'takeover_card'
+  | 'undo_receipt';
+
+/**
+ * Lifecycle shared by every interactive card.
+ *
+ * `superseded` is the important one: a pending choice the user ignored and then
+ * typed past. Hiding it loses what was asked; leaving it live lets a stale
+ * option be tapped after the conversation moved on.
+ */
+export type CardLifecycleStatus =
+  | 'pending'
+  | 'submitting'
+  | 'resolved'
+  | 'rejected'
+  | 'expired'
+  | 'superseded';
+
+export type ChoiceCardOption = {
+  id: string;
+  label: string;
+  description?: string;
+  badge?: string;
+};
+
+export type ChoiceCardPayload = {
+  interactionId: string;
+  threadId: string;
+  title: string;
+  subtitle?: string;
+  mode: 'single' | 'multi';
+  allowFreeText: boolean;
+  options: ChoiceCardOption[];
+  status: CardLifecycleStatus;
+  /** Single-line receipt shown once the card collapses. */
+  resolvedSummary?: string;
+  createdAt: string;
+};
 
 export type PlanStepStatus =
   | 'pending'
@@ -143,6 +186,7 @@ export interface ChatMessage {
   attachmentUris?: string[];
   plan?: ParallelPlanState;
   workflow?: WorkflowRecord;
+  choice?: ChoiceCardPayload;
 }
 
 export interface IdeaCard {
