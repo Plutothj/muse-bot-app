@@ -86,11 +86,16 @@ export const HeaderMetrics = {
   minRowHeight: 52,
 } as const;
 
-/** 底部悬浮输入框几何。 */
+/** 底部输入框几何。 */
 export const ComposerMetrics = {
   horizontalMargin: 14,
   bottomGap: 10,
   fadeHeight: 110,
-  listPaddingBottom: 104,
+  /**
+   * The composer now sits in normal flow below the list rather than floating
+   * over it, so the list only needs a small breathing gap — the old 104px
+   * reserved space for a floating composer and now renders as dead scroll room.
+   */
+  listPaddingBottom: 16,
   radius: 28,
 } as const;

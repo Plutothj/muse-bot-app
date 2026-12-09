@@ -2,12 +2,12 @@ import { LegendList } from '@legendapp/list/react-native';
 import { BlurTargetView } from 'expo-blur';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
-import { LinearGradient } from 'expo-linear-gradient';
 import { Redirect, router, useNavigation } from 'expo-router';
 import { AnimatePresence, MotiView } from 'moti';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { KeyboardAvoidingView, KeyboardStickyView } from 'react-native-keyboard-controller';
+import { useKeyboardHandler, useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
+import Animated, { runOnJS, useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ActivitySheet } from '@/src/components/ActivitySheet';
@@ -305,6 +305,43 @@ export default function ChatScreen() {
     setShowJumpPill(false);
   }, []);
 
+  /**
+   * Keyboard layout.
+   *
+   * `KeyboardStickyView` only translates the composer upward — it does not move
+   * the list above it, so the composer slid over the last messages and the list
+   * stayed hidden behind the keyboard. Wrapping the list in
+   * `KeyboardAvoidingView` on top of that double-shifted the composer and pushed
+   * it off screen.
+   *
+   * Instead the keyboard's height becomes real layout space at the bottom: a
+   * spacer that grows in step with the IME pushes the list (and the composer
+   * below it) up together, so the header stays put and content is never covered.
+   */
+  const { height: keyboardHeight } = useReanimatedKeyboardAnimation();
+  // The spacer also has to cover the bottom safe-area inset while the keyboard
+  // is closed, otherwise the composer floats above the home indicator.
+  const bottomInset = Math.max(insets.bottom, ComposerMetrics.bottomGap);
+  const keyboardSpacerStyle = useAnimatedStyle(() => ({
+    height: Math.max(Math.abs(keyboardHeight.value), bottomInset),
+  }));
+
+  /** Keeps the transcript pinned to the newest bubble when the IME opens. */
+  const pinToBottomOnKeyboardOpen = useCallback(() => {
+    if (!isAtBottomRef.current) return;
+    requestAnimationFrame(() => listRef.current?.scrollToEnd?.({ animated: true }));
+  }, []);
+
+  useKeyboardHandler(
+    {
+      onStart: (event) => {
+        'worklet';
+        if (event.height > 0) runOnJS(pinToBottomOnKeyboardOpen)();
+      },
+    },
+    [pinToBottomOnKeyboardOpen],
+  );
+
   const lastItem = items[items.length - 1];
   useEffect(() => {
     const length = lastItem && 'text' in lastItem ? lastItem.text?.length ?? 0 : 0;
@@ -505,17 +542,7 @@ export default function ChatScreen() {
       {/* Wrapping the transcript in BlurTargetView is what lets the composer's
           BlurView actually sample the scrolling content underneath it on
           Android. Without this ref expo-blur falls back to no blur.
-          `box-none` keeps the wrapper from swallowing taps meant for cards.
-
-          Under edge-to-edge the window no longer resizes for the IME, so
-          `adjustResize` on MainActivity is a no-op and only the composer moved
-          (KeyboardStickyView). The transcript therefore kept its full height and
-          its lower messages sat behind the keyboard. This view shrinks with the
-          keyboard so the list viewport ends where the composer begins. */}
-      <KeyboardAvoidingView
-        style={styles.list}
-        behavior="height"
-        automaticOffset>
+          `box-none` keeps the wrapper from swallowing taps meant for cards. */}
       <BlurTargetView ref={blurTargetRef} style={styles.list} pointerEvents="box-none">
       {Platform.OS === 'web' ? (
         <ScrollView
@@ -545,6 +572,10 @@ export default function ChatScreen() {
           style={styles.list}
           contentContainerStyle={[styles.listContent, { paddingTop: headerClearance }]}
           showsVerticalScrollIndicator={false}
+          // Keeps the newest bubble against the composer when the list viewport
+          // shrinks for the IME.
+          maintainScrollAtEnd
+          maintainScrollAtEndThreshold={0.2}
           onScroll={(event) => {
             const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
             const distance = contentSize.height - contentOffset.y - layoutMeasurement.height;
@@ -554,7 +585,6 @@ export default function ChatScreen() {
         />
       )}
       </BlurTargetView>
-      </KeyboardAvoidingView>
 
       {uploadError ? (
         <Pressable
@@ -577,7 +607,10 @@ export default function ChatScreen() {
             animate={{ opacity: 1, translateY: 0 }}
             exit={{ opacity: 0, translateY: 12 }}
             transition={MotionPresets.springSmooth}
-            style={[styles.jumpWrap, { bottom: Math.max(insets.bottom, 12) + 96 }]}>
+            // The composer is in normal flow now, so the pill only has to clear
+            // the list's own bottom edge — the old +96 cleared a floating
+            // composer that is no longer there.
+            style={[styles.jumpWrap, { bottom: 16 }]}>
             <Pressable
               onPress={() => scrollToBottom()}
               style={[styles.jumpPill, { backgroundColor: palette.primary }]}>
@@ -587,17 +620,15 @@ export default function ChatScreen() {
         )}
       </AnimatePresence>
 
-      {/* Bottom fade: messages dissolve under the floating composer instead of
-          being hard-clipped by it. */}
-      <LinearGradient
-        pointerEvents="none"
-        colors={['transparent', palette.fadeTo]}
-        style={[styles.bottomFade, { height: ComposerMetrics.fadeHeight }]}
-      />
+      {/* The composer now occupies real layout space below the list, so there is
+          nothing overlapping the last bubbles. The old bottom fade existed only
+          to hide the hard clip where a floating composer covered them; keeping
+          it would wash out the newest message for no reason. */}
 
-      <KeyboardStickyView
-        style={{ paddingBottom: Math.max(insets.bottom, ComposerMetrics.bottomGap) }}>
-        <MultiFunctionalComposer
+      {/* The composer sits in normal flow, so the spacer below it is real layout
+          height: as the IME opens, the list and composer are pushed up together
+          instead of the composer floating over the messages. */}
+      <MultiFunctionalComposer
           threadId={activeThreadId}
           value={input}
           onChangeText={(text) => {
@@ -634,7 +665,10 @@ export default function ChatScreen() {
             setClipboardHint(null);
           }}
         />
-      </KeyboardStickyView>
+
+      {/* Real layout space matching the IME, so the composer sits directly on
+          the keyboard and the list above it is pushed up rather than covered. */}
+      <Animated.View style={keyboardSpacerStyle} />
 
       <ActivitySheet ref={activityRef} />
     </View>
@@ -650,7 +684,6 @@ const styles = StyleSheet.create({
   errorBar: { marginHorizontal: 16, marginBottom: 6, borderRadius: 10, padding: 8 },
   jumpWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   jumpPill: { borderRadius: FlatRadii.pill, paddingHorizontal: 16, paddingVertical: 8 },
-  bottomFade: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   emptyChat: { alignItems: 'center', paddingTop: 120, paddingHorizontal: 40, gap: 8 },
   emptyChatTitle: { fontSize: 15.5, fontWeight: '600' },
   emptyChatBody: { fontSize: 13, textAlign: 'center', lineHeight: 20 },

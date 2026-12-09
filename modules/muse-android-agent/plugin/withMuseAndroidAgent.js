@@ -61,6 +61,20 @@ const withMuseAndroidAgent = (config) =>
       }
     }
 
+    // --- soft input mode ---------------------------------------------------
+    // `adjustNothing`, not `adjustResize`. Under edge-to-edge the window is not
+    // resized for the IME anyway, and this codebase drives the keyboard offset
+    // itself (a spacer that grows with the IME in the chat screen). Leaving
+    // adjustResize in place made some OEM builds resize as well, which is what
+    // double-shifted the composer off screen.
+    app.activity = app.activity || [];
+    for (const activity of app.activity) {
+      const attrs = activity.$ || {};
+      if (attrs['android:name'] === '.MainActivity' || attrs['android:name'] === 'com.anonymous.museapp.MainActivity') {
+        attrs['android:windowSoftInputMode'] = 'adjustNothing';
+      }
+    }
+
     // --- package visibility (Android 11+) ----------------------------------
     // Without this, getLaunchIntentForPackage() returns null for every app and
     // `open_app` in the phone-use action list silently no-ops.
