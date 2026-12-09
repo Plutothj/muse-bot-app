@@ -8,7 +8,9 @@ import type {
   ParallelPlanState,
   WorkflowRecord,
 } from '@/src/types/muse';
+import { presentMuseNotification } from '@/src/services/notifications/present';
 import { presentLocalNotification } from './deliverProactive';
+import { AppState } from 'react-native';
 
 /**
  * Handles `muse_event` frames pushed by the cloud over the device socket.
@@ -173,6 +175,32 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
 
     case 'approval_request': {
       applyApproval(asRecord(event.payload));
+      break;
+    }
+
+    case 'chat_reply_ready': {
+      // The turn finished while this app was in the background (or the SSE
+      // stream had already died). The server is telling us the answer exists so
+      // we can raise a `muse_chat` heads-up instead of the user finding an
+      // unanswered message when they come back.
+      const threadId = String(event.threadId ?? 'main');
+      const messageId = String(event.messageId ?? '');
+      const preview = String(event.previewText ?? '');
+      const title = String(event.title ?? 'Muse');
+      if (!preview) break;
+
+      // Only notify when the user is not already looking at this conversation:
+      // a banner over a reply that is visibly streaming in would be noise.
+      if (AppState.currentState !== 'active') {
+        void presentMuseNotification({
+          type: 'chat_reply',
+          title,
+          body: preview,
+          // One slot per thread: a second reply in the same conversation
+          // replaces the first instead of stacking.
+          identifier: `muse-chat-${threadId}`,
+        });
+      }
       break;
     }
 

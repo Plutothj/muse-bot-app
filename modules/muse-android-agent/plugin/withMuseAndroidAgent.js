@@ -33,6 +33,11 @@ const PERMISSIONS = [
   // Call state for the silence gate; the peer name additionally needs call log.
   'android.permission.READ_PHONE_STATE',
   'android.permission.READ_CALL_LOG',
+  // Outbound SMS and calls. Both are approval-gated in the app; the permissions
+  // let the approved action actually run, and each has a no-permission fallback
+  // that opens the system composer/dialer instead.
+  'android.permission.SEND_SMS',
+  'android.permission.CALL_PHONE',
   // Wake word: microphone foreground service + always-on listening.
   'android.permission.FOREGROUND_SERVICE_MICROPHONE',
   'android.permission.WAKE_LOCK',
@@ -107,6 +112,64 @@ const withMuseAndroidAgent = (config) =>
       manifest.queries.push({
         intent: [
           { action: [{ $: { 'android:name': 'android.speech.RecognitionService' } }] },
+        ],
+      });
+    }
+
+    // Health Connect: the provider package must be visible to query it, and
+    // Android 14+ additionally requires an activity-alias that answers the
+    // permission-rationale intent. Without the alias the system refuses to show
+    // the authorisation screen at all, which is why enabling health data did
+    // nothing.
+    const hasHealthQuery = manifest.queries.some((query) =>
+      (query.package || []).some(
+        (entry) => entry.$['android:name'] === 'com.google.android.apps.healthdata',
+      ),
+    );
+    if (!hasHealthQuery) {
+      manifest.queries.push({
+        package: [{ $: { 'android:name': 'com.google.android.apps.healthdata' } }],
+      });
+    }
+
+    const HEALTH_PRIVACY_PERMISSION = 'android.permission.START_VIEW_PERMISSION_USAGE';
+    if (!hasPermission(HEALTH_PRIVACY_PERMISSION)) {
+      manifest['uses-permission'].push({
+        $: { 'android:name': HEALTH_PRIVACY_PERMISSION },
+      });
+    }
+
+    // Minimal read scopes: sleep and resting heart rate, matching what
+    // HealthConnectBridge.requiredPermissions() actually reads. Declaring more
+    // than we use would make the consent screen ask for unrelated data.
+    for (const scope of [
+      'android.permission.health.READ_SLEEP',
+      'android.permission.health.READ_HEART_RATE',
+    ]) {
+      if (!hasPermission(scope)) {
+        manifest['uses-permission'].push({ $: { 'android:name': scope } });
+      }
+    }
+
+    app['activity-alias'] = app['activity-alias'] || [];
+    const hasPrivacyAlias = app['activity-alias'].some(
+      (alias) => alias.$['android:name'] === 'ViewPermissionUsageActivity',
+    );
+    if (!hasPrivacyAlias) {
+      app['activity-alias'].push({
+        $: {
+          'android:name': 'ViewPermissionUsageActivity',
+          'android:exported': 'true',
+          'android:targetActivity': '.MainActivity',
+          'android:permission': HEALTH_PRIVACY_PERMISSION,
+        },
+        'intent-filter': [
+          {
+            action: [{ $: { 'android:name': 'android.intent.action.VIEW_PERMISSION_USAGE' } }],
+            category: [
+              { $: { 'android:name': 'android.intent.category.HEALTH_PERMISSIONS' } },
+            ],
+          },
         ],
       });
     }

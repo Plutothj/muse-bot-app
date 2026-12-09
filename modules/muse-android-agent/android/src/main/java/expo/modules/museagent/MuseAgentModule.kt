@@ -191,6 +191,29 @@ class MuseAgentModule : Module() {
       )
     }
 
+    // --- SMS / telephony ---------------------------------------------------
+    // These reach another person, so the cloud requires an approvalId and the
+    // dispatcher marks them `requiresUserConfirm`. PhoneCommsHelper still
+    // validates every number on its own — this layer never assumes the caller
+    // was well-behaved.
+    AsyncFunction("sendSms") { phoneNumber: String, body: String, subscriptionId: Int? ->
+      val context = appContext.reactContext
+        ?: return@AsyncFunction mapOf("ok" to false, "message" to "原生上下文不可用")
+      PhoneCommsHelper.sendSms(context, phoneNumber, body, subscriptionId)
+    }
+
+    AsyncFunction("placeCall") { phoneNumber: String, mode: String, speakerphone: Boolean? ->
+      val context = appContext.reactContext
+        ?: return@AsyncFunction mapOf("ok" to false, "message" to "原生上下文不可用")
+      PhoneCommsHelper.placeCall(context, phoneNumber, mode, speakerphone ?: false)
+    }
+
+    AsyncFunction("getTelephonyPermissionState") {
+      val context = appContext.reactContext
+        ?: return@AsyncFunction mapOf("sms" to false, "call" to false)
+      PhoneCommsHelper.permissionState(context)
+    }
+
     /**
      * Whether Muse is exempt from battery optimisation.
      *

@@ -5,7 +5,7 @@ import * as Haptics from 'expo-haptics';
 import { Redirect, router, useNavigation } from 'expo-router';
 import { AnimatePresence, MotiView } from 'moti';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useKeyboardHandler, useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
 import Animated, { runOnJS, useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -265,6 +265,24 @@ export default function ChatScreen() {
     }
     if (mapped.length > 0) mergeMessages(activeThreadId, mapped);
   }, [serverHistory.data, activeThreadId, mergeMessages]);
+
+  /**
+   * Pull anything that landed while the app was backgrounded.
+   *
+   * Android suspends the SSE stream when the app leaves the foreground, but the
+   * server keeps generating and persists the finished reply. Without a refetch
+   * on resume the user returns to a conversation that looks unanswered until
+   * some later poll happens to fire.
+   *
+   * `mergeMessages` is idempotent by message id, so refetching the same window
+   * cannot duplicate bubbles.
+   */
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next === 'active') void serverHistory.refetch();
+    });
+    return () => subscription.remove();
+  }, [serverHistory]);
 
   // Only this thread's persisted history feeds the list.
   const history = useMemo(

@@ -16,8 +16,10 @@ import {
   hasAccessibilityEnabled,
   hasNotificationAccess,
   hasUsageAccess,
+  placeCall,
   replyToNotification,
   runPhoneUseActions,
+  sendSms,
 } from '@/src/services/device/nativeAgent';
 import {
   describeDeviceStatus,
@@ -225,6 +227,34 @@ export async function dispatchDeviceTool(call: DeviceToolCallRequest): Promise<{
         ok: true,
         message: `找到 ${result.contacts.length} 位联系人 · ${lines.join('；')}`,
       };
+    }
+    case 'device.send_sms': {
+      // Same server-side contract as reply_notification: no approval, no send.
+      if (!call.requiresUserConfirm && !call.preApproved) {
+        return { ok: false, message: '发送短信必须先经用户批准' };
+      }
+      const phoneNumber = String(call.args.phoneNumber ?? '');
+      const body = String(call.args.body ?? '');
+      const result = await sendSms({
+        phoneNumber,
+        body,
+        subscriptionId:
+          typeof call.args.subscriptionId === 'number' ? call.args.subscriptionId : undefined,
+      });
+      if (result.ok) await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      return { ok: result.ok, message: result.message ?? (result.ok ? '短信已处理' : '发送失败') };
+    }
+    case 'device.place_call': {
+      if (!call.requiresUserConfirm && !call.preApproved) {
+        return { ok: false, message: '拨打电话必须先经用户批准' };
+      }
+      const result = await placeCall({
+        phoneNumber: String(call.args.phoneNumber ?? ''),
+        mode: call.args.mode === 'dialer_only' ? 'dialer_only' : 'direct_call',
+        speakerphone: call.args.speakerphone === true,
+      });
+      if (result.ok) await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      return { ok: result.ok, message: result.message ?? (result.ok ? '已处理' : '拨号失败') };
     }
 
     // --- L2: notification reply + usage stats ---

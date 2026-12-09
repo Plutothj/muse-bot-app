@@ -23,8 +23,15 @@ import { inferActivity } from './activityInference';
 const STEPS_KEY = 'muse-steps';
 const LAST_SAMPLE_KEY = 'muse-steps-last';
 
-/** Raw counters live outside the snapshot so a restart does not reset today. */
-type StepLedger = { dayKey: string; steps: number; baseline: number | null };
+/**
+ * Accumulated steps for one calendar day, kept outside the snapshot so a
+ * process restart does not zero the total.
+ *
+ * Deliberately no `baseline`: `expo-sensors`' `watchStepCount` delivers deltas,
+ * not the platform's raw `TYPE_STEP_COUNTER` value, so there is no
+ * reboot jump to correct for. A field that implied otherwise sat unused here.
+ */
+type StepLedger = { dayKey: string; steps: number };
 
 function todayKey(): string {
   return new Date().toLocaleDateString('en-CA');
@@ -38,7 +45,7 @@ function readLedger(): StepLedger | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StepLedger;
     // A new day starts a new count.
-    if (parsed.dayKey !== todayKey()) return { dayKey: todayKey(), steps: 0, baseline: null };
+    if (parsed.dayKey !== todayKey()) return { dayKey: todayKey(), steps: 0 };
     return parsed;
   } catch {
     return null;
@@ -54,7 +61,7 @@ function writeLedger(ledger: StepLedger): void {
   }
 }
 
-let ledger: StepLedger = readLedger() ?? { dayKey: todayKey(), steps: 0, baseline: null };
+let ledger: StepLedger = readLedger() ?? { dayKey: todayKey(), steps: 0 };
 
 // Pure cadence logic lives in activityInference.ts so it can be tested without
 // pulling in the native pedometer module.
@@ -88,7 +95,7 @@ export async function syncMotionSnapshot(): Promise<{
       const result = await Pedometer.getStepCountAsync(start, new Date());
       if (typeof result.steps === 'number' && result.steps >= 0) {
         todaySteps = result.steps;
-        ledger = { dayKey: todayKey(), steps: todaySteps, baseline: null };
+        ledger = { dayKey: todayKey(), steps: todaySteps };
         writeLedger(ledger);
       }
     } catch {
@@ -146,6 +153,16 @@ export function startStepAccumulator(): () => void {
       const delta = Number(result.steps ?? 0);
       if (delta <= 0) return;
 
+      // Roll over before accumulating. `ledger` is loaded once at module eval,
+      // so an app that stayed alive past midnight (or was backgrounded over it)
+      // would otherwise keep adding today's steps onto yesterday's total.
+      // Crossing the boundary attributes this delta to the new day, which is the
+      // closest a delta-only counter can get.
+      const today = todayKey();
+      if (ledger.dayKey !== today) {
+        ledger = { dayKey: today, steps: 0 };
+      }
+
       ledger = { ...ledger, steps: ledger.steps + delta };
       writeLedger(ledger);
 
@@ -172,6 +189,6 @@ export function startStepAccumulator(): () => void {
 
 /** Resets today's counter (the ledger also self-resets on a new day). */
 export function resetStepLedger(): void {
-  ledger = { dayKey: todayKey(), steps: 0, baseline: null };
+  ledger = { dayKey: todayKey(), steps: 0 };
   writeLedger(ledger);
 }

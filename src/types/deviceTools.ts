@@ -22,6 +22,10 @@ export type DeviceToolName =
   | 'device.calendar_delete_event'
   | 'device.set_alarm_or_timer'
   | 'device.search_contact'
+  // Outbound comms. These reach another person, so both are approval-gated and
+  // their numbers are screened in Kotlin (emergency / premium codes refused).
+  | 'device.send_sms'
+  | 'device.place_call'
   // L2: notification reply / usage stats
   | 'device.reply_notification'
   | 'device.get_usage_summary'
@@ -47,6 +51,9 @@ export type DeviceToolCallRequest = {
 export const APPROVAL_REQUIRED_TOOLS: DeviceToolName[] = [
   'device.reply_notification',
   'device.calendar_delete_event',
+  // Anything that speaks to a third party or places a call must be confirmed.
+  'device.send_sms',
+  'device.place_call',
 ];
 
 export type PhoneUseAction =

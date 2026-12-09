@@ -43,6 +43,17 @@ type NativeAgent = {
   getCallState?: () => Promise<{ inCall: boolean; ringing: boolean; lastCallEndedAt: number }>;
   getLastCallPeer?: () => Promise<{ peer: string | null; known: boolean }>;
   isIgnoringBatteryOptimizations?: () => Promise<boolean>;
+  sendSms?: (
+    phoneNumber: string,
+    body: string,
+    subscriptionId?: number,
+  ) => Promise<Record<string, unknown>>;
+  placeCall?: (
+    phoneNumber: string,
+    mode: string,
+    speakerphone?: boolean,
+  ) => Promise<Record<string, unknown>>;
+  getTelephonyPermissionState?: () => Promise<{ sms: boolean; call: boolean }>;
   startForegroundService?: (title?: string, text?: string) => Promise<boolean>;
   stopForegroundService?: () => Promise<boolean>;
   isForegroundServiceRunning?: () => Promise<boolean>;
@@ -218,6 +229,69 @@ export async function getLastCallPeer(): Promise<{ peer: string | null; known: b
     return await agent.getLastCallPeer();
   } catch {
     return { peer: null, known: false };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// SMS / telephony
+// ---------------------------------------------------------------------------
+
+export type SendSmsResult = {
+  ok: boolean;
+  /** `silent` sent through SmsManager, `composer` opened the system UI instead. */
+  mode?: 'silent' | 'composer' | 'rejected' | 'failed';
+  /** Null while the platform is still delivering the SENT broadcast. */
+  delivered?: boolean | null;
+  parts?: number;
+  message?: string;
+};
+
+export async function sendSms(input: {
+  phoneNumber: string;
+  body: string;
+  subscriptionId?: number;
+}): Promise<SendSmsResult> {
+  const agent = loadNativeAgent();
+  if (!agent?.sendSms) return { ok: false, message: '短信能力不可用（非 Android 或原生模块缺失）' };
+  try {
+    return (await agent.sendSms(input.phoneNumber, input.body, input.subscriptionId)) as SendSmsResult;
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : '发送短信失败' };
+  }
+}
+
+export type PlaceCallResult = {
+  ok: boolean;
+  mode?: 'direct_call' | 'dialer' | 'rejected' | 'failed';
+  message?: string;
+};
+
+export async function placeCall(input: {
+  phoneNumber: string;
+  mode: 'direct_call' | 'dialer_only';
+  speakerphone?: boolean;
+}): Promise<PlaceCallResult> {
+  const agent = loadNativeAgent();
+  if (!agent?.placeCall) return { ok: false, message: '拨号能力不可用（非 Android 或原生模块缺失）' };
+  try {
+    return (await agent.placeCall(
+      input.phoneNumber,
+      input.mode,
+      input.speakerphone ?? false,
+    )) as PlaceCallResult;
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : '拨号失败' };
+  }
+}
+
+/** Whether SEND_SMS / CALL_PHONE are granted, so the UI can explain the outcome up front. */
+export async function getTelephonyPermissionState(): Promise<{ sms: boolean; call: boolean }> {
+  const agent = loadNativeAgent();
+  if (!agent?.getTelephonyPermissionState) return { sms: false, call: false };
+  try {
+    return await agent.getTelephonyPermissionState();
+  } catch {
+    return { sms: false, call: false };
   }
 }
 
