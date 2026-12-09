@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
+  runOnJS,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
@@ -46,14 +47,19 @@ export function LaunchOverlay({
     orbScale.value = withTiming(1, { duration: 420, easing: Easing.out(Easing.cubic) });
   }, [orbScale]);
 
+  /** Runs on the JS thread once the fade animation finishes on the UI thread. */
+  const handleFaded = useCallback(() => setGone(true), []);
+
   const fadeOut = useCallback(() => {
     opacity.value = withTiming(0, { duration: 260, easing: Easing.out(Easing.quad) }, (done) => {
       if (!done) return;
-      // Mounted state is cleared from JS after the animation, otherwise the
-      // overlay would keep the emotion engine mounted forever.
-      setTimeout(() => setGone(true), 0);
+      // The completion callback runs on the **UI thread**, so React state cannot
+      // be touched here — calling setState directly throws
+      // "Tried to synchronously call a Remote Function ... dispatchSetState on
+      // the UI Runtime" and leaves the app on a blank screen. Hop back first.
+      runOnJS(handleFaded)();
     });
-  }, [opacity]);
+  }, [opacity, handleFaded]);
 
   useEffect(() => {
     if (!visible) fadeOut();
