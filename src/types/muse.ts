@@ -47,6 +47,50 @@ export type ChoiceCardOption = {
   badge?: string;
 };
 
+export type InputFieldType =
+  | 'text'
+  | 'single_select'
+  | 'multi_select'
+  | 'slider'
+  | 'toggle'
+  | 'datetime';
+
+export type InputFieldSpec = {
+  name: string;
+  label: string;
+  type: InputFieldType;
+  required: boolean;
+  placeholder?: string;
+  defaultValue?: unknown;
+  options?: Array<{ value: string; label: string }>;
+  min?: number;
+  max?: number;
+  step?: number;
+};
+
+export type InputCardPayload = {
+  interactionId: string;
+  threadId: string;
+  title: string;
+  subtitle?: string;
+  submitLabel: string;
+  fields: InputFieldSpec[];
+  status: CardLifecycleStatus;
+  resolvedSummary?: string;
+  createdAt: string;
+};
+
+export type TakeoverCardPayload = {
+  interactionId: string;
+  threadId: string;
+  title: string;
+  reason: string;
+  targetApp?: string;
+  resumeHint?: string;
+  status: CardLifecycleStatus;
+  createdAt: string;
+};
+
 export type ChoiceCardPayload = {
   interactionId: string;
   threadId: string;
@@ -159,6 +203,14 @@ export interface ChatMessage {
   kind: MessageKind;
   content?: string;
   createdAt: string;
+  /**
+   * Assistant message this row belongs to. Tool progress is persisted as its own
+   * row, but it must render *before* the reply that produced it: the server
+   * stamps the assistant row when the turn starts, while the pill is created
+   * when the tool call arrives, so a plain timestamp sort can put the pill below
+   * the reply it belongs to. The transcript re-anchors by this id instead.
+   */
+  parentMessageId?: string;
   isStreaming?: boolean;
   isProactive?: boolean;
   proactiveSource?: string;
@@ -187,6 +239,8 @@ export interface ChatMessage {
   plan?: ParallelPlanState;
   workflow?: WorkflowRecord;
   choice?: ChoiceCardPayload;
+  input?: InputCardPayload;
+  takeover?: TakeoverCardPayload;
 }
 
 export interface IdeaCard {

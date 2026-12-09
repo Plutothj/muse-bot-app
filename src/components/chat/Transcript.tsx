@@ -40,7 +40,15 @@ import { MarkdownBody } from '@/src/components/chat/MarkdownBody';
 import { speakBriefing } from '@/src/services/device/deviceActions';
 import { ParallelPlanCard } from '@/src/components/chat/ParallelPlanCard';
 import { ChoiceCard } from '@/src/components/chat/ChoiceCard';
-import { focusComposerForChoice, resolveChoiceCard } from '@/src/services/choiceCards';
+import { InputCard } from '@/src/components/chat/InputCard';
+import { TakeoverCard } from '@/src/components/chat/TakeoverCard';
+import {
+  focusComposerForChoice,
+  resolveChoiceCard,
+  resolveTakeoverCard,
+  skipInputCard,
+  submitInputCard,
+} from '@/src/services/choiceCards';
 import { WorkflowProposalCard } from '@/src/components/chat/WorkflowProposalCard';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { FlatRadii, useFlatPalette, type FlatColorScheme } from '@/src/theme/flat';
@@ -51,6 +59,8 @@ import type {
   BrowserLivePayload,
   ChatMessage,
   ChoiceCardPayload,
+  InputCardPayload,
+  TakeoverCardPayload,
   ParallelPlanState,
   WorkflowRecord,
 } from '@/src/types/muse';
@@ -92,6 +102,8 @@ export type TranscriptItem =
   | { kind: 'a2ui'; id: string; surfaceId: string; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | { kind: 'plan'; id: string; plan: ParallelPlanState; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | { kind: 'choice'; id: string; choice: ChoiceCardPayload; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
+  | { kind: 'input'; id: string; input: InputCardPayload; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
+  | { kind: 'takeover'; id: string; takeover: TakeoverCardPayload; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | { kind: 'workflow'; id: string; workflow: WorkflowRecord; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | {
       kind: 'proactive';
@@ -136,14 +148,6 @@ export function buildTranscript(
   isStreaming = false,
 ): TranscriptItem[] {
   const items: PreDividerItem[] = [];
-
-  const persistedUserTexts = new Map<string, number>();
-  for (const message of history) {
-    if (message.role === 'user' && message.kind === 'text') {
-      const text = message.content ?? '';
-      persistedUserTexts.set(text, (persistedUserTexts.get(text) ?? 0) + 1);
-    }
-  }
 
   // Agent replies are persisted with the same id as their live counterpart.
   const persistedIds = new Set(history.map((message) => message.id));
@@ -205,6 +209,12 @@ export function buildTranscript(
       case 'choice_card':
         if (message.choice) items.push({ kind: 'choice', id: message.id, choice: message.choice, createdAt });
         break;
+      case 'input_card':
+        if (message.input) items.push({ kind: 'input', id: message.id, input: message.input, createdAt });
+        break;
+      case 'takeover_card':
+        if (message.takeover) items.push({ kind: 'takeover', id: message.id, takeover: message.takeover, createdAt });
+        break;
       case 'workflow_proposal':
         if (message.workflow) items.push({ kind: 'workflow', id: message.id, workflow: message.workflow, createdAt });
         break;
@@ -226,12 +236,6 @@ export function buildTranscript(
     if (persistedIds.has(message.id)) continue;
 
     if (message.role === 'user') {
-      // Skip if this line is already rendered from persisted history.
-      const remaining = persistedUserTexts.get(text) ?? 0;
-      if (remaining > 0) {
-        persistedUserTexts.set(text, remaining - 1);
-        continue;
-      }
       items.push({ kind: 'user', id: message.id, text, createdAt });
       continue;
     }
@@ -242,9 +246,15 @@ export function buildTranscript(
     items.push({ kind: 'agent-text', id: message.id, text: cleaned, createdAt, streaming: isStreaming });
   }
 
+  // Tool pills are re-anchored to their turn before dividers are computed: the
+  // assistant row is stamped when the request starts while the pill is created
+  // when the tool call arrives, so a plain timestamp sort can put the pill
+  // below the reply that produced it.
+  const ordered = anchorToolItemsToTurn(items);
+
   const withDividers: TranscriptItem[] = [];
   let lastTime = 0;
-  for (const item of items) {
+  for (const item of ordered) {
     if (lastTime && item.createdAt.getTime() - lastTime > DIVIDER_GAP_MS) {
       withDividers.push({ kind: 'divider', id: `d-${item.id}`, time: item.createdAt });
     }
@@ -252,7 +262,95 @@ export function buildTranscript(
     withDividers.push(item);
   }
 
-  return withGrouping(coalesceToolItems(withDividers));
+  return withGrouping(reconcileStaleToolRuns(coalesceToolItems(withDividers), isStreaming, live));
+}
+
+/**
+ * Moves tool pills above the assistant reply they belong to.
+ *
+ * `parentMessageId` is written when the pill is created. The reply row may carry
+ * an earlier server timestamp (it is stamped when the turn starts), so sorting
+ * by `createdAt` alone can place the pill after its own reply. Pills already
+ * above their reply are left untouched, and multiple pills of one turn keep
+ * their relative order.
+ */
+function anchorToolItemsToTurn(items: PreDividerItem[]): PreDividerItem[] {
+  const replyIndex = new Map<string, number>();
+  items.forEach((item, index) => {
+    if (item.kind === 'agent-text' && !replyIndex.has(item.id)) {
+      replyIndex.set(item.id, index);
+    }
+  });
+
+  // Only pills that currently sit *after* their reply need moving; the scan
+  // below keeps the rest exactly where they are.
+  const hoist = new Map<string, number[]>();
+  items.forEach((item, index) => {
+    if (item.kind !== 'tool') return;
+    const parent = item.message.parentMessageId;
+    if (!parent) return;
+    const replyAt = replyIndex.get(parent);
+    if (replyAt === undefined || index < replyAt) return;
+    const indexes = hoist.get(parent) ?? [];
+    indexes.push(index);
+    hoist.set(parent, indexes);
+  });
+  if (hoist.size === 0) return items;
+
+  const hoisted = new Set<number>();
+  for (const indexes of hoist.values()) for (const index of indexes) hoisted.add(index);
+
+  const ordered: PreDividerItem[] = [];
+  items.forEach((item, index) => {
+    if (item.kind === 'agent-text') {
+      for (const toolIndex of hoist.get(item.id) ?? []) ordered.push(items[toolIndex]);
+    }
+    if (hoisted.has(index)) return;
+    ordered.push(item);
+  });
+  return ordered;
+}
+
+/**
+ * Collapses stale `running` pills to a finished state.
+ *
+ * A `running` step is only truthful while its turn is still live. The terminal
+ * frame can be missed (app backgrounded, stream killed, or a row written by an
+ * older build), and the persisted row then renders an orange dot forever. Once
+ * the turn can no longer deliver a result, the pill is shown as finished; the
+ * database row is rewritten by `syncLiveDataParts` whenever the terminal frame
+ * *does* arrive.
+ */
+function reconcileStaleToolRuns(
+  items: TranscriptItem[],
+  isStreaming: boolean,
+  live: UIMessage[],
+): TranscriptItem[] {
+  // Only the latest assistant message can still deliver a terminal frame; a
+  // `running` pill left behind by an aborted turn must not stay orange just
+  // because that stale message is still in the live list.
+  const latestAssistant = [...live].reverse().find((message) => message.role === 'assistant');
+  const liveAssistantId = isStreaming ? latestAssistant?.id : undefined;
+
+  let changed = false;
+  const reconciled = items.map((item) => {
+    if (item.kind !== 'tool') return item;
+    const steps = item.message.toolSteps ?? [];
+    if (!steps.some((step) => step.status === 'running')) return item;
+    const parent = item.message.parentMessageId;
+    if (parent && parent === liveAssistantId) return item;
+    changed = true;
+    return {
+      ...item,
+      message: {
+        ...item.message,
+        toolSteps: steps.map((step) =>
+          step.status === 'running' ? { ...step, status: 'done' as const } : step,
+        ),
+      },
+    };
+  });
+  return changed ? reconciled : items;
 }
 
 /**
@@ -1016,6 +1114,20 @@ export function TranscriptRow({
           card={item.choice}
           onChoose={(option) => resolveChoiceCard(item.id, item.choice, [option])}
           onFreeText={() => focusComposerForChoice(item.id, item.choice)}
+        />
+      ) : item.kind === 'input' ? (
+        <InputCard
+          card={item.input}
+          onSubmit={(values, summary) =>
+            void submitInputCard({ messageId: item.id, card: item.input, values, summary })
+          }
+          onSkip={() => skipInputCard(item.id, item.input)}
+        />
+      ) : item.kind === 'takeover' ? (
+        <TakeoverCard
+          card={item.takeover}
+          onResumed={() => void resolveTakeoverCard({ messageId: item.id, card: item.takeover, resumed: true })}
+          onCancelled={() => void resolveTakeoverCard({ messageId: item.id, card: item.takeover, resumed: false })}
         />
       ) : item.kind === 'plan' ? (
         <ParallelPlanCard plan={item.plan} />

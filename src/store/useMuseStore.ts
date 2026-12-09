@@ -197,7 +197,12 @@ export const useMuseStore = create<MuseState>()(
         // SQLite is the durable copy; the array stays for rendering.
         persistMessage(message);
         set((state) => {
-          const messages = [...state.messages, message];
+          // Sorted insertion, not append: tool-progress rows and cards can
+          // arrive after the reply they preceded (the stream flushes late), and
+          // appending put "调用手机能力" below the answer it belongs to.
+          const messages = [...state.messages, message].sort(
+            (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+          );
           // Keep side-chat previews in sync so the drawer list stays useful.
           const sideChats =
             message.threadId === 'main'

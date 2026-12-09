@@ -1,5 +1,11 @@
+import { apiFetch } from '@/src/api/http';
 import { useMuseStore } from '@/src/store/useMuseStore';
-import type { ChoiceCardOption, ChoiceCardPayload } from '@/src/types/muse';
+import type {
+  ChoiceCardOption,
+  ChoiceCardPayload,
+  InputCardPayload,
+  TakeoverCardPayload,
+} from '@/src/types/muse';
 export { collapseOvertakenChoiceCards } from '@/src/services/choiceCardLifecycle';
 
 /**
@@ -90,3 +96,111 @@ export function focusComposerForChoice(messageId: string, card: ChoiceCardPayloa
   useMuseStore.getState().requestComposerFocus();
 }
 
+
+
+// ---------------------------------------------------------------------------
+// Input forms and takeover prompts
+// ---------------------------------------------------------------------------
+
+/** Posts the answer so a workflow-bound step can resume; best-effort. */
+async function reportInteraction(
+  interactionId: string,
+  value: unknown,
+  displayLabel: string,
+): Promise<'workflow' | 'chat' | 'none'> {
+  try {
+    const result = await apiFetch<{ resumedVia?: string; forwarded?: string }>(
+      `/v1/interactions/${encodeURIComponent(interactionId)}/respond`,
+      { method: 'POST', body: { value, displayLabel }, timeoutMs: 8000 },
+    );
+    if (result?.resumedVia === 'workflow') return 'workflow';
+    return result?.forwarded === 'chat' ? 'chat' : 'none';
+  } catch (error) {
+    console.warn('[interaction] respond failed', error);
+    return 'none';
+  }
+}
+
+function patchMessage(messageId: string, patch: Record<string, unknown>): void {
+  useMuseStore.setState((state) => ({
+    messages: state.messages.map((message) =>
+      message.id === messageId ? { ...message, ...patch } : message,
+    ),
+  }));
+}
+
+/**
+ * Submits a form card.
+ *
+ * A workflow-bound card only collapses locally: the step it wakes will report
+ * its own result, and injecting a chat turn as well would tell the model twice.
+ */
+export async function submitInputCard(input: {
+  messageId: string;
+  card: InputCardPayload;
+  values: Record<string, unknown>;
+  summary: string;
+}): Promise<void> {
+  patchMessage(input.messageId, {
+    input: {
+      ...input.card,
+      status: 'submitting',
+    },
+  });
+
+  const via = await reportInteraction(input.card.interactionId, input.values, input.summary);
+
+  patchMessage(input.messageId, {
+    input: {
+      ...input.card,
+      status: 'resolved',
+      resolvedSummary: `已提交 · ${input.summary || input.card.title}`,
+    },
+  });
+
+  if (via === 'chat') {
+    useMuseStore.getState().requestSend({
+      threadId: input.card.threadId,
+      text: `表单已填写：${input.summary}`,
+    });
+  }
+}
+
+/** Skips a form card without answering it. */
+export function skipInputCard(messageId: string, card: InputCardPayload): void {
+  patchMessage(messageId, {
+    input: { ...card, status: 'superseded', resolvedSummary: `已跳过 · ${card.title}` },
+  });
+  void reportInteraction(card.interactionId, null, '已跳过');
+}
+
+/**
+ * Resolves a takeover prompt.
+ *
+ * `resumed` is the "我已处理，继续" path; the workflow that stopped resumes, and
+ * a chat-bound one simply gets a turn telling the model to carry on.
+ */
+export async function resolveTakeoverCard(input: {
+  messageId: string;
+  card: TakeoverCardPayload;
+  resumed: boolean;
+}): Promise<void> {
+  const { messageId, card, resumed } = input;
+  patchMessage(messageId, {
+    takeover: { ...card, status: resumed ? 'resolved' : 'rejected' },
+  });
+
+  const via = await reportInteraction(
+    card.interactionId,
+    { resumed },
+    resumed ? '已接管并继续' : '已取消任务',
+  );
+
+  if (!resumed) return;
+  if (via === 'chat') {
+    useMuseStore.getState().requestSend({
+      threadId: card.threadId,
+      text: '我已经在手机上处理好这一步了，请继续刚才的任务。',
+    });
+  }
+}

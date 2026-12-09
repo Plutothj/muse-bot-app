@@ -11,12 +11,14 @@ import type { UIMessage } from 'ai';
 import { useA2UIStore } from '@/src/components/a2ui/useA2UIStore';
 import type { A2UIMessage } from '@/src/components/a2ui/types';
 import { EMOTION_CUES } from '@/src/services/agentStatus';
+import { persistMessage } from '@/src/services/messagePersistence';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import type {
   ApprovalPayload,
   ArtifactRef,
   ChatMessage,
   ChoiceCardPayload,
+  InputCardPayload,
   ParallelPlanState,
   WorkflowRecord,
 } from '@/src/types/muse';
@@ -99,32 +101,37 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
         (message) => message.kind === 'tool_progress' && message.id === `tool-${toolCallId}`,
       );
       if (existing) {
+        const step = (existing.toolSteps ?? []).find((item) => item.id === toolCallId);
+        // Terminal is sticky. `syncLiveDataParts` replays every data part on
+        // each streamed token, so the old `running` frame arrives *again*
+        // after the result; without this guard it flipped the pill back to
+        // orange and recomputed duration from the original start on every
+        // replay. Only the transition out of `running` is news.
+        if (!step || step.status !== 'running') return false;
+
         const now = Date.now();
+        const updated: ChatMessage = {
+          ...existing,
+          content: label,
+          toolSteps: (existing.toolSteps ?? []).map((item) =>
+            item.id === toolCallId
+              ? {
+                  ...item,
+                  status,
+                  durationMs: item.startedAt === undefined ? item.durationMs : now - item.startedAt,
+                }
+              : item,
+          ),
+        };
         useMuseStore.setState((state) => ({
           messages: state.messages.map((message) =>
-            message.id === existing.id
-              ? {
-                  ...message,
-                  content: label,
-                  toolSteps: (message.toolSteps ?? []).map((step) => {
-                    if (step.id !== toolCallId) return step;
-                    // Measure from the first `running` frame so the pill can
-                    // show real per-step cost instead of only a status glyph.
-                    const startedAt = step.startedAt ?? (step.status === 'running' ? now : undefined);
-                    return {
-                      ...step,
-                      status,
-                      startedAt,
-                      durationMs:
-                        status === 'running' || startedAt === undefined
-                          ? step.durationMs
-                          : now - startedAt,
-                    };
-                  }),
-                }
-              : message,
+            message.id === existing.id ? updated : message,
           ),
         }));
+        // The `running` frame was written to SQLite by `addMessage`; without
+        // this write the database kept it forever, so a cold start resurrected
+        // the orange dot even though the live turn had finished.
+        persistMessage(updated);
         return false;
       }
       store.addMessage({
@@ -134,6 +141,10 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
         kind: 'tool_progress',
         content: label,
         createdAt: new Date().toISOString(),
+        // Anchors the pill to the assistant turn that produced it, so the
+        // transcript can render it above that turn's reply regardless of the
+        // server/client timestamp gap.
+        parentMessageId: messageId,
         toolSteps: [
           {
             id: toolCallId,
@@ -298,6 +309,68 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
         kind: 'choice_card',
         createdAt: card.createdAt,
         choice: card,
+      });
+      return true;
+    }
+
+    case 'data-input-card': {
+      const data = asRecord(part.data);
+      const interactionId = String(data.interactionId ?? '');
+      if (!interactionId) return false;
+      const messageId = `input-msg-${interactionId}`;
+      if (seen.has(messageId)) return false;
+      seen.add(messageId);
+
+      const fields = Array.isArray(data.fields)
+        ? (data.fields as InputCardPayload['fields']).filter((field) => field?.name && field?.label)
+        : [];
+      // An empty form would render a submit button that submits nothing.
+      if (fields.length === 0) return false;
+
+      useMuseStore.getState().addMessage({
+        id: messageId,
+        threadId: String(data.threadId ?? threadId),
+        role: 'agent',
+        kind: 'input_card',
+        createdAt: String(data.createdAt ?? new Date().toISOString()),
+        input: {
+          interactionId,
+          threadId: String(data.threadId ?? threadId),
+          title: String(data.title ?? '需要补充信息'),
+          subtitle: data.subtitle ? String(data.subtitle) : undefined,
+          submitLabel: String(data.submitLabel ?? '提交'),
+          fields,
+          status: 'pending',
+          createdAt: String(data.createdAt ?? new Date().toISOString()),
+        },
+      });
+      return true;
+    }
+
+    case 'data-takeover-card': {
+      const data = asRecord(part.data);
+      const interactionId = String(data.interactionId ?? '');
+      if (!interactionId || !data.reason) return false;
+      const messageId = `takeover-msg-${interactionId}`;
+      if (seen.has(messageId)) return false;
+      seen.add(messageId);
+
+      useMuseStore.getState().addMessage({
+        id: messageId,
+        threadId: String(data.threadId ?? threadId),
+        role: 'agent',
+        kind: 'takeover_card',
+        createdAt: String(data.createdAt ?? new Date().toISOString()),
+        takeover: {
+          interactionId,
+          threadId: String(data.threadId ?? threadId),
+          title: String(data.title ?? '需要你亲自操作一步'),
+          reason: String(data.reason),
+          targetApp: data.targetApp ? String(data.targetApp) : undefined,
+          resumeHint: data.resumeHint ? String(data.resumeHint) : undefined,
+          status: 'pending',
+          createdAt: String(data.createdAt ?? new Date().toISOString()),
+        },
       });
       return true;
     }
