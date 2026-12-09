@@ -6,6 +6,7 @@ import { ThemeProvider } from '@react-navigation/native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Stack, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useMemo, useState } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
@@ -14,6 +15,7 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { NAV_THEME } from '@/lib/theme';
 import { AuroraBackground } from '@/src/components/AuroraBackground';
 import { InAppBanner } from '@/src/components/notifications/InAppBanner';
+import { LaunchOverlay } from '@/src/components/LaunchOverlay';
 import { ComposerUiProvider } from '@/src/components/chat/composer/ComposerUi';
 import { FlatThemeProvider } from '@/src/theme/flat';
 import { setAuthTokenProvider } from '@/src/api/http';
@@ -42,6 +44,10 @@ import { loadOnboarding } from '@/src/store/useOnboardingStore';
 export { ErrorBoundary } from 'expo-router';
 
 export const unstable_settings = { anchor: '(drawer)' };
+
+// Hold the native splash until our own overlay is mounted, so the static image
+// and the animated orb hand off without a flash of empty canvas in between.
+void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
 export default function RootLayout() {
   const [queryClient] = useState(
@@ -154,11 +160,43 @@ export default function RootLayout() {
       <KeyboardProvider>
         <QueryClientProvider client={queryClient}>
           <AppShell colorScheme={colorScheme} />
+          {/* Sits above every screen so it covers the tree while boot work
+              settles. It draws the same orb as the native splash, at the same
+              size and position, so the native → animated hand-off is invisible
+              instead of the usual static-image-snaps-to-UI jump. */}
+          <LaunchGate />
         </QueryClientProvider>
       </KeyboardProvider>
       </ShareIntentProvider>
     </GestureHandlerRootView>
   );
+}
+
+/**
+ * Hides the native splash as soon as React can paint, then keeps the animated
+ * launch overlay up for the short while the first screen needs.
+ *
+ * The native splash cannot animate, so leaving it until the app is fully ready
+ * would mean staring at a still image. Handing over immediately and finishing
+ * with our own animated orb is the closest a managed-workflow app gets to a
+ * custom launch animation.
+ */
+function LaunchGate() {
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    // Let the first frame commit before dismissing the native splash, otherwise
+    // there is a white gap between the two.
+    const frame = requestAnimationFrame(() => {
+      void SplashScreen.hideAsync().catch(() => undefined);
+      // Brief beat so the orb's 01 唤醒 transition is actually seen; the boot
+      // work is already running in parallel.
+      setTimeout(() => setReady(true), 900);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  return <LaunchOverlay visible={!ready} />;
 }
 
 /**
