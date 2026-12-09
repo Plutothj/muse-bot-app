@@ -90,15 +90,12 @@ object PhoneCommsHelper {
   }
 
   /** Default SIM slot for SMS, or null when the platform cannot report it. */
-  private fun defaultSmsSubscriptionId(context: Context): Int? {
+  private fun defaultSmsSubscriptionId(): Int? {
     return try {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-        val manager = context.getSystemService(SubscriptionManager::class.java)
-        val id = manager?.defaultSmsSubscriptionId ?: SubscriptionManager.INVALID_SUBSCRIPTION_ID
-        if (id == SubscriptionManager.INVALID_SUBSCRIPTION_ID) null else id
-      } else {
-        null
-      }
+      // Static, not an instance method — SubscriptionManager exposes
+      // getDefaultSmsSubscriptionId() as a class-level call.
+      val id = SubscriptionManager.getDefaultSmsSubscriptionId()
+      if (id == SubscriptionManager.INVALID_SUBSCRIPTION_ID) null else id
     } catch (error: Throwable) {
       Log.w(TAG, "could not resolve default SMS subscription", error)
       null
@@ -135,7 +132,7 @@ object PhoneCommsHelper {
 
     return try {
       val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val subId = subscriptionId ?: defaultSmsSubscriptionId(context)
+        val subId = subscriptionId ?: defaultSmsSubscriptionId()
         if (subId != null) {
           context.getSystemService(SmsManager::class.java).createForSubscriptionId(subId)
         } else {

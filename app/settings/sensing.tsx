@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
 import { Text } from '@/components/ui/text';
 import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher';
+import { getTelephonyPermissionState } from '@/src/services/device/nativeAgent';
 import { simulateDeviceToolCall } from '@/src/services/context/DeviceChannel';
 import { deliverProactiveMessage } from '@/src/services/context/deliverProactive';
 import { isNfcEnabled, isNfcSupported, promptEnableNfc, readNextTag } from '@/src/services/context/nfcReader';
@@ -290,6 +291,22 @@ export default function SensingScreen() {
               Alert.alert('系统闹钟', result.message);
             }}>
             <Text>设置 1 分钟后的系统闹钟</Text>
+          </Button>
+
+          <Button
+            variant="outline"
+            onPress={async () => {
+              // Permission-only check: deliberately never sends anything, so it
+              // is safe to tap while testing. The send path itself is approval
+              // gated and only reachable from a confirmed agent action.
+              const state = await getTelephonyPermissionState();
+              Alert.alert(
+                '短信与拨号权限',
+                `短信（SEND_SMS）：${state.sms ? '已授予' : '未授予 → 将改为打开短信界面预填'}\n` +
+                  `拨号（CALL_PHONE）：${state.call ? '已授予' : '未授予 → 将改为打开拨号盘预填'}`,
+              );
+            }}>
+            <Text>检查短信 / 拨号权限</Text>
           </Button>
 
           <Button
