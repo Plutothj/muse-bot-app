@@ -1,6 +1,8 @@
 import * as IntentLauncher from 'expo-intent-launcher';
-import { useEffect, useState } from 'react';
-import { Platform, ScrollView, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, AppState, Platform, ScrollView, View } from 'react-native';
+import * as Location from 'expo-location';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -17,60 +19,151 @@ import {
   stopWakeWordListener,
 } from '@/src/services/device/nativeAgent';
 
+/**
+ * The package id is baked into the build; the details screen needs it as a data
+ * URI or the intent resolves to nothing.
+ */
+const APP_PACKAGE = 'com.anonymous.museapp';
+
+type Status = {
+  accessibility: boolean;
+  notifications: boolean;
+  usage: boolean;
+  location: boolean;
+  backgroundLocation: boolean;
+};
+
 const ITEMS = [
   {
     key: 'accessibility' as const,
     title: '无障碍服务',
     desc: '跨 App 自动化的核心权限，用于代操作无开放 API 的应用',
-    action: 'android.settings.ACCESSIBILITY_SETTINGS',
   },
   {
     key: 'notifications' as const,
     title: '通知使用权',
     desc: '自动提取取件码与账单，并支持通知栏静默回复',
-    action: 'android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS',
-  },
-  {
-    key: 'battery' as const,
-    title: '忽略电池优化',
-    desc: '防止国产 ROM 后台杀进程导致围栏与监听失效',
-    action: 'android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
   },
   {
     key: 'location' as const,
     title: '后台位置权限',
     desc: '用于家 / 公司 / 超市地理围栏触发',
-    action: 'android.settings.APPLICATION_DETAILS_SETTINGS',
   },
-];
+  {
+    key: 'battery' as const,
+    title: '忽略电池优化',
+    desc: '防止国产 ROM 后台杀进程导致围栏与监听失效',
+  },
+] as const;
 
 export default function AndroidPermissionsScreen() {
-  const [status, setStatus] = useState<Record<string, boolean>>({});
+  const [status, setStatus] = useState<Status>({
+    accessibility: false,
+    notifications: false,
+    usage: false,
+    location: false,
+    backgroundLocation: false,
+  });
   const [wake, setWake] = useState<{ running: boolean; hasModel: boolean; error?: string | null }>({
     running: false,
     hasModel: false,
   });
   const [assistantRole, setAssistantRole] = useState<boolean | null>(null);
 
-  useEffect(() => {
-    (async () => {
-      if (Platform.OS !== 'android') return;
-      setStatus({
-        accessibility: await hasAccessibilityEnabled(),
-        notifications: await hasNotificationAccess(),
-        usage: await hasUsageAccess(),
-      });
-      setWake(await getWakeWordState());
-      setAssistantRole(await getAssistantRoleState());
-    })();
+  /**
+   * Re-reads every grant.
+   *
+   * Called on focus *and* whenever the app returns to the foreground: the user
+   * leaves for system settings, flips a switch there, and comes back — the
+   * screen used to keep showing the stale values because the effect only ran on
+   * mount.
+   */
+  const refresh = useCallback(async () => {
+    if (Platform.OS !== 'android') return;
+    const [accessibility, notifications, usage, location, background] = await Promise.all([
+      hasAccessibilityEnabled(),
+      hasNotificationAccess(),
+      hasUsageAccess(),
+      Location.getForegroundPermissionsAsync()
+        .then((result) => result.granted)
+        .catch(() => false),
+      Location.getBackgroundPermissionsAsync()
+        .then((result) => result.granted)
+        .catch(() => false),
+    ]);
+    setStatus({ accessibility, notifications, usage, location, backgroundLocation: background });
+    setWake(await getWakeWordState());
+    setAssistantRole(await getAssistantRoleState());
   }, []);
 
-  async function open(action: string) {
+  useFocusEffect(
+    useCallback(() => {
+      void refresh();
+    }, [refresh]),
+  );
+
+  // Coming back from the system dialog does not always re-focus the screen
+  // (some OEM dialogs sit above it), so the app-state transition is the backup.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refresh();
+    });
+    return () => subscription.remove();
+  }, [refresh]);
+
+  /**
+   * Opens the right system screen for each permission.
+   *
+   * Every one of these needs its `data` URI: `APPLICATION_DETAILS_SETTINGS`
+   * without `package:` resolves to no activity at all, and the empty catch below
+   * used to swallow that silently — which is exactly why 去开启 did nothing.
+   */
+  async function open(key: (typeof ITEMS)[number]['key']) {
     if (Platform.OS !== 'android') return;
     try {
-      await IntentLauncher.startActivityAsync(action);
-    } catch {
-      // Some ROMs rename these intents; the user can still navigate manually.
+      if (key === 'accessibility') {
+        await IntentLauncher.startActivityAsync('android.settings.ACCESSIBILITY_SETTINGS');
+        return;
+      }
+      if (key === 'notifications') {
+        await IntentLauncher.startActivityAsync(
+          'android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS',
+        );
+        return;
+      }
+      if (key === 'location') {
+        // Ask in-app first so the OS shows its own rationale; if background is
+        // still missing (Android 11+ always routes through the app details
+        // page) fall back to that page.
+        const foreground = await Location.requestForegroundPermissionsAsync();
+        if (!foreground.granted) {
+          await IntentLauncher.startActivityAsync(
+            'android.settings.APPLICATION_DETAILS_SETTINGS',
+            { data: `package:${APP_PACKAGE}` },
+          );
+          return;
+        }
+        const background = await Location.requestBackgroundPermissionsAsync();
+        if (!background.granted) {
+          await IntentLauncher.startActivityAsync(
+            'android.settings.APPLICATION_DETAILS_SETTINGS',
+            { data: `package:${APP_PACKAGE}` },
+          );
+        }
+        await refresh();
+        return;
+      }
+      // Battery optimisation: the direct request needs the package id too.
+      await IntentLauncher.startActivityAsync(
+        'android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+        { data: `package:${APP_PACKAGE}` },
+      );
+    } catch (error) {
+      // Now visible instead of silently doing nothing.
+      Alert.alert(
+        '无法打开系统设置',
+        `请手动前往「设置 → 应用 → Muse」授权。\n${error instanceof Error ? error.message : ''}`,
+      );
     }
   }
 
@@ -86,7 +179,9 @@ export default function AndroidPermissionsScreen() {
             ? status.accessibility
             : item.key === 'notifications'
               ? status.notifications
-              : undefined;
+              : item.key === 'location'
+                ? status.backgroundLocation
+                : undefined;
         return (
           <Card key={item.key} className="border-border bg-card">
             <CardHeader>
@@ -101,13 +196,44 @@ export default function AndroidPermissionsScreen() {
             </CardHeader>
             <CardContent className="gap-3 pt-0">
               <Text className="text-sm text-muted-foreground">{item.desc}</Text>
-              <Button variant="secondary" onPress={() => open(item.action)}>
+              {item.key === 'location' && status.location && !status.backgroundLocation ? (
+                <Text className="text-xs text-muted-foreground">
+                  已授予前台定位，后台定位还需要在应用详情里选择「始终允许」。
+                </Text>
+              ) : null}
+              <Button variant="secondary" onPress={() => void open(item.key)}>
                 <Text>去开启</Text>
               </Button>
             </CardContent>
           </Card>
         );
       })}
+
+      <Card className="border-border bg-card">
+        <CardHeader>
+          <CardTitle>使用情况访问</CardTitle>
+        </CardHeader>
+        <CardContent className="gap-3 pt-0">
+          <Text className="text-sm text-muted-foreground">
+            仅在每日复盘时汇总 Top 5 应用前台时长，不上传明细
+          </Text>
+          <View className="flex-row items-center justify-between">
+            <Badge variant="secondary">
+              <Text>{status.usage ? '已开启' : '未开启'}</Text>
+            </Badge>
+            <Button
+              variant="outline"
+              size="sm"
+              onPress={() =>
+                void IntentLauncher.startActivityAsync('android.settings.USAGE_ACCESS_SETTINGS').catch(
+                  () => Alert.alert('无法打开', '请手动前往「设置 → 使用情况访问」授权。'),
+                )
+              }>
+              <Text>去开启</Text>
+            </Button>
+          </View>
+        </CardContent>
+      </Card>
 
       {/* Wake word: the service runs with a microphone foreground notification;
           without a KWS model it falls back to speech-energy gating and says so. */}
@@ -126,9 +252,7 @@ export default function AndroidPermissionsScreen() {
               ? '说出唤醒词即可唤起语音界面，全程在本机识别。'
               : '未安装离线唤醒词模型，当前仅能做语音能量检测（不会识别具体词句）。把模型放进 App 私有目录 muse-kws/ 后即可启用。'}
           </Text>
-          {wake.error ? (
-            <Text className="text-sm text-destructive">{wake.error}</Text>
-          ) : null}
+          {wake.error ? <Text className="text-sm text-destructive">{wake.error}</Text> : null}
           <Button
             variant={wake.running ? 'destructive' : 'secondary'}
             onPress={async () => {
@@ -164,25 +288,6 @@ export default function AndroidPermissionsScreen() {
             }}>
             <Text>设为默认助理</Text>
           </Button>
-        </CardContent>
-      </Card>
-
-      <Card className="border-border bg-card">
-        <CardHeader>
-          <CardTitle>使用情况访问</CardTitle>
-        </CardHeader>
-        <CardContent className="gap-3 pt-0">
-          <Text className="text-sm text-muted-foreground">
-            仅在每日复盘时汇总 Top 5 应用前台时长，不上传明细
-          </Text>
-          <View className="flex-row items-center justify-between">
-            <Badge variant="secondary">
-              <Text>{status.usage ? '已开启' : '未开启'}</Text>
-            </Badge>
-            <Button variant="outline" size="sm" onPress={() => open('android.settings.USAGE_ACCESS_SETTINGS')}>
-              <Text>去开启</Text>
-            </Button>
-          </View>
         </CardContent>
       </Card>
     </ScrollView>
