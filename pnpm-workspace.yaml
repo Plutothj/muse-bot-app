@@ -1,3 +1,7 @@
+allowBuilds:
+  # Its postinstall downloads the prebuilt Android JNI libs (librnllama*.so).
+  # Without this the release build has no native engine at all.
+  llama.rn: true
 # pnpm 11 moved every pnpm-specific setting out of `.npmrc`; only registry and
 # auth keys are still read from there. `nodeLinker` must live here.
 #
