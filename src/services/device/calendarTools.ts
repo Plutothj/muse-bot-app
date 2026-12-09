@@ -2,7 +2,6 @@ import * as Calendar from 'expo-calendar';
 import * as Contacts from 'expo-contacts';
 import * as IntentLauncher from 'expo-intent-launcher';
 import { Platform } from 'react-native';
-
 const ALARM_SET_ACTION = 'android.intent.action.SET_ALARM';
 const TIMER_SET_ACTION = 'android.intent.action.SET_TIMER';
 const SHOW_ALARMS_ACTION = 'android.intent.action.SHOW_ALARMS';
@@ -198,11 +197,16 @@ export type ContactSearchResult =
 /**
  * Contact lookup for the `device.search_contact` tool.
  *
- * The previous version returned a bare array and collapsed three very different
- * outcomes into it: permission denied, no match, and a platform error all came
- * back as `[]`. The tool layer then told the model "没有匹配的联系人" in every
- * case — so after the user granted access the agent kept retrying and still
- * reported not finding anyone, because it was never told what actually failed.
+ * Two generations of bugs live here, both invisible to the user because the
+ * failure was silent:
+ *
+ *  - `Contacts.getContactsAsync` is a legacy shim in expo-contacts 58; its own
+ *    JSDoc says "This method will throw in runtime". Every lookup threw, the
+ *    catch swallowed it, and the tool reported "no such contact" — even with
+ *    the permission granted. Now uses `Contact.getAllDetails`, the current API.
+ *  - Permission denied, no match and a platform error all returned `[]`, so the
+ *    agent was told 没有匹配的联系人 in every case and kept retrying. The result
+ *    is now discriminated so the dispatcher can name the actual cause.
  */
 export async function searchContact(query: string): Promise<ContactSearchResult> {
   if (Platform.OS === 'web') {
@@ -223,27 +227,41 @@ export async function searchContact(query: string): Promise<ContactSearchResult>
   }
   if (permission.status !== 'granted') return { status: 'denied' };
 
-  const toMatches = (
-    data: Awaited<ReturnType<typeof Contacts.getContactsAsync>>['data'],
-  ): ContactMatch[] =>
-    data.slice(0, 10).map<ContactMatch>((contact) => ({
-      id: contact.id ?? '',
-      name: contact.name ?? '(未命名)',
-      phones: (contact.phoneNumbers ?? [])
-        .map((phone) => phone.number ?? '')
-        .filter((number) => number.length > 0),
-      emails: (contact.emails ?? [])
-        .map((email) => email.email ?? '')
-        .filter((email) => email.length > 0),
-    }));
+  // `ContactField` is an enum, not a string union, so the field list references
+  // its members. `getAllDetails` is generically typed on the tuple the caller
+  // passes, so the mapping is done inline per element instead of through a
+  // shared converter — that was the only way to satisfy the conditional type.
+  const fields = [
+    Contacts.ContactField.FULL_NAME,
+    Contacts.ContactField.PHONES,
+    Contacts.ContactField.EMAILS,
+  ] as const;
+  const options = { name: trimmed, limit: 10 };
+
+  const readMatches = async (): Promise<ContactMatch[]> => {
+    const rows = await Contacts.Contact.getAllDetails(fields, options);
+    return rows.slice(0, 10).map((contact) => {
+      const record = contact as unknown as {
+        id?: string;
+        fullName?: string | null;
+        phones?: Array<{ number?: string | null }> | null;
+        emails?: Array<{ email?: string | null }> | null;
+      };
+      return {
+        id: record.id ?? '',
+        name: record.fullName ?? '(未命名)',
+        phones: (record.phones ?? [])
+          .map((phone) => phone.number ?? '')
+          .filter((number) => number.length > 0),
+        emails: (record.emails ?? [])
+          .map((email) => email.email ?? '')
+          .filter((email) => email.length > 0),
+      };
+    });
+  };
 
   try {
-    const query = {
-      fields: [Contacts.Fields.PhoneNumbers, Contacts.Fields.Emails],
-      name: trimmed,
-    };
-
-    let contacts = toMatches((await Contacts.getContactsAsync(query)).data);
+    let contacts = await readMatches();
 
     // A grant that landed moments ago can return an empty page while the
     // provider reindexes, so an empty first read is retried once before being
@@ -251,7 +269,7 @@ export async function searchContact(query: string): Promise<ContactSearchResult>
     // the retry is cheap and cannot re-prompt the user.
     if (contacts.length === 0) {
       await new Promise((resolve) => setTimeout(resolve, 400));
-      contacts = toMatches((await Contacts.getContactsAsync(query)).data);
+      contacts = await readMatches();
     }
 
     return contacts.length > 0 ? { status: 'ok', contacts } : { status: 'empty' };
