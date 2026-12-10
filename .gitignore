@@ -47,3 +47,7 @@ modules/**/android/.gradle/
 
 # expo debug logs
 expo-debug.log
+
+# OTA export staging
+dist-update/
+updates/

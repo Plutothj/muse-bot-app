@@ -6,6 +6,14 @@
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "museapp",
+    "runtimeVersion": "native-v1",
+    "updates": {
+      "url": "https://api.puwei-itech.com/updates",
+      "enabled": true,
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0,
+      "useEmbeddedUpdate": true
+    },
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
