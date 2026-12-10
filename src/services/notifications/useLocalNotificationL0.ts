@@ -1,3 +1,4 @@
+import Constants from 'expo-constants';
 import { useEffect } from 'react';
 import { AppState, Platform } from 'react-native';
 
@@ -26,6 +27,29 @@ import { hasNotificationAccess, listRecentNotifications } from '@/src/services/d
 const POLL_MS = 30_000;
 const KEEP_CATEGORIES = new Set<L0Extraction['category']>(['otp', 'parcel', 'bill', 'flight']);
 
+/** Our own foreground-service notice ("Muse 正在后台待命") is never a task. */
+const SELF_PACKAGE = Constants.expoConfig?.android?.package;
+
+/**
+ * System chrome that never carries an actionable task: Samsung edge lighting /
+ * screenshot toasts and screen recordings. Running these through L0 + the local
+ * SLM only burns battery and fills the run log with meaningless "other" rows.
+ */
+const NOISE_TEXT_RE = /(edge lighting|屏幕截图已保存|截图已保存|屏幕录制)/i;
+
+function isNoiseNotification(item: {
+  app: string;
+  title: string;
+  text: string;
+  ongoing?: boolean;
+}): boolean {
+  // Sticky notices (foreground services, music players, downloads) describe a
+  // state, not a task, and would otherwise wake the SLM on every poll.
+  if (item.ongoing) return true;
+  if (SELF_PACKAGE && item.app === SELF_PACKAGE) return true;
+  return NOISE_TEXT_RE.test(`${item.title ?? ''}\n${item.text ?? ''}`);
+}
+
 export function useLocalNotificationL0(): void {
   useEffect(() => {
     if (Platform.OS !== 'android') return;
@@ -47,6 +71,8 @@ export function useLocalNotificationL0(): void {
           const id = `${item.key}:${postedAt}`;
           if (seen.has(id)) continue;
           seen.add(id);
+
+          if (isNoiseNotification(item)) continue;
 
           let extracted = extractL0({
             text: item.text,

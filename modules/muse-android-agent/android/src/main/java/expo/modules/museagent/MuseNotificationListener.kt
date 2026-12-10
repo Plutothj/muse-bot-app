@@ -73,6 +73,7 @@ class MuseNotificationListener : NotificationListenerService() {
       title: String,
       text: String,
       postedAt: Long,
+      ongoing: Boolean,
     ) {
       if (title.isBlank() && text.isBlank()) return
       recent[key] = mapOf(
@@ -81,6 +82,7 @@ class MuseNotificationListener : NotificationListenerService() {
         "title" to title,
         "text" to text,
         "postedAt" to postedAt,
+        "ongoing" to ongoing,
       )
 
       val cutoff = System.currentTimeMillis() - TTL_MS
@@ -153,6 +155,7 @@ class MuseNotificationListener : NotificationListenerService() {
       title = title,
       text = text ?: "",
       postedAt = sbn.postTime,
+      ongoing = sbn.isOngoing || (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0,
     )
 
     val actions = notification.actions ?: return

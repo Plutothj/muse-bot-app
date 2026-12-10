@@ -26,14 +26,11 @@ import { useLocalAITelemetry } from './runtimeTelemetry';
 type LlamaContextLike = {
   completion: (
     params: {
-      messages?: Array<{ role: string; content: string }>;
+      prompt: string;
       n_predict?: number;
       temperature?: number;
       top_p?: number;
       stop?: string[];
-      response_format?: { type: 'text' | 'json_object' | 'json_schema'; schema?: object };
-      chat_template_kwargs?: Record<string, string | number | boolean>;
-      force_pure_content?: boolean;
     },
   ) => Promise<{ text?: string; content?: string }>;
   stopCompletion: () => Promise<void>;
@@ -280,8 +277,41 @@ async function ensureSlmContext(spec: LocalModelSpec, fileUri: string): Promise<
 }
 
 /**
+ * Builds the exact ChatML prompt Qwen3's own chat template emits for a
+ * non-thinking turn, so we never depend on llama.rn's `messages` path.
+ *
+ * Both template paths have been observed to abort a Qwen3 0.6B completion in
+ * native code with a bare `std::exception` a few ms in (before the first
+ * token), which the JS layer can only surface as an opaque string:
+ *  - `messages` runs the GGUF's Jinja template through llama.cpp's minja, and
+ *    `chat_template_kwargs: { enable_thinking: false }` hands that engine a JS
+ *    boolean it does not expect;
+ *  - `response_format` compiles a JSON-schema grammar in `common_sampler_init`.
+ * Sending a plain `prompt` skips both. The empty `<think></think>` block is the
+ * template's own hard switch for `enable_thinking=false`: reasoning is skipped
+ * and the model starts on the answer immediately.
+ */
+function buildQwenChatMLPrompt(input: {
+  systemPrompt: string;
+  userPrompt: string;
+  expectJson?: boolean;
+}): string {
+  const jsonDirective = input.expectJson
+    ? '\n只输出合法 JSON 对象，不要输出多余文字。'
+    : '';
+  return [
+    `<|im_start|>system\n${input.systemPrompt.trim()}${jsonDirective}<|im_end|>`,
+    `<|im_start|>user\n${input.userPrompt.trim()}<|im_end|>`,
+    '<|im_start|>assistant\n<think>\n\n</think>\n\n',
+  ].join('\n');
+}
+
+/**
  * Runs a single serialized, timeout-guarded completion on the local SLM.
- * Automatically disables Qwen3 thinking mode so responses are fast & clean.
+ *
+ * The serial queue is load-bearing: llama.rn allows one completion per context
+ * and throws `Context is busy` when two overlap, so every caller (notification
+ * ingestion, smart reply, proactive reasoning, ...) funnels through here.
  */
 export function runLocalSlmCompletion(input: {
   systemPrompt: string;
@@ -319,17 +349,15 @@ export function runLocalSlmCompletion(input: {
         await ctx.clearCache(false).catch(() => undefined);
       }
       const result = await ctx.completion({
-        messages: [
-          { role: 'system', content: `${input.systemPrompt}\n/no_think` },
-          { role: 'user', content: input.userPrompt },
-        ],
+        prompt: buildQwenChatMLPrompt({
+          systemPrompt: input.systemPrompt,
+          userPrompt: input.userPrompt,
+          expectJson: input.expectJson,
+        }),
         n_predict: maxTokens,
         temperature: input.expectJson ? 0.1 : 0.4,
         top_p: 0.9,
         stop: ['<|im_end|>', '<|endoftext|>'],
-        response_format: input.expectJson ? { type: 'json_object' } : undefined,
-        chat_template_kwargs: { enable_thinking: false },
-        force_pure_content: true,
       });
 
       if (timedOut) {
@@ -337,7 +365,8 @@ export function runLocalSlmCompletion(input: {
       }
 
       const raw = String(result.content ?? result.text ?? '')
-        .replace(/<think>[\s\S]*?<\/think>/g, '')
+        .replace(/^\s*<\/think>\s*/i, '')
+        .replace(/[\s\S]*?<\/think>/i, '')
         .trim();
       scheduleSlmIdleRelease();
       return {

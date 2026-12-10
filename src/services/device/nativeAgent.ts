@@ -18,7 +18,15 @@ type NativeAgent = {
     Array<{ key: string; sender: string; app: string; preview: string; canReply: boolean }>
   >;
   listRecentNotifications?: () => Promise<
-    Array<{ key: string; app: string; title: string; text: string; postedAt: number }>
+    Array<{
+      key: string;
+      app: string;
+      title: string;
+      text: string;
+      postedAt: number;
+      /** Sticky / foreground-service notices are not actionable tasks. */
+      ongoing?: boolean;
+    }>
   >;
   replyToNotification?: (key: string, text: string) => Promise<boolean>;
   hasUsageAccess?: () => Promise<boolean>;
@@ -263,6 +271,7 @@ export type RecentNotification = {
   title: string;
   text: string;
   postedAt: number;
+  ongoing?: boolean;
 };
 
 /** Recent notifications for the local L0 extractor. Never uploaded as-is. */
