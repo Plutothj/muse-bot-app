@@ -12,20 +12,22 @@ import { Platform } from 'react-native';
  * Media-library awareness.
  *
  * The spec asks for "recent screenshots" awareness so Muse can offer to act on a
- * screenshot the moment it is taken. Two constraints shaped this:
+ * screenshot the moment it is taken. Three constraints shaped this:
  *
  *  - It is opt-in and read-only: nothing is uploaded, and only the newest
  *    screenshot's existence and timestamp leave this module.
- *  - Android has no "screenshot taken" broadcast an app may observe, so this
- *    polls while the app is in the foreground instead of pretending to run a
- *    background watcher.
+ *  - Android has no "screenshot taken" broadcast an app may observe, so the
+ *    check runs on app-foreground transitions (and the 识屏 tile) rather than a
+ *    background poll. A 20s timer was the first implementation and it is pure
+ *    battery burn for a feature the user almost always triggers by switching
+ *    back to Muse.
+ *  - Callers may still opt into a slow poll (`pollIntervalMs`) for split-screen
+ *    use; the default is a single check per start.
  */
 export type RecentScreenshot = {
   uri: string;
   createdAt: number;
 };
-
-const POLL_INTERVAL_MS = 20_000;
 
 let lastSeenTimestamp = 0;
 
@@ -91,6 +93,7 @@ export async function findLatestScreenshot(after = 0): Promise<RecentScreenshot 
  */
 export function watchScreenshots(
   onScreenshot: (shot: RecentScreenshot) => void,
+  options: { pollIntervalMs?: number } = {},
 ): () => void {
   if (Platform.OS === 'web') return () => undefined;
 
@@ -105,11 +108,14 @@ export function watchScreenshots(
     onScreenshot(shot);
   };
 
+  // Default: one check per start. The caller restarts this on every foreground
+  // transition, which is when a screenshot taken elsewhere is actually waiting.
   void tick();
-  const timer = setInterval(tick, POLL_INTERVAL_MS);
+  const interval = options.pollIntervalMs ?? 0;
+  const timer = interval > 0 ? setInterval(tick, interval) : null;
   return () => {
     cancelled = true;
-    clearInterval(timer);
+    if (timer) clearInterval(timer);
   };
 }
 

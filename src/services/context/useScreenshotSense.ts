@@ -19,10 +19,11 @@ import { useContextStore } from '@/src/store/useContextStore';
 /**
  * Foreground screenshot sensing (v2 spec 3.1).
  *
- * Android exposes no screenshot broadcast to apps, so this polls the media
- * library while the app is alive, OCRs a new screenshot on-device, and emits a
- * redacted structured fact. The image and its raw OCR text never leave the
- * phone; only the digest (kind + short redacted summary) reaches the cloud.
+ * Android exposes no screenshot broadcast to apps, so this checks the media
+ * library on foreground transitions instead of polling on a timer: a screenshot
+ * is almost always taken in another app and acted on when the user returns to
+ * Muse. OCR and the digest run on-device; only the redacted structured fact
+ * reaches the cloud.
  *
  * Also honours the Quick Settings "识屏记一笔" tile, which lands with
  * `intent=screen-capture` and would otherwise be ignored by the watcher.
