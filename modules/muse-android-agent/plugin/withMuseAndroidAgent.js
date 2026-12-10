@@ -23,7 +23,7 @@ const PERMISSIONS = [
   // Notifications for proactive delivery
   'android.permission.POST_NOTIFICATIONS',
   // AlarmClock intents + survival across reboot
-  'android.permission.SET_ALARM',
+  'com.android.alarm.permission.SET_ALARM',
   'android.permission.RECEIVE_BOOT_COMPLETED',
   // Foreground service for the notification listener / device channel
   'android.permission.FOREGROUND_SERVICE',
@@ -50,8 +50,9 @@ const PERMISSIONS = [
   // Camera & microphone for multimodal capture, voice mode and wake word
   'android.permission.CAMERA',
   'android.permission.RECORD_AUDIO',
-  // Hardware step counter / activity recognition
+  // Hardware step counter / activity recognition + optional body sensors
   'android.permission.ACTIVITY_RECOGNITION',
+  'android.permission.BODY_SENSORS',
   // Battery optimisation exemption: without this declared, the
   // ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS intent resolves to no activity
   // and the "忽略电池优化" button silently does nothing.
@@ -95,19 +96,6 @@ const withMuseAndroidAgent = (config) =>
       const attrs = activity.$ || {};
       if (attrs['android:name'] === '.MainActivity' || attrs['android:name'] === 'com.anonymous.museapp.MainActivity') {
         attrs['android:windowSoftInputMode'] = 'adjustNothing';
-        // Health Connect on Android 13 and below (and rationale clicks on 14+)
-        // looks for this intent-filter on the main activity before allowing grants.
-        activity['intent-filter'] = activity['intent-filter'] || [];
-        const hasHealthRationale = activity['intent-filter'].some((filter) =>
-          (filter.action || []).some(
-            (action) => action.$['android:name'] === 'androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE',
-          ),
-        );
-        if (!hasHealthRationale) {
-          activity['intent-filter'].push({
-            action: [{ $: { 'android:name': 'androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE' } }],
-          });
-        }
       }
     }
 
@@ -143,68 +131,6 @@ const withMuseAndroidAgent = (config) =>
       manifest.queries.push({
         intent: [
           { action: [{ $: { 'android:name': 'android.speech.RecognitionService' } }] },
-        ],
-      });
-    }
-
-    // Health Connect: the provider package must be visible to query it, and
-    // Android 14+ additionally requires an activity-alias that answers the
-    // permission-rationale intent. Without the alias the system refuses to show
-    // the authorisation screen at all, which is why enabling health data did
-    // nothing.
-    const hasHealthQuery = manifest.queries.some((query) =>
-      (query.package || []).some(
-        (entry) => entry.$['android:name'] === 'com.google.android.apps.healthdata',
-      ),
-    );
-    if (!hasHealthQuery) {
-      manifest.queries.push({
-        package: [{ $: { 'android:name': 'com.google.android.apps.healthdata' } }],
-      });
-    }
-
-    const HEALTH_PRIVACY_PERMISSION = 'android.permission.START_VIEW_PERMISSION_USAGE';
-    if (!hasPermission(HEALTH_PRIVACY_PERMISSION)) {
-      manifest['uses-permission'].push({
-        $: { 'android:name': HEALTH_PRIVACY_PERMISSION },
-      });
-    }
-
-    // Read scopes that HealthConnectBridge.requiredPermissions() actually reads.
-    // Declaring READ_RESTING_HEART_RATE (not only READ_HEART_RATE) is critical:
-    // HealthConnectBridge checks RestingHeartRateRecord, so omitting it made
-    // hasPermissions() permanently return false even after "Allow all".
-    for (const scope of [
-      'android.permission.health.READ_SLEEP',
-      'android.permission.health.READ_RESTING_HEART_RATE',
-      'android.permission.health.READ_HEART_RATE',
-      'android.permission.health.READ_STEPS',
-      'android.permission.health.READ_HEART_RATE_VARIABILITY',
-    ]) {
-      if (!hasPermission(scope)) {
-        manifest['uses-permission'].push({ $: { 'android:name': scope } });
-      }
-    }
-
-    app['activity-alias'] = app['activity-alias'] || [];
-    const hasPrivacyAlias = app['activity-alias'].some(
-      (alias) => alias.$['android:name'] === 'ViewPermissionUsageActivity',
-    );
-    if (!hasPrivacyAlias) {
-      app['activity-alias'].push({
-        $: {
-          'android:name': 'ViewPermissionUsageActivity',
-          'android:exported': 'true',
-          'android:targetActivity': '.MainActivity',
-          'android:permission': HEALTH_PRIVACY_PERMISSION,
-        },
-        'intent-filter': [
-          {
-            action: [{ $: { 'android:name': 'android.intent.action.VIEW_PERMISSION_USAGE' } }],
-            category: [
-              { $: { 'android:name': 'android.intent.category.HEALTH_PERMISSIONS' } },
-            ],
-          },
         ],
       });
     }

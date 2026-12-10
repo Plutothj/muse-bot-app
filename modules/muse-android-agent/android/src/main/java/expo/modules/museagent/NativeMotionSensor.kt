@@ -107,6 +107,10 @@ object NativeMotionSensor {
       )
       if (started) {
         stepListener = listener
+        try {
+          manager.flush(listener)
+        } catch (_: Throwable) {
+        }
       }
     }
 
@@ -203,6 +207,11 @@ object NativeMotionSensor {
     }
   }
 
+  private fun hasBodySensors(context: Context): Boolean {
+    return context.checkSelfPermission(Manifest.permission.BODY_SENSORS) ==
+      PackageManager.PERMISSION_GRANTED
+  }
+
   fun getMotionSnapshot(context: Context?): Map<String, Any?> {
     val now = System.currentTimeMillis()
     val manager = context?.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -213,11 +222,14 @@ object NativeMotionSensor {
       cadence >= 18.0 -> "walking"
       else -> "stationary"
     }
+    val hasHeartRate = manager?.getDefaultSensor(Sensor.TYPE_HEART_RATE) != null
     return mapOf(
       "hasStepCounter" to (manager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null),
       "hasSignificantMotion" to (manager?.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION) != null),
       "hasAccelerometer" to (manager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null),
+      "hasHeartRateSensor" to hasHeartRate,
       "permissionGranted" to (context?.let { hasActivityRecognition(it) } ?: false),
+      "bodySensorsGranted" to (context?.let { hasBodySensors(it) } ?: false),
       "monitoring" to (stepListener != null),
       "totalStepsSinceBoot" to (if (totalStepsSinceBoot >= 0) totalStepsSinceBoot else null),
       "uptimeMs" to SystemClock.elapsedRealtime(),
@@ -228,6 +240,60 @@ object NativeMotionSensor {
       "audioOutput" to detectAudioOutput(context),
       "screenInteractive" to (power?.isInteractive ?: true),
     )
+  }
+
+  /**
+   * Optional on-demand single heart-rate sample (up to ~6s) when the device
+   * actually has `Sensor.TYPE_HEART_RATE` and `BODY_SENSORS` is granted.
+   */
+  fun sampleHeartRate(context: Context?, promise: Promise) {
+    if (context == null) {
+      promise.resolve(mapOf("ok" to false, "reason" to "unavailable"))
+      return
+    }
+    if (!hasBodySensors(context)) {
+      promise.resolve(mapOf("ok" to false, "reason" to "permission_denied"))
+      return
+    }
+    val manager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    val hrSensor = manager?.getDefaultSensor(Sensor.TYPE_HEART_RATE)
+    if (manager == null || hrSensor == null) {
+      promise.resolve(mapOf("ok" to false, "reason" to "no_sensor"))
+      return
+    }
+
+    val settled = AtomicBoolean(false)
+    val handler = Handler(Looper.getMainLooper())
+    var listenerRef: SensorEventListener? = null
+    val listener = object : SensorEventListener {
+      override fun onSensorChanged(event: SensorEvent) {
+        val bpm = event.values.firstOrNull()?.toDouble() ?: return
+        if (bpm <= 20.0 || bpm >= 250.0) return
+        if (!settled.compareAndSet(false, true)) return
+        try {
+          manager.unregisterListener(this)
+        } catch (_: Throwable) {
+        }
+        promise.resolve(mapOf("ok" to true, "bpm" to Math.round(bpm)))
+      }
+
+      override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+    listenerRef = listener
+
+    val registered = manager.registerListener(listener, hrSensor, SensorManager.SENSOR_DELAY_NORMAL)
+    if (!registered) {
+      promise.resolve(mapOf("ok" to false, "reason" to "register_failed"))
+      return
+    }
+    handler.postDelayed({
+      if (!settled.compareAndSet(false, true)) return@postDelayed
+      try {
+        listenerRef?.let { manager.unregisterListener(it) }
+      } catch (_: Throwable) {
+      }
+      promise.resolve(mapOf("ok" to false, "reason" to "timeout"))
+    }, 6_000L)
   }
 
   /**

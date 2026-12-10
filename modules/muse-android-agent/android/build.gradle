@@ -19,14 +19,6 @@ android {
 }
 
 dependencies {
-  // Health Connect client for real sleep/HRV reads. The provider itself is a
-  // separate APK on Android 13 and below; HealthConnectBridge degrades to null
-  // when it is missing, so this dependency does not make the feature mandatory.
-  implementation "androidx.health.connect:connect-client:1.1.0-alpha11"
-
-  // The aggregate API is suspend-based; awaited from the module's worker thread.
-  implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1"
-
   // On-device OCR for the newest screenshot. The image never leaves the phone;
   // only the recognized text is returned to the agent.
   implementation "com.google.mlkit:text-recognition-chinese:16.0.1"

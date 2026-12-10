@@ -2,11 +2,19 @@ import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
 
+import { apiFetch } from '@/src/api/http';
 import { recordContextEvent } from '@/src/services/context/ContextSync';
 import { gcj02ToWgs84 } from '@/src/services/context/geo';
 import { getBestAvailablePosition, hasForegroundLocationGrant } from '@/src/services/device/liveSensors';
 import { useContextStore } from '@/src/store/useContextStore';
 import type { PlaceSemanticTag } from '@/src/types/context';
+
+export const DEFAULT_PLACE_RADIUS: Record<string, number> = {
+  home: 200,
+  office: 250,
+  gym: 200,
+  default: 200,
+};
 
 /**
  * Background geofencing with CRS normalization.
@@ -253,9 +261,55 @@ export async function geofenceAtCurrentLocation(input: {
   };
 }
 
-/** Re-registers saved fences at startup without ever prompting a permission dialog. */
+/**
+ * Fetches learned/remembered places from `/v1/places` and derives clean
+ * default-radius geofences without requiring manual user setup or conflicting lists.
+ */
+export async function syncGeofencesFromLearnedPlaces(): Promise<Geofence[]> {
+  if (Platform.OS === 'web') return [];
+  try {
+    const payload = await apiFetch<{
+      places?: Array<{
+        key: string;
+        label: string;
+        address?: string;
+        lat: number;
+        lng: number;
+        defaultRadius?: number;
+      }>;
+    }>('/v1/places');
+    const learned = payload.places ?? [];
+    const next: Geofence[] = [];
+    for (const place of learned) {
+      if (!Number.isFinite(place.lat) || !Number.isFinite(place.lng)) continue;
+      const bareKey = place.key.replace(/^place:/, '').toLowerCase();
+      const tag: PlaceSemanticTag =
+        bareKey === 'home' || bareKey === 'office' || bareKey === 'gym' || bareKey === 'supermarket'
+          ? bareKey
+          : 'custom';
+      const coords = Platform.OS === 'android' ? gcj02ToWgs84(place.lat, place.lng) : { lat: place.lat, lng: place.lng };
+      const radius = place.defaultRadius ?? DEFAULT_PLACE_RADIUS[bareKey] ?? DEFAULT_PLACE_RADIUS.default;
+      next.push({
+        id: `fence-${bareKey}`,
+        label: place.label || bareKey,
+        tag,
+        latitude: coords.lat,
+        longitude: coords.lng,
+        radius,
+        notifyOnEnter: true,
+        notifyOnExit: tag === 'home',
+      });
+    }
+    saveGeofences(next);
+    await syncGeofencesToSystem({ requestPermission: false });
+    return next;
+  } catch {
+    return listGeofences();
+  }
+}
+
+/** Refreshes learned-place geofences at startup without ever prompting a permission dialog. */
 export async function restoreGeofences(): Promise<void> {
   if (Platform.OS === 'web') return;
-  if (listGeofences().length === 0) return;
-  await syncGeofencesToSystem({ requestPermission: false });
+  await syncGeofencesFromLearnedPlaces();
 }

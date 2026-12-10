@@ -185,10 +185,9 @@ export const PermissionWizardSheet = forwardRef<PermissionWizardHandle>(
           return;
         }
 
-        // Special settings / Health Connect / permanently blocked runtime -> open system settings
+        // Special settings / permanently blocked runtime -> open system settings
         if (
           meta.kind === 'settings' ||
-          meta.kind === 'health' ||
           currentCheck?.status === 'blocked'
         ) {
           setAwaitingSettings(true);
@@ -248,11 +247,9 @@ export const PermissionWizardSheet = forwardRef<PermissionWizardHandle>(
         ? '升级为「始终允许」'
         : currentCheck?.status === 'blocked'
           ? '前往系统设置开启'
-          : meta?.kind === 'health'
-            ? '前往 Health Connect 授权'
-            : meta?.kind === 'settings'
-              ? '前往系统页面开启'
-              : '允许开启这一项';
+          : meta?.kind === 'settings'
+            ? '前往系统页面开启'
+            : '允许开启这一项';
 
     return (
       <BottomSheetModal
@@ -368,7 +365,6 @@ export const PermissionWizardSheet = forwardRef<PermissionWizardHandle>(
               </SurfaceBlock>
 
               {(meta.kind === 'settings' ||
-                meta.kind === 'health' ||
                 currentCheck?.status === 'blocked' ||
                 isUpgradeBgLocation) &&
               meta.settingsSteps ? (

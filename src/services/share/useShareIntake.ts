@@ -159,7 +159,12 @@ export async function enrichIntakeWithOcr(intake: SharedIntake): Promise<SharedI
         const triaged = await localAIEngine.runStructuredTask<IdeaTriageResult>(
           'idea_triage',
           text.slice(0, 600),
-          { preferLocal: true, allowCloudFallback: false, timeoutMs: 4_500 },
+          {
+            preferLocal: true,
+            allowCloudFallback: false,
+            timeoutMs: 4_500,
+            triggerSource: '分享截图归类',
+          },
         );
         if (triaged.engine === 'slm' && triaged.data?.title) {
           analysis = {

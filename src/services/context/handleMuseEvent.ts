@@ -189,6 +189,38 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
           if ('createSurface' in payload || 'updateComponents' in payload) {
             useA2UIStore.getState().applyMessage(payload);
           }
+        } else if (partType === 'data-feed-updated') {
+          const feedId = String(data.feedId ?? messageId);
+          const kind = String(data.kind ?? '');
+          const feedTitle = restorePII(String(data.title ?? '今日简报已更新'));
+          const feedBody = restorePII(String(data.body ?? '点击查看最新简报详情'));
+          const shouldNotify =
+            data.notify === true ||
+            kind === 'morning_brief' ||
+            kind === 'morning' ||
+            kind === 'evening_recap' ||
+            kind === 'workflow_feed';
+
+          if (shouldNotify) {
+            void presentMuseNotification({
+              type: 'briefing',
+              title: feedTitle,
+              body: feedBody,
+              identifier: `briefing-${feedId}`,
+              data: { kind: 'briefing', feedId },
+            });
+            if (AppState.currentState === 'active') {
+              showBanner({
+                title: feedTitle,
+                body: feedBody,
+                tone: 'info',
+                action: {
+                  label: '查看简报',
+                  onPress: () => router.push('/feed' as never),
+                },
+              });
+            }
+          }
         }
       }
 
@@ -301,6 +333,13 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
       break;
     }
 
+    case 'places_updated': {
+      void import('@/src/services/context/Geofencing')
+        .then((mod) => mod.syncGeofencesFromLearnedPlaces())
+        .catch(() => undefined);
+      break;
+    }
+
     case 'workflow_run': {
       const workflowId = String(event.workflowId ?? '');
       const status = String(event.status ?? 'running');
@@ -322,6 +361,41 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
       }
       void writeSpace('workflows', useMuseStore.getState().workflows);
       requestSpaceRefresh();
+      break;
+    }
+
+    case 'notification': {
+      const notif = asRecord(event.notification);
+      const notifType = String(notif.type ?? 'proactive_notice');
+      const title = restorePII(String(notif.title ?? 'Muse'));
+      const body = restorePII(String(notif.body ?? ''));
+      if (!body) break;
+      const mappedType =
+        notifType === 'briefing'
+          ? 'briefing'
+          : notifType === 'undo_receipt'
+            ? 'undo_receipt'
+            : notifType === 'chat_reply'
+              ? 'chat_reply'
+              : 'proactive_notice';
+      void presentMuseNotification({
+        type: mappedType,
+        title,
+        body,
+        identifier: typeof notif.id === 'string' ? notif.id : undefined,
+        data: { kind: mappedType, ...asRecord(notif.data) },
+      });
+      if (AppState.currentState === 'active') {
+        showBanner({
+          title,
+          body,
+          tone: 'info',
+          ...(mappedType === 'briefing'
+            ? { action: { label: '查看简报', onPress: () => router.push('/feed' as never) } }
+            : {}),
+        });
+      }
+      if (mappedType === 'briefing') requestSpaceRefresh();
       break;
     }
 

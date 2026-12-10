@@ -90,6 +90,20 @@ type MuseState = {
    * a local bubble instead, as the old code did, never reached the model.
    */
   pendingSend: { threadId: string; text: string; id: string } | null;
+  pendingComposerDraft: {
+    id: string;
+    threadId: string;
+    text: string;
+    quote?: {
+      messageId: string;
+      role: 'user' | 'agent';
+      previewText: string;
+      kind?: 'message' | 'briefing' | 'document';
+      title?: string;
+      fullContext?: string;
+    };
+    mentions?: Array<{ id: string; title: string; kind: 'goal' | 'artifact'; fileUrl?: string }>;
+  } | null;
   /**
    * Bumped when a card asks for the keyboard. A counter, not a boolean: two
    * consecutive requests must both focus, and a boolean would be a no-op the
@@ -99,6 +113,34 @@ type MuseState = {
   requestComposerFocus: () => void;
   requestSend: (input: { threadId: string; text: string }) => void;
   consumePendingSend: () => { threadId: string; text: string; id: string } | null;
+  requestComposerDraft: (input: {
+    threadId: string;
+    text: string;
+    quote?: {
+      messageId: string;
+      role: 'user' | 'agent';
+      previewText: string;
+      kind?: 'message' | 'briefing' | 'document';
+      title?: string;
+      fullContext?: string;
+    };
+    mentions?: Array<{ id: string; title: string; kind: 'goal' | 'artifact'; fileUrl?: string }>;
+  }) => void;
+  consumePendingComposerDraft: () => MuseState['pendingComposerDraft'];
+  seenSpaceIds: {
+    goals: string[];
+    workflows: string[];
+    ideas: string[];
+    library: string[];
+  };
+  seenInitialized: {
+    goals: boolean;
+    workflows: boolean;
+    ideas: boolean;
+    library: boolean;
+  };
+  markSpaceSeen: (space: 'goals' | 'workflows' | 'ideas' | 'library', ids: string[]) => void;
+  markAllFeedRead: () => void;
   removeSideChat: (id: string) => void;
   dismissIdea: (id: string) => void;
   addIdea: (idea: IdeaCard) => void;
@@ -239,6 +281,7 @@ export const useMuseStore = create<MuseState>()(
           sideChats: state.sideChats.map((chat) => (chat.id === id ? { ...chat, title } : chat)),
         })),
       pendingSend: null,
+      pendingComposerDraft: null,
       composerFocusRequest: 0,
       requestComposerFocus: () =>
         set((state) => ({ composerFocusRequest: state.composerFocusRequest + 1 })),
@@ -249,6 +292,44 @@ export const useMuseStore = create<MuseState>()(
         if (pending) set({ pendingSend: null });
         return pending;
       },
+      requestComposerDraft: (input) =>
+        set({
+          pendingComposerDraft: {
+            ...input,
+            id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          },
+        }),
+      consumePendingComposerDraft: () => {
+        const pending = get().pendingComposerDraft;
+        if (pending) set({ pendingComposerDraft: null });
+        return pending;
+      },
+      seenSpaceIds: { goals: [], workflows: [], ideas: [], library: [] },
+      seenInitialized: { goals: false, workflows: false, ideas: false, library: false },
+      markSpaceSeen: (space, ids) =>
+        set((state) => {
+          const existing = new Set(state.seenSpaceIds[space] ?? []);
+          let changed = !state.seenInitialized[space];
+          for (const id of ids) {
+            if (!existing.has(id)) {
+              existing.add(id);
+              changed = true;
+            }
+          }
+          if (!changed) return state;
+          // Bound stored IDs to latest 200 to keep MMKV compact.
+          const merged = [...existing].slice(-200);
+          return {
+            seenSpaceIds: { ...state.seenSpaceIds, [space]: merged },
+            seenInitialized: { ...state.seenInitialized, [space]: true },
+          };
+        }),
+      markAllFeedRead: () =>
+        set((state) => ({
+          feed: state.feed.map((edition) =>
+            edition.isRead ? edition : { ...edition, isRead: true },
+          ),
+        })),
       pinSideChat: (id, pinned) =>
         set((state) => {
           const next = state.sideChats.map((chat) =>

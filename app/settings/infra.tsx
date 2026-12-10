@@ -46,7 +46,7 @@ const CONNECTORS = [
   { id: 'calendar', name: 'Calendar', group: '沟通与日程' },
   { id: 'notion', name: 'Notion', group: '效率' },
   { id: 'drive', name: 'Google Drive', group: '效率' },
-  { id: 'health', name: 'Health Connect', group: '健康' },
+  { id: 'health', name: '运动与健康传感器', group: '健康' },
 ] as const;
 
 const LEVEL_LABEL = { debug: 'DEBUG', info: 'INFO', warn: 'WARN', error: 'ERROR' } as const;

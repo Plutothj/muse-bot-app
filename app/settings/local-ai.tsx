@@ -25,6 +25,11 @@ import {
   type LocalModelSpec,
 } from '@/src/ai/local/modelCatalog';
 import { useLocalModelStore } from '@/src/ai/local/modelManager';
+import {
+  useLocalAITelemetry,
+  type LocalRunLogEntry,
+  type LocalRuntimeStatus,
+} from '@/src/ai/local/runtimeTelemetry';
 import { isLlamaNativeLinked } from '@/src/ai/local/slmRuntime';
 import {
   ListRow,
@@ -97,21 +102,66 @@ function formatSpeed(bps: number): string {
   return `${Math.round(bps / 1024)} KB/s`;
 }
 
+function formatRunTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+}
+
+function runtimeStatusLabel(status: LocalRuntimeStatus): { label: string; tone: 'ok' | 'warn' | 'accent' | 'muted' } {
+  switch (status) {
+    case 'inferring':
+      return { label: '正在本地推理…', tone: 'accent' };
+    case 'loading':
+      return { label: '正在加载模型…', tone: 'warn' };
+    case 'loaded_ready':
+      return { label: '常驻待命（空闲 60s 自动卸载）', tone: 'ok' };
+    default:
+      return { label: '待机未加载（不占内存）', tone: 'muted' };
+  }
+}
+
+function engineBadgeLabel(entry: LocalRunLogEntry): string {
+  if (entry.engine === 'slm') return entry.modelName ?? '本机 SLM';
+  if (entry.engine === 'embedding') return entry.modelName ?? '语义向量';
+  if (entry.engine === 'l0') return 'L0 规则引擎';
+  if (entry.engine === 'skipped') return '已跳过';
+  return '执行异常';
+}
+
 export default function LocalAIScreen() {
   const palette = useSpecPalette();
   const mirror = useLocalModelStore((s) => s.mirror);
   const wifiOnly = useLocalModelStore((s) => s.wifiOnly);
   const activeSlmId = useLocalModelStore((s) => s.activeSlmId);
   const activeEmbeddingId = useLocalModelStore((s) => s.activeEmbeddingId);
+  const slmEnabled = useLocalModelStore((s) => s.slmEnabled);
+  const embeddingEnabled = useLocalModelStore((s) => s.embeddingEnabled);
   const installed = useLocalModelStore((s) => s.installed);
   const downloads = useLocalModelStore((s) => s.downloads);
   const preprocess = useLocalModelStore((s) => s.preprocess);
   const health = useLocalModelStore((s) => s.health);
 
+  const runtimeStatus = useLocalAITelemetry((s) => s.runtimeStatus);
+  const loadedSlmId = useLocalAITelemetry((s) => s.loadedSlmId);
+  const loadedEmbId = useLocalAITelemetry((s) => s.loadedEmbId);
+  const currentTask = useLocalAITelemetry((s) => s.currentTask);
+  const idleReleaseAt = useLocalAITelemetry((s) => s.idleReleaseAt);
+  const lastError = useLocalAITelemetry((s) => s.lastError);
+  const logs = useLocalAITelemetry((s) => s.logs);
+  const clearRunLogs = useLocalAITelemetry((s) => s.clearRunLogs);
+
   const setMirror = useLocalModelStore((s) => s.setMirror);
   const setWifiOnly = useLocalModelStore((s) => s.setWifiOnly);
   const setActiveSlm = useLocalModelStore((s) => s.setActiveSlm);
   const setActiveEmbedding = useLocalModelStore((s) => s.setActiveEmbedding);
+  const setSlmEnabled = useLocalModelStore((s) => s.setSlmEnabled);
+  const setEmbeddingEnabled = useLocalModelStore((s) => s.setEmbeddingEnabled);
   const setPreprocess = useLocalModelStore((s) => s.setPreprocess);
   const refreshHealth = useLocalModelStore((s) => s.refreshHealth);
   const refreshInstalled = useLocalModelStore((s) => s.refreshInstalled);
@@ -142,7 +192,7 @@ export default function LocalAIScreen() {
 
   useEffect(() => {
     void refreshAll();
-  }, [activeSlmId]);
+  }, [activeSlmId, slmEnabled, embeddingEnabled]);
 
   async function handleDownload(spec: LocalModelSpec) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -188,6 +238,7 @@ export default function LocalAIScreen() {
       const res = await localAIEngine.runStructuredTask<unknown>(testKind, testInput.trim(), {
         preferLocal: true,
         allowCloudFallback: false,
+        triggerSource: '端侧沙盒测试',
       });
       setTestMeta(
         `执行引擎：${res.engine === 'slm' ? `本机 ${activeSlmSpec?.shortName ?? 'SLM'}` : '本机 L0 规则引擎'} · 耗时 ${res.elapsedMs ?? 0}ms · 数据未离机`,
@@ -336,14 +387,21 @@ export default function LocalAIScreen() {
       </SurfaceBlock>
 
       {/* Curated GGUF Models */}
-      <Text style={{ fontSize: 13, fontWeight: '600', color: palette.textSecondary, marginTop: 4 }}>
-        端侧模型仓库（按需下载，不占安装包体积）
-      </Text>
+      <View style={{ gap: 4, marginTop: 4 }}>
+        <Text style={{ fontSize: 13, fontWeight: '600', color: palette.textSecondary }}>
+          端侧模型仓库（按需下载，不占安装包体积）
+        </Text>
+        <Text style={[Typography.caption, { color: palette.textTertiary, lineHeight: 17 }]}>
+          Qwen3 0.6B 与 1.7B 分开存放且互不冲突，内存只按需加载当前启用的单个 SLM，空闲 60 秒自动释放；若 1.7B 遇到可用内存不足或高温会自动安全回落到 0.6B。
+        </Text>
+      </View>
       {LOCAL_MODEL_CATALOG.map((spec) => {
         const record = installed[spec.id];
         const job = downloads[spec.id];
         const isActive =
           spec.role === 'slm' ? activeSlmId === spec.id : activeEmbeddingId === spec.id;
+        const roleEnabled = spec.role === 'slm' ? slmEnabled : embeddingEnabled;
+        const isRunningRole = isActive && roleEnabled;
         const lowRamWarning =
           health && health.totalRamMb > 0 && health.totalRamMb < spec.minRamMb;
 
@@ -352,13 +410,15 @@ export default function LocalAIScreen() {
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <StatusDot
                 tone={
-                  isActive
+                  isRunningRole
                     ? 'ok'
-                    : record
-                      ? 'accent'
-                      : job?.status === 'downloading'
-                        ? 'warn'
-                        : 'muted'
+                    : isActive
+                      ? 'warn'
+                      : record
+                        ? 'accent'
+                        : job?.status === 'downloading'
+                          ? 'warn'
+                          : 'muted'
                 }
               />
               <Text style={{ flex: 1, fontSize: 14.5, fontWeight: '700', color: palette.textPrimary }}>
@@ -440,22 +500,50 @@ export default function LocalAIScreen() {
                       {record.sha256 ? ` · #${record.sha256.slice(0, 8)}` : ''}
                     </Text>
                   </View>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-                    {!isActive ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                    {isRunningRole ? (
+                      <>
+                        <Text style={[Typography.caption, { color: palette.statusRunning, fontWeight: '600' }]}>
+                          已启用
+                        </Text>
+                        <TextButton
+                          label="停用"
+                          tone="muted"
+                          onPress={() => {
+                            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                            if (spec.role === 'slm') setSlmEnabled(false);
+                            else setEmbeddingEnabled(false);
+                            showToast(`已停用 ${spec.shortName}（保留模型文件）`);
+                          }}
+                        />
+                      </>
+                    ) : isActive && !roleEnabled ? (
+                      <>
+                        <Text style={[Typography.caption, { color: palette.statusWarning, fontWeight: '600' }]}>
+                          已停用
+                        </Text>
+                        <TextButton
+                          label="启用"
+                          tone="accent"
+                          onPress={() => {
+                            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                            if (spec.role === 'slm') setSlmEnabled(true);
+                            else setEmbeddingEnabled(true);
+                            showToast(`已启用 ${spec.shortName}`);
+                          }}
+                        />
+                      </>
+                    ) : (
                       <TextButton
-                        label="设为当前"
+                        label="启用此模型"
                         tone="accent"
                         onPress={() => {
                           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                           if (spec.role === 'slm') setActiveSlm(spec.id);
                           else setActiveEmbedding(spec.id);
-                          showToast(`已切换为 ${spec.shortName}`);
+                          showToast(`已启用并切换为 ${spec.shortName}`);
                         }}
                       />
-                    ) : (
-                      <Text style={[Typography.caption, { color: palette.accentPrimary, fontWeight: '600' }]}>
-                        使用中
-                      </Text>
                     )}
                     <Pressable hitSlop={8} onPress={() => confirmDelete(spec)}>
                       <Trash2 size={16} color={palette.statusDanger} />
@@ -554,6 +642,127 @@ export default function LocalAIScreen() {
           }
         />
       </View>
+
+      {/* Live Runtime Status & Execution History */}
+      <SurfaceBlock>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <StatusDot tone={runtimeStatusLabel(runtimeStatus).tone} />
+            <Text style={{ fontSize: 14.5, fontWeight: '700', color: palette.textPrimary }}>
+              实时运行状态与执行记录
+            </Text>
+          </View>
+          {logs.length > 0 ? (
+            <TextButton
+              label="清空记录"
+              tone="muted"
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                clearRunLogs();
+              }}
+            />
+          ) : null}
+        </View>
+
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+          <StatChip
+            label="运行时"
+            value={runtimeStatusLabel(runtimeStatus).label}
+            tone={runtimeStatus === 'loading' ? 'warn' : 'ok'}
+          />
+          <StatChip
+            label="对话推理开关"
+            value={slmEnabled ? (activeSlmSpec?.shortName ?? '未选模型') : '已手动停用'}
+            tone={slmEnabled ? 'ok' : 'warn'}
+          />
+          <StatChip
+            label="向量索引开关"
+            value={embeddingEnabled ? (activeEmbeddingId ? (getModelSpec(activeEmbeddingId)?.shortName ?? '已启用') : '未选模型') : '已手动停用'}
+            tone={embeddingEnabled ? 'ok' : 'warn'}
+          />
+          <StatChip
+            label="累计记录"
+            value={`${logs.length} 次`}
+            tone="ok"
+          />
+        </View>
+
+        <View style={{ gap: 3, marginBottom: 10 }}>
+          <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+            内存常驻：{loadedSlmId ? `SLM(${getModelSpec(loadedSlmId)?.shortName ?? loadedSlmId})` : 'SLM 未驻留'} ·{' '}
+            {loadedEmbId ? `向量(${getModelSpec(loadedEmbId)?.shortName ?? loadedEmbId})` : '向量 未驻留'}
+            {idleReleaseAt && idleReleaseAt > Date.now()
+              ? ` · 约 ${Math.max(1, Math.round((idleReleaseAt - Date.now()) / 1000))}s 后自动卸载`
+              : ''}
+          </Text>
+          {currentTask ? (
+            <Text style={[Typography.caption, { color: palette.accentPrimary }]}>
+              当前任务：{currentTask}
+            </Text>
+          ) : null}
+          {lastError ? (
+            <Text style={[Typography.caption, { color: palette.statusDanger }]}>
+              最近异常：{lastError}
+            </Text>
+          ) : null}
+        </View>
+
+        {logs.length === 0 ? (
+          <View
+            style={{
+              padding: 10,
+              borderRadius: 10,
+              backgroundColor: palette.bgCanvas,
+              borderWidth: 1,
+              borderColor: palette.borderSubtle,
+            }}>
+            <Text style={[Typography.caption, { color: palette.textTertiary }]}>
+              暂无端侧执行记录，可点击下方「本机运行实测」沙盒，或等待通知过滤/灵感归类/侧边对话触发。
+            </Text>
+          </View>
+        ) : (
+          <View style={{ gap: 8 }}>
+            {logs.slice(0, 15).map((item) => (
+              <View
+                key={item.id}
+                style={{
+                  padding: 10,
+                  borderRadius: 10,
+                  backgroundColor: palette.bgCanvas,
+                  borderWidth: 1,
+                  borderColor: palette.borderSubtle,
+                  gap: 4,
+                }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: palette.textPrimary, flex: 1 }} numberOfLines={1}>
+                    {item.triggerSource} · {engineBadgeLabel(item)}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: palette.textTertiary }}>
+                    {formatRunTime(item.at)} · {item.elapsedMs}ms
+                  </Text>
+                </View>
+                {item.inputPreview ? (
+                  <Text style={{ fontSize: 11.5, color: palette.textSecondary }} numberOfLines={1}>
+                    输入：{item.inputPreview}
+                  </Text>
+                ) : null}
+                <Text
+                  style={{
+                    fontSize: 11.5,
+                    color: item.status === 'error' ? palette.statusDanger : palette.textPrimary,
+                  }}
+                  numberOfLines={2}>
+                  {item.status === 'error'
+                    ? `失败：${item.reason ?? item.outputPreview}`
+                    : item.status === 'skipped'
+                      ? `已跳过：${item.reason ?? item.outputPreview}`
+                      : `输出：${item.outputPreview}${item.reason ? ` (${item.reason})` : ''}`}
+                </Text>
+              </View>
+            ))}
+          </View>
+        )}
+      </SurfaceBlock>
 
       {/* Live local inference test sandbox */}
       <SurfaceBlock>

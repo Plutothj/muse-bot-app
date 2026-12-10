@@ -47,14 +47,37 @@ export type NativeLocationProvidersState = {
   watching: boolean;
 };
 
-export type HealthConnectStatusPayload = {
-  available: boolean;
-  status: 'granted' | 'partial' | 'denied' | 'unavailable' | 'update_required';
-  granted: string[];
-  required: string[];
-  missing: string[];
-  hasAll: boolean;
-  hasAny: boolean;
+export type AccessibilityStatePayload = {
+  settingsEnabled: boolean;
+  serviceConnected: boolean;
+  activePackage?: string | null;
+};
+
+export type NotificationListenerStatePayload = {
+  settingsEnabled: boolean;
+  serviceBound: boolean;
+  recentCount: number;
+  replyableCount: number;
+  latestApp?: string | null;
+  latestPostedAt?: number | null;
+};
+
+export type AlarmResultPayload = {
+  ok: boolean;
+  hour?: number;
+  minute?: number;
+  durationSec?: number;
+  label?: string;
+  message?: string;
+};
+
+export type NextAlarmPayload = {
+  ok: boolean;
+  hasAlarm: boolean;
+  triggerTimeMs?: number;
+  triggerTimeIso?: string;
+  sourcePackage?: string | null;
+  message?: string;
 };
 
 type MuseAndroidAgentEvents = {
@@ -63,22 +86,29 @@ type MuseAndroidAgentEvents = {
 
 declare class MuseAndroidAgentModule extends NativeModule<MuseAndroidAgentEvents> {
   hasNotificationAccess(): Promise<boolean>;
+  getNotificationListenerState(): Promise<NotificationListenerStatePayload>;
   listReplyableNotifications(): Promise<ReplyableNotification[]>;
   listRecentNotifications(): Promise<RecentNotification[]>;
   replyToNotification(key: string, text: string): Promise<boolean>;
   hasUsageAccess(): Promise<boolean>;
   getUsageSummary(range: string): Promise<UsageEntry[]>;
   hasAccessibilityEnabled(): Promise<boolean>;
+  getAccessibilityState(): Promise<AccessibilityStatePayload>;
   readUiTree(): Promise<UiTree | null>;
-  runPhoneUseActions(actions: unknown[]): Promise<{ ok: boolean; steps: number }>;
+  runPhoneUseActions(actions: unknown[]): Promise<{
+    ok: boolean;
+    steps: number;
+    reason?: string;
+    afterScreen?: UiTree | null;
+  }>;
   stopPhoneUse(): Promise<void>;
+  setAlarm(hour: number, minute: number, label?: string | null, skipUi?: boolean): Promise<AlarmResultPayload>;
+  setTimer(durationSec: number, label?: string | null, skipUi?: boolean): Promise<AlarmResultPayload>;
+  getNextAlarm(): Promise<NextAlarmPayload>;
+  openAlarmClock(): Promise<{ ok: boolean; message?: string }>;
   recognizeTextFromUri(uri: string): Promise<{ ok: boolean; text?: string; blocks?: number; message?: string }>;
-  isHealthConnectAvailable(): Promise<boolean>;
-  hasHealthConnectPermissions(): Promise<boolean>;
-  getHealthConnectStatus(): Promise<HealthConnectStatusPayload>;
-  requestHealthPermissions(): Promise<boolean>;
   hasPhotoAccess(): Promise<{ granted: boolean; limited: boolean }>;
-  shouldShowPermissionRationale(permission: string): Promise<boolean>;
+  shouldShowPermissionRationale(permission: string): Promise<boolean | null>;
   restartCallStateObserver(): Promise<boolean>;
   getLocationProvidersState(): Promise<NativeLocationProvidersState>;
   getNativeLastKnownLocation(maxAgeMs?: number): Promise<NativeLocationFix | null>;
@@ -98,7 +128,9 @@ declare class MuseAndroidAgentModule extends NativeModule<MuseAndroidAgentEvents
     hasStepCounter: boolean;
     hasSignificantMotion: boolean;
     hasAccelerometer: boolean;
+    hasHeartRateSensor?: boolean;
     permissionGranted: boolean;
+    bodySensorsGranted?: boolean;
     monitoring: boolean;
     totalStepsSinceBoot: number | null;
     uptimeMs: number;
@@ -116,6 +148,7 @@ declare class MuseAndroidAgentModule extends NativeModule<MuseAndroidAgentEvents
     flatOnSurface?: boolean;
     sampleCount?: number;
   }>;
+  sampleHeartRate(): Promise<{ ok: boolean; bpm?: number; reason?: string }>;
   getDeviceComputeHealth(): Promise<{
     totalRamMb: number;
     availableRamMb: number;

@@ -145,6 +145,22 @@ function applyBootCounter(totalSinceBoot: number): { todaySteps: number; delta: 
   return { todaySteps: ledger.steps, delta };
 }
 
+/** Returns today's persisted step total without advancing the boot baseline. */
+export function getDailyMotionState(): { dayKey: string; todaySteps: number } {
+  const current = readLedger();
+  return { dayKey: current.dayKey, todaySteps: current.steps };
+}
+
+/** Reconciles a native `TYPE_STEP_COUNTER` reading and returns today's updated step total. */
+export function recordBootSteps(totalSinceBoot: number): {
+  dayKey: string;
+  todaySteps: number;
+  delta: number;
+} {
+  const res = applyBootCounter(totalSinceBoot);
+  return { dayKey: todayKey(), todaySteps: res.todaySteps, delta: res.delta };
+}
+
 /**
  * Classifies the user's real-time physical activity by fusing hardware step
  * cadence, Bluetooth car audio, and recent location movement state.

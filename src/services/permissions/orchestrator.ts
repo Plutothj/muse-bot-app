@@ -12,17 +12,26 @@ import { APP_PACKAGE } from '@/src/constants/app';
 import { enableNotifications } from '@/src/notifications';
 import { syncDeviceSnapshot } from '@/src/services/context/SensorHub';
 import {
-  getHealthConnectStatus,
+  getAccessibilityState,
+  getCallState,
+  getLocationProvidersState,
+  getNativeLastKnownLocation,
+  getNativeMotionSnapshot,
+  getNotificationListenerState,
   getTelephonyPermissionState,
-  hasAccessibilityEnabled,
-  hasNotificationAccess,
+  getUsageSummary,
+  getWakeWordState,
   hasPhotoAccess,
   hasUsageAccess,
+  isForegroundServiceRunning,
   isIgnoringBatteryOptimizations,
-  requestHealthConnectPermissions,
+  readCallLog,
+  readUiTree,
   restartCallStateObserver,
   shouldShowPermissionRationale,
 } from '@/src/services/device/nativeAgent';
+import { getDailyMotionState } from '@/src/services/context/MotionTracker';
+import { readDeviceStatus } from '@/src/services/device/liveSensors';
 import { useContextStore } from '@/src/store/useContextStore';
 import {
   PERMISSION_BY_KEY,
@@ -142,9 +151,10 @@ async function detectBlockedRuntime(
   androidPermission: string,
 ): Promise<boolean> {
   if (!isAndroid() || !wasAskedBefore(key)) return false;
-  // On Android, once asked at least once: if not granted AND shouldShowRationale is false,
-  // the user chose "Don't ask again" (or denied twice on Android 11+).
+  // On Android, once asked at least once: if not granted AND shouldShowRationale is explicitly false,
+  // the user chose "Don't ask again". If activity is unavailable (`null`), do not guess blocked.
   const canShow = await shouldShowPermissionRationale(androidPermission);
+  if (canShow === null) return false;
   return !canShow;
 }
 
@@ -194,10 +204,6 @@ export async function openPermissionSystemSettings(
         } catch {
           return openAppDetailsSettings();
         }
-      case 'health': {
-        const opened = await requestHealthConnectPermissions();
-        return opened || openAppDetailsSettings();
-      }
       case 'notification_listener':
         await IntentLauncher.startActivityAsync(
           'android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS',
@@ -257,7 +263,6 @@ export async function inspectPermission(
 
   const androidOnly: PermissionKey[] = [
     'battery',
-    'health',
     'notification_listener',
     'usage',
     'accessibility',
@@ -339,7 +344,7 @@ export async function inspectPermission(
       }
 
       case 'calendar': {
-        const perm = await Calendar.getCalendarPermissionsAsync();
+        const perm = await Calendar.getCalendarPermissions();
         if (perm.granted) {
           return { key, status: 'granted', badge: '已开启', canAskAgain: true };
         }
@@ -391,54 +396,35 @@ export async function inspectPermission(
         };
       }
 
-      case 'health': {
-        const hc = await getHealthConnectStatus();
-        if (!hc.available) {
-          return {
-            key,
-            status: 'unavailable',
-            badge: hc.status === 'update_required' ? '需更新组件' : '设备不支持',
-            detail:
-              hc.status === 'update_required'
-                ? '请更新系统 Health Connect 组件后再授权'
-                : '当前设备未启用 Health Connect，运动步数会自动降级使用本机硬件计步器',
-            meta: { available: false },
-          };
-        }
-        if (hc.status === 'granted') {
+      case 'notification_listener': {
+        const state = await getNotificationListenerState();
+        if (state.settingsEnabled && state.serviceBound) {
           return {
             key,
             status: 'granted',
-            badge: '已开启',
-            detail: `已授权 ${hc.granted.length}/${hc.required.length || 4} 项健康读取权限`,
-            meta: { available: true, grantedCount: hc.granted.length, totalCount: hc.required.length },
+            badge: '运行中',
+            detail:
+              state.recentCount > 0
+                ? `服务已连接 · 已捕获 ${state.recentCount} 条近期通知`
+                : '服务已连接 · 正在本地过滤快递与账单通知',
+            meta: { settingsEnabled: true, serviceBound: true, recentCount: state.recentCount },
           };
         }
-        if (hc.status === 'partial') {
+        if (state.settingsEnabled && !state.serviceBound) {
           return {
             key,
             status: 'partial',
-            badge: `部分 (${hc.granted.length}/${hc.required.length})`,
-            detail: `还有 ${hc.missing.length} 项健康指标未勾选，可前往 Health Connect 补全`,
-            meta: { available: true, grantedCount: hc.granted.length, totalCount: hc.required.length },
+            badge: '开关已开未连接',
+            detail: '系统开关已开启但通知服务尚未绑定（可能被省电回收），建议在系统页关闭再重开一次',
+            meta: { settingsEnabled: true, serviceBound: false, recentCount: state.recentCount },
           };
         }
         return {
           key,
           status: 'denied',
-          badge: '去设置开启',
-          detail: '需在 Health Connect 页面勾选允许 Muse 读取睡眠与心率',
-          meta: { available: true, grantedCount: 0, totalCount: hc.required.length },
-        };
-      }
-
-      case 'notification_listener': {
-        const enabled = await hasNotificationAccess();
-        return {
-          key,
-          status: enabled ? 'granted' : 'denied',
-          badge: enabled ? '已开启' : '需系统开启',
-          detail: enabled ? '正在本地过滤快递与账单通知' : '需在系统「通知使用权」列表中开启 Muse',
+          badge: '需系统开启',
+          detail: '需在系统「通知使用权」列表中开启 Muse',
+          meta: { settingsEnabled: false, serviceBound: false },
         };
       }
 
@@ -504,12 +490,31 @@ export async function inspectPermission(
       }
 
       case 'accessibility': {
-        const enabled = await hasAccessibilityEnabled();
+        const state = await getAccessibilityState();
+        if (state.settingsEnabled && state.serviceConnected) {
+          return {
+            key,
+            status: 'granted',
+            badge: '已连接',
+            detail: '无障碍服务实例已连接，跨 App 自动化引擎就绪',
+            meta: { settingsEnabled: true, serviceConnected: true },
+          };
+        }
+        if (state.settingsEnabled && !state.serviceConnected) {
+          return {
+            key,
+            status: 'partial',
+            badge: '未连接(需重开)',
+            detail: '系统开关已开但无障碍服务未连接（可能被系统省电回收），请在无障碍设置里关闭再重新开启 Muse',
+            meta: { settingsEnabled: true, serviceConnected: false },
+          };
+        }
         return {
           key,
-          status: enabled ? 'granted' : 'denied',
-          badge: enabled ? '已开启' : '需系统开启',
-          detail: enabled ? '跨 App 自动化引擎已就绪（含原生防误触护栏）' : '需在系统「无障碍」列表中开启 Muse 自动化',
+          status: 'denied',
+          badge: '需系统开启',
+          detail: '需在系统「无障碍」列表中开启 Muse 自动化',
+          meta: { settingsEnabled: false, serviceConnected: false },
         };
       }
 
@@ -682,14 +687,7 @@ export async function collectDevicePermissionSummary(): Promise<DevicePermission
     calendar: all.calendar.status === 'granted',
     batteryExempt: all.battery.status === 'granted',
     motion: all.motion.status === 'granted',
-    health:
-      all.health.status === 'granted'
-        ? 'granted'
-        : all.health.status === 'partial'
-          ? 'partial'
-          : all.health.status === 'unavailable'
-            ? 'unavailable'
-            : 'denied',
+    health: all.motion.status === 'granted' ? 'granted' : 'denied',
     notificationListener: all.notification_listener.status === 'granted',
     usage: all.usage.status === 'granted',
     contacts: all.contacts.status === 'granted',
@@ -817,8 +815,8 @@ export async function requestPermission(
 
   const meta = PERMISSION_BY_KEY[key];
 
-  // Special accesses & Health Connect always require their system screen.
-  if (meta.kind === 'settings' || meta.kind === 'health') {
+  // Special accesses always require their system screen.
+  if (meta.kind === 'settings') {
     const opened = await openPermissionSystemSettings(key);
     const after = await inspectPermission(key);
     if (isPermissionUsable(after.status)) {
@@ -901,7 +899,7 @@ export async function requestPermission(
       }
 
       case 'calendar': {
-        const res = await Calendar.requestCalendarPermissionsAsync();
+        const res = await Calendar.requestCalendarPermissions();
         const after = await inspectPermission(key);
         const ok = res.granted || after.status === 'granted';
         if (ok) await applyGrantToSensing(key);
@@ -1130,14 +1128,275 @@ export async function applyGrantToSensing(rawKey: LegacyPermissionKey): Promise<
     void syncDeviceSnapshot().catch(() => undefined);
     return;
   }
-  if (key === 'health') {
-    store.setSettings({ health: true });
-    void syncDeviceSnapshot().catch(() => undefined);
-    return;
-  }
   if (key === 'call_log') {
     await restartCallStateObserver();
     void syncDeviceSnapshot().catch(() => undefined);
+  }
+}
+
+export type PermissionLiveProof = {
+  key: PermissionKey;
+  ok: boolean;
+  checkedAt: string;
+  summary: string;
+  detail?: string;
+};
+
+/**
+ * Performs a real, read-only OS / hardware / data probe for a permission so
+ * the user can verify with concrete evidence that Android actually granted it.
+ */
+export async function verifyPermissionLive(
+  rawKey: LegacyPermissionKey,
+): Promise<PermissionLiveProof> {
+  const key = normalizePermissionKey(rawKey);
+  const checkedAt = new Date().toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+
+  if (isWeb()) {
+    return { key, ok: false, checkedAt, summary: 'Web 预览环境不支持系统权限实测' };
+  }
+
+  try {
+    switch (key) {
+      case 'post_notifications': {
+        const perm = await Notifications.getPermissionsAsync();
+        const channels = isAndroid()
+          ? await Notifications.getNotificationChannelsAsync().catch(() => [])
+          : [];
+        return {
+          key,
+          ok: perm.granted,
+          checkedAt,
+          summary: perm.granted
+            ? `系统放行 · 已注册 ${channels.length} 个通知通道`
+            : `系统未放行 (status=${perm.status})`,
+        };
+      }
+
+      case 'location': {
+        const [providers, fix] = await Promise.all([
+          getLocationProvidersState(),
+          getNativeLastKnownLocation(24 * 60 * 60_000),
+        ]);
+        if (!providers) {
+          const perm = await inspectPermission('location');
+          return { key, ok: isPermissionUsable(perm.status), checkedAt, summary: perm.badge };
+        }
+        const ok = providers.fineGranted || providers.coarseGranted;
+        const coordText =
+          fix?.ok && fix.lat !== undefined && fix.lng !== undefined
+            ? `最近坐标 ${fix.lat.toFixed(3)},${fix.lng.toFixed(3)} (${fix.provider ?? 'native'})`
+            : '尚无最近定位缓存';
+        return {
+          key,
+          ok: ok && providers.servicesEnabled,
+          checkedAt,
+          summary: ok
+            ? `GPS=${providers.gpsEnabled ? '开' : '关'} · 后台=${providers.backgroundGranted ? '是' : '否'} · ${coordText}`
+            : '系统未授予位置权限',
+        };
+      }
+
+      case 'calendar': {
+        const perm = await Calendar.getCalendarPermissions();
+        if (!perm.granted) {
+          return { key, ok: false, checkedAt, summary: '系统日历权限未授权' };
+        }
+        const calendars = await Calendar.getCalendars(Calendar.EntityTypes.EVENT);
+        const now = new Date();
+        const end = new Date(now.getTime() + 7 * 864e5);
+        const events = (
+          await Promise.all(calendars.slice(0, 6).map((cal) => cal.listEvents(now, end).catch(() => [])))
+        ).flat();
+        return {
+          key,
+          ok: true,
+          checkedAt,
+          summary: `已读取 ${calendars.length} 个日历 · 未来 7 天 ${events.length} 条日程`,
+        };
+      }
+
+      case 'battery': {
+        const [exempt, fgRunning, dev] = await Promise.all([
+          isIgnoringBatteryOptimizations(),
+          isForegroundServiceRunning(),
+          readDeviceStatus(),
+        ]);
+        const pct = Math.round((dev.batteryLevel ?? 0) * 100);
+        return {
+          key,
+          ok: exempt,
+          checkedAt,
+          summary: exempt
+            ? `电池白名单已生效 · 电量 ${pct}% · 守护服务${fgRunning ? '运行中' : '待机'}`
+            : `未加入白名单 · 电量 ${pct}%`,
+        };
+      }
+
+      case 'motion': {
+        const [snap, daily] = await Promise.all([
+          getNativeMotionSnapshot(),
+          Promise.resolve(getDailyMotionState()),
+        ]);
+        if (!snap) {
+          return { key, ok: false, checkedAt, summary: '原生传感器模块未就绪' };
+        }
+        return {
+          key,
+          ok: snap.permissionGranted,
+          checkedAt,
+          summary: snap.permissionGranted
+            ? `计步器=${snap.hasStepCounter ? '支持' : '无'} · 今日 ${daily.todaySteps} 步 · ${snap.inferredActivity} · 心率传感=${snap.hasHeartRateSensor ? '有' : '无'}`
+            : '系统健身运动权限未授予',
+        };
+      }
+
+      case 'notification_listener': {
+        const st = await getNotificationListenerState();
+        const ok = st.settingsEnabled && st.serviceBound;
+        return {
+          key,
+          ok,
+          checkedAt,
+          summary: ok
+            ? `服务已绑定 · 缓存 ${st.recentCount} 条 / 可回复 ${st.replyableCount} 条${st.latestApp ? ` · 最近 ${st.latestApp}` : ''}`
+            : st.settingsEnabled
+              ? '系统开关已开，但 Listener 服务未绑定！请去系统页关闭再重开'
+              : '通知使用权未开启',
+        };
+      }
+
+      case 'usage': {
+        const granted = await hasUsageAccess();
+        if (!granted) {
+          return { key, ok: false, checkedAt, summary: 'AppOps 使用统计权限未开启' };
+        }
+        const rows = await getUsageSummary('today');
+        const top = rows
+          .slice(0, 2)
+          .map((r) => `${r.label} ${r.minutes}分`)
+          .join('、');
+        return {
+          key,
+          ok: true,
+          checkedAt,
+          summary: rows.length > 0 ? `实测可读 · 今日 ${top}` : '已授权 · 今日暂无前台使用记录',
+        };
+      }
+
+      case 'contacts': {
+        const perm = await Contacts.getPermissionsAsync();
+        if (!perm.granted) {
+          return { key, ok: false, checkedAt, summary: '系统通讯录权限未授权' };
+        }
+        const sample = await Contacts.Contact.getAllDetails([Contacts.ContactField.FULL_NAME], {
+          limit: 5,
+        });
+        return {
+          key,
+          ok: true,
+          checkedAt,
+          summary: `实测可读通讯录 · 抽样命中 ${sample.length} 条记录`,
+        };
+      }
+
+      case 'microphone': {
+        const [perm, wake] = await Promise.all([getRecordingPermissionsAsync(), getWakeWordState()]);
+        return {
+          key,
+          ok: perm.granted,
+          checkedAt,
+          summary: perm.granted
+            ? `麦克风已放行 · 唤醒监听${wake.running ? '运行中' : '未开启'}`
+            : '麦克风权限未授权',
+        };
+      }
+
+      case 'camera': {
+        const perm = await ImagePicker.getCameraPermissionsAsync();
+        return {
+          key,
+          ok: perm.granted,
+          checkedAt,
+          summary: perm.granted ? '系统相机权限已放行' : '系统相机权限未授权',
+        };
+      }
+
+      case 'accessibility': {
+        const st = await getAccessibilityState();
+        if (!st.serviceConnected) {
+          return {
+            key,
+            ok: false,
+            checkedAt,
+            summary: st.settingsEnabled
+              ? '警告：系统开关是开的，但后台服务实例为 null（未真正连接）！请在无障碍设置里关闭再重开'
+              : '无障碍服务未开启',
+          };
+        }
+        const tree = await readUiTree();
+        return {
+          key,
+          ok: true,
+          checkedAt,
+          summary: tree
+            ? `服务已连接 · 实测读到前台 ${tree.packageName} (${tree.nodes.length} 个控件)`
+            : `服务已连接 (activePackage=${st.activePackage ?? '当前窗口受保护'})`,
+        };
+      }
+
+      case 'comms': {
+        const st = await getTelephonyPermissionState();
+        return {
+          key,
+          ok: st.sms || st.call,
+          checkedAt,
+          summary: `直接发短信=${st.sms ? '已开' : '未开'} · 直接拨号=${st.call ? '已开' : '未开'}`,
+        };
+      }
+
+      case 'call_log': {
+        const [logRes, callState] = await Promise.all([readCallLog(3, false), getCallState()]);
+        return {
+          key,
+          ok: logRes.ok,
+          checkedAt,
+          summary: logRes.ok
+            ? `实测读到近期 ${logRes.items.length} 条通话 · 通话中=${callState.inCall ? '是' : '否'}`
+            : logRes.message ?? '通话记录权限未授权',
+        };
+      }
+
+      case 'photos': {
+        const photo = await hasPhotoAccess();
+        const ok = Boolean(photo?.granted || photo?.limited);
+        return {
+          key,
+          ok,
+          checkedAt,
+          summary: photo?.granted
+            ? '完整相册读取已授权（可自动识别最新截图）'
+            : photo?.limited
+              ? '已授权部分所选照片'
+              : '照片读取权限未授权',
+        };
+      }
+
+      default:
+        return { key, ok: false, checkedAt, summary: '未知权限' };
+    }
+  } catch (error) {
+    return {
+      key,
+      ok: false,
+      checkedAt,
+      summary: error instanceof Error ? error.message : '实测失败',
+    };
   }
 }
 

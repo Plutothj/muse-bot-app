@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
-import { router } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 
 import {
@@ -45,6 +45,24 @@ export default function IdeasScreen() {
   const addIdea = useMuseStore((s) => s.addIdea);
   const requestSend = useMuseStore((s) => s.requestSend);
   const setActiveThread = useMuseStore((s) => s.setActiveThread);
+  const markSpaceSeen = useMuseStore((s) => s.markSpaceSeen);
+
+  const focusedRef = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      focusedRef.current = true;
+      markSpaceSeen('ideas', useMuseStore.getState().ideas.map((item) => item.id));
+      return () => {
+        focusedRef.current = false;
+      };
+    }, [markSpaceSeen]),
+  );
+
+  useEffect(() => {
+    if (focusedRef.current) {
+      markSpaceSeen('ideas', ideas.map((item) => item.id));
+    }
+  }, [ideas, markSpaceSeen]);
 
   const [draft, setDraft] = useState('');
   const [undoIdea, setUndoIdea] = useState<IdeaCard | null>(null);

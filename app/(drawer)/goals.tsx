@@ -5,7 +5,8 @@ import {
   BottomSheetTextInput,
 } from '@gorhom/bottom-sheet';
 import * as Haptics from 'expo-haptics';
-import { useRef, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
@@ -43,6 +44,24 @@ export default function GoalsScreen() {
   const goals = useMuseStore((s) => s.goals);
   const toggleGoalStep = useMuseStore((s) => s.toggleGoalStep);
   const addGoal = useMuseStore((s) => s.addGoal);
+  const markSpaceSeen = useMuseStore((s) => s.markSpaceSeen);
+
+  const focusedRef = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      focusedRef.current = true;
+      markSpaceSeen('goals', useMuseStore.getState().goals.map((item) => item.id));
+      return () => {
+        focusedRef.current = false;
+      };
+    }, [markSpaceSeen]),
+  );
+
+  useEffect(() => {
+    if (focusedRef.current) {
+      markSpaceSeen('goals', goals.map((item) => item.id));
+    }
+  }, [goals, markSpaceSeen]);
 
   const sheetRef = useRef<BottomSheetModal>(null);
   const [title, setTitle] = useState('');

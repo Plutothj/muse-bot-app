@@ -1,13 +1,17 @@
 package expo.modules.museagent
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.Context
+import android.content.Intent
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -18,14 +22,22 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MuseAccessibilityService : AccessibilityService() {
 
   companion object {
+    @Volatile
     private var instance: MuseAccessibilityService? = null
     private var floatingBar: FloatingControlBar? = null
     private const val MAX_STEPS = 15
     private val sessionActive = AtomicBoolean(false)
 
-    fun isEnabled(context: Context?): Boolean {
-      if (instance != null) return true
+    private fun isSettingsEnabled(context: Context?): Boolean {
       if (context == null) return false
+      try {
+        val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        val list = manager?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+        if (list != null && list.any { it.resolveInfo?.serviceInfo?.packageName == context.packageName }) {
+          return true
+        }
+      } catch (_: Throwable) {
+      }
       val master = Settings.Secure.getInt(
         context.contentResolver,
         Settings.Secure.ACCESSIBILITY_ENABLED,
@@ -38,6 +50,26 @@ class MuseAccessibilityService : AccessibilityService() {
       ) ?: return false
       val prefix = "${context.packageName}/"
       return enabled.split(':').any { it.startsWith(prefix) }
+    }
+
+    fun isEnabled(context: Context?): Boolean {
+      if (instance != null) return true
+      return isSettingsEnabled(context)
+    }
+
+    fun getState(context: Context?): Map<String, Any?> {
+      val settingsEnabled = isSettingsEnabled(context)
+      val service = instance
+      val activePackage = try {
+        service?.rootInActiveWindow?.packageName?.toString()
+      } catch (_: Throwable) {
+        null
+      }
+      return mapOf(
+        "settingsEnabled" to settingsEnabled,
+        "serviceConnected" to (service != null),
+        "activePackage" to activePackage,
+      )
     }
 
     fun readCompressedTree(context: Context?): Map<String, Any?>? {
@@ -64,8 +96,42 @@ class MuseAccessibilityService : AccessibilityService() {
       )
     }
 
+    private fun dispatchTap(service: MuseAccessibilityService, x: Float, y: Float, durationMs: Long = 80L): Boolean {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+      val path = Path().apply { moveTo(x, y) }
+      val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
+      return service.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    private fun clickNodeOrParent(service: MuseAccessibilityService, node: AccessibilityNodeInfo): Boolean {
+      var cursor: AccessibilityNodeInfo? = node
+      var depth = 0
+      while (cursor != null && depth < 4) {
+        if (cursor.isClickable && cursor.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+          return true
+        }
+        cursor = cursor.parent
+        depth += 1
+      }
+      if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+      val rect = Rect()
+      node.getBoundsInScreen(rect)
+      if (!rect.isEmpty) {
+        return dispatchTap(service, rect.exactCenterX(), rect.exactCenterY())
+      }
+      return false
+    }
+
     fun runActions(context: Context?, actions: List<Map<String, Any?>>): Map<String, Any?> {
-      val service = instance ?: return mapOf("ok" to false, "steps" to 0)
+      val service = instance ?: return mapOf(
+        "ok" to false,
+        "steps" to 0,
+        "reason" to if (isSettingsEnabled(context)) {
+          "无障碍开关已开但服务未连接（可能被系统省电回收），请在系统无障碍设置中关闭再重新开启 Muse"
+        } else {
+          "无障碍服务未开启，请先前往系统设置开启「Muse 自动化」"
+        },
+      )
 
       if (actions.size > MAX_STEPS) {
         return mapOf("ok" to false, "steps" to 0, "reason" to "超出最大步数 $MAX_STEPS")
@@ -74,56 +140,126 @@ class MuseAccessibilityService : AccessibilityService() {
       sessionActive.set(true)
       var steps = 0
       var lastHash: String? = null
+      var consecutiveStalls = 0
 
-      // The emergency-stop pill is mandatory whenever the agent is driving
-      // the screen: it is the user's only way to abort mid-task.
-      showFloatingBar(context, "Muse 正在操作")
+      // Use the AccessibilityService itself as window context so TYPE_ACCESSIBILITY_OVERLAY
+      // attaches cleanly without BadTokenException.
+      showFloatingBar(service, "Muse 正在操作")
 
       try {
         for (action in actions) {
           if (!sessionActive.get()) break
 
+          val kind = action["action"] as? String ?: ""
+          val isInteractiveUiAction = kind == "click_node" || kind == "tap" || kind == "type_text" || kind == "swipe"
+
           val root = service.rootInActiveWindow
           val packageName = root?.packageName?.toString()
 
-          // Package blacklist: never drive settings, installers or finance apps.
-          if (!NativeSafetyGuard.isPackageAllowed(packageName)) {
-            return mapOf("ok" to false, "steps" to steps, "reason" to "该应用禁止自动化：$packageName")
+          // Enforce package blacklist only on UI-driving actions when an active window exists.
+          // Navigation actions (`open_app`, `global`, `wait`, `done`) must still work even if
+          // `rootInActiveWindow` is null or transitioning away from Settings.
+          if (isInteractiveUiAction) {
+            if (root == null) {
+              return mapOf(
+                "ok" to false,
+                "steps" to steps,
+                "reason" to "当前界面节点未就绪，请先 wait 或 read_ui_tree 后再试",
+                "afterScreen" to readCompressedTree(service),
+              )
+            }
+            if (!NativeSafetyGuard.isPackageAllowed(packageName)) {
+              return mapOf(
+                "ok" to false,
+                "steps" to steps,
+                "reason" to "该应用禁止自动化：$packageName",
+              )
+            }
           }
 
-          val hash = root?.let { UiTreeCompressor.screenHash(UiTreeCompressor.compress(it)) }
-          // Two identical frames in a row means the tap did nothing: stop and ask a human.
-          if (hash != null && hash == lastHash) {
-            return mapOf("ok" to false, "steps" to steps, "reason" to "界面无变化，已暂停并交还用户")
-          }
-          lastHash = hash
+          val compressedPair = if (root != null) UiTreeCompressor.compressWithNodes(root) else null
+          val hash = compressedPair?.let { UiTreeCompressor.screenHash(it.first) }
 
-          when (action["action"]) {
+          if (isInteractiveUiAction && hash != null && hash == lastHash) {
+            consecutiveStalls += 1
+            if (consecutiveStalls >= 2) {
+              return mapOf(
+                "ok" to false,
+                "steps" to steps,
+                "reason" to "界面连续两次无变化，已暂停并交还用户",
+                "afterScreen" to readCompressedTree(service),
+              )
+            }
+          } else {
+            consecutiveStalls = 0
+          }
+          if (hash != null) lastHash = hash
+
+          when (kind) {
             "open_app" -> {
-              val pkg = action["packageName"] as? String ?: continue
-              val intent = context?.packageManager?.getLaunchIntentForPackage(pkg) ?: continue
-              intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-              context.startActivity(intent)
+              val pkg = action["packageName"] as? String
+                ?: return mapOf("ok" to false, "steps" to steps, "reason" to "open_app 缺少 packageName")
+              val pm = service.packageManager ?: context?.packageManager
+              val intent = pm?.getLaunchIntentForPackage(pkg)
+                ?: return mapOf("ok" to false, "steps" to steps, "reason" to "未找到可启动应用：$pkg")
+              intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+              // Launching via AccessibilityService bypasses Android 10+ BAL restrictions.
+              service.startActivity(intent)
+              steps += 1
+              floatingBar?.update("Muse 正在操作 · $steps/${actions.size} 步")
+              Thread.sleep(1500)
+              continue
             }
             "click_node" -> {
-              val id = (action["nodeId"] as? Number)?.toInt() ?: continue
-              val node = findNodeById(root, id) ?: continue
+              val id = (action["nodeId"] as? Number)?.toInt()
+                ?: return mapOf("ok" to false, "steps" to steps, "reason" to "click_node 缺少 nodeId")
+              val node = compressedPair?.second?.get(id)
+                ?: return mapOf(
+                  "ok" to false,
+                  "steps" to steps,
+                  "reason" to "未找到节点 #$id，请先 read_ui_tree 获取最新节点",
+                  "afterScreen" to readCompressedTree(service),
+                )
               // Danger keywords: block and hand the last step to the user.
-              if (NativeSafetyGuard.isNodeTextDangerous(node.text?.toString())) {
+              if (NativeSafetyGuard.isNodeTextDangerous(node.text?.toString() ?: node.contentDescription?.toString())) {
                 return mapOf("ok" to false, "steps" to steps, "reason" to "高危操作已被拦截，请本人点击")
               }
               if (NativeSafetyGuard.isPasswordField(node.isPassword, node.inputType)) {
                 return mapOf("ok" to false, "steps" to steps, "reason" to "密码输入框需本人操作")
               }
-              node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+              if (!clickNodeOrParent(service, node)) {
+                return mapOf(
+                  "ok" to false,
+                  "steps" to steps,
+                  "reason" to "节点 #$id 点击未生效，请尝试坐标 tap 或请求人工接管",
+                  "afterScreen" to readCompressedTree(service),
+                )
+              }
+            }
+            "tap" -> {
+              val x = (action["x"] as? Number)?.toFloat()
+              val y = (action["y"] as? Number)?.toFloat()
+              if (x == null || y == null) {
+                return mapOf("ok" to false, "steps" to steps, "reason" to "tap 缺少 x/y 坐标")
+              }
+              dispatchTap(service, x, y)
             }
             "type_text" -> {
-              val id = (action["nodeId"] as? Number)?.toInt() ?: continue
-              val text = action["text"] as? String ?: continue
-              val node = findNodeById(root, id) ?: continue
+              val id = (action["nodeId"] as? Number)?.toInt()
+                ?: return mapOf("ok" to false, "steps" to steps, "reason" to "type_text 缺少 nodeId")
+              val text = action["text"] as? String
+                ?: return mapOf("ok" to false, "steps" to steps, "reason" to "type_text 缺少 text")
+              val node = compressedPair?.second?.get(id)
+                ?: return mapOf(
+                  "ok" to false,
+                  "steps" to steps,
+                  "reason" to "未找到输入框节点 #$id",
+                  "afterScreen" to readCompressedTree(service),
+                )
               if (NativeSafetyGuard.isPasswordField(node.isPassword, node.inputType)) {
                 return mapOf("ok" to false, "steps" to steps, "reason" to "密码输入框需本人操作")
               }
+              node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
               val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
               }
@@ -134,6 +270,7 @@ class MuseAccessibilityService : AccessibilityService() {
                 "BACK" -> service.performGlobalAction(GLOBAL_ACTION_BACK)
                 "HOME" -> service.performGlobalAction(GLOBAL_ACTION_HOME)
                 "RECENTS" -> service.performGlobalAction(GLOBAL_ACTION_RECENTS)
+                else -> return mapOf("ok" to false, "steps" to steps, "reason" to "不支持的全局按键：${action["key"]}")
               }
             }
             "swipe" -> {
@@ -146,21 +283,35 @@ class MuseAccessibilityService : AccessibilityService() {
                 service.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
               }
             }
-            "wait" -> Thread.sleep((action["durationMs"] as? Number)?.toLong() ?: 500)
-            "request_human_takeover" -> return mapOf("ok" to true, "steps" to steps, "reason" to "已交还用户")
-            "done" -> return mapOf("ok" to true, "steps" to steps)
+            "wait" -> Thread.sleep((action["durationMs"] as? Number)?.toLong() ?: 800)
+            "request_human_takeover" -> return mapOf(
+              "ok" to true,
+              "steps" to steps,
+              "reason" to "已交还用户",
+              "afterScreen" to readCompressedTree(service),
+            )
+            "done" -> return mapOf(
+              "ok" to true,
+              "steps" to steps,
+              "afterScreen" to readCompressedTree(service),
+            )
+            else -> return mapOf("ok" to false, "steps" to steps, "reason" to "未知动作类型：$kind")
           }
           steps += 1
           floatingBar?.update("Muse 正在操作 · $steps/${actions.size} 步")
           // Debounce: let the screen settle before the next observation.
-          Thread.sleep(700)
+          Thread.sleep(750)
         }
       } finally {
         sessionActive.set(false)
         hideFloatingBar()
       }
 
-      return mapOf("ok" to true, "steps" to steps)
+      return mapOf(
+        "ok" to true,
+        "steps" to steps,
+        "afterScreen" to readCompressedTree(service),
+      )
     }
 
     fun stopSession() {

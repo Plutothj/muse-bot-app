@@ -12,7 +12,6 @@ export type PermissionKey =
   | 'calendar'
   | 'battery'
   | 'motion'
-  | 'health'
   | 'notification_listener'
   | 'usage'
   | 'contacts'
@@ -23,12 +22,12 @@ export type PermissionKey =
   | 'call_log'
   | 'photos';
 
-/** Legacy key persisted in older chat cards before notification split. */
-export type LegacyPermissionKey = PermissionKey | 'notifications';
+/** Legacy keys persisted in older chat cards before notification split / Health Connect removal. */
+export type LegacyPermissionKey = PermissionKey | 'notifications' | 'health';
 
 export type PermissionTier = 'essential' | 'context' | 'advanced';
 
-export type PermissionKind = 'runtime' | 'health' | 'settings';
+export type PermissionKind = 'runtime' | 'settings';
 
 export type PermissionStatus =
   | 'granted'
@@ -167,35 +166,17 @@ export const PERMISSION_CATALOG: PermissionMeta[] = [
   // --- Context -------------------------------------------------------------
   {
     key: 'motion',
-    title: '运动与步数识别',
-    shortTitle: '运动步数',
-    description: '识别步行、跑步、驾车与今日步数，驱动久坐提醒与目标打卡',
+    title: '运动与健康数据',
+    shortTitle: '运动健康',
+    description: '直接读取系统步数协处理器与运动状态，驱动久坐提醒与运动目标（无需 Health Connect）',
     tier: 'context',
     kind: 'runtime',
     icon: 'footprints',
-    whyNeeded: '调用系统低功耗计步协处理器识别运动状态与每日步数，驾车时自动免打扰，跑步后自动更新你的运动目标。',
-    unlocks: ['驾车中自动静音防打扰', '实时今日步数与久坐轻提醒', '运动目标自动记录进度'],
-    privacyPromise: '使用系统硬件计步器，耗电接近零；仅上报状态摘要与今日步数，不上传原始加速度流。',
+    whyNeeded: '直接通过系统健身运动权限调用硬件计步协处理器，识别步行、跑步、驾车与今日步数、活动热量及久坐时长，不再依赖 Health Connect。',
+    unlocks: ['直接读取今日步数、步行距离与估算消耗', '驾车中自动静音防打扰', '久坐提醒与运动目标自动打卡'],
+    privacyPromise: '使用系统原生硬件计步器，耗电接近零；仅上报步数与活动状态摘要，不上传原始传感器流。',
     settingsSteps: ['在系统权限页点「健身运动 / 身体活动」并选择「允许」', '返回 Muse 生效'],
     inQuickWizard: true,
-  },
-  {
-    key: 'health',
-    title: '健康数据（Health Connect）',
-    shortTitle: '健康数据',
-    description: '读取昨晚睡眠、静息心率、步数与 HRV，自动调节提醒强度',
-    tier: 'context',
-    kind: 'health',
-    icon: 'heart',
-    whyNeeded: '通过 Android 官方 Health Connect 只读你的睡眠与心率摘要。昨晚没睡好时，早安简报会自动放柔语气并建议午休。',
-    unlocks: ['睡眠不足时自动降低任务催促强度', '早安简报汇总昨晚睡眠与静息心率', '与三星健康等手环数据联动'],
-    privacyPromise: '仅申请 4 项只读权限，绝不写入或修改健康记录；原始记录留在本机，只传日级简短摘要。',
-    settingsSteps: [
-      '在打开的 Health Connect 页面找到「Muse」（若在首页请点「应用权限 → Muse」）',
-      '打开「全部允许」（睡眠、静息心率、步数、心率变异性）',
-      '国行三星用户：请确认「三星健康 → 设置 → Health Connect」已开启数据同步',
-      '完成后返回 Muse 自动刷新状态',
-    ],
   },
   {
     key: 'notification_listener',
@@ -338,9 +319,10 @@ export const PERMISSION_BY_KEY: Record<PermissionKey, PermissionMeta> = Object.f
   PERMISSION_CATALOG.map((item) => [item.key, item]),
 ) as Record<PermissionKey, PermissionMeta>;
 
-/** Back-compat: older persisted permission cards used `'notifications'` for notification listener. */
+/** Back-compat: older persisted permission cards used `'notifications'` or `'health'`. */
 export function normalizePermissionKey(key: LegacyPermissionKey): PermissionKey {
   if (key === 'notifications') return 'notification_listener';
+  if (key === 'health') return 'motion';
   return key;
 }
 
@@ -355,7 +337,6 @@ export const WIZARD_ORDER: PermissionKey[] = [
   'calendar',
   'battery',
   'motion',
-  'health',
   'notification_listener',
   'contacts',
   'microphone',

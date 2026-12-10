@@ -20,6 +20,10 @@ class MuseAgentModule : Module() {
       MuseNotificationListener.isEnabled(appContext.reactContext)
     }
 
+    AsyncFunction("getNotificationListenerState") {
+      MuseNotificationListener.getState(appContext.reactContext)
+    }
+
     AsyncFunction("listReplyableNotifications") {
       MuseNotificationListener.listReplyable()
     }
@@ -45,6 +49,10 @@ class MuseAgentModule : Module() {
       MuseAccessibilityService.isEnabled(appContext.reactContext)
     }
 
+    AsyncFunction("getAccessibilityState") {
+      MuseAccessibilityService.getState(appContext.reactContext)
+    }
+
     AsyncFunction("readUiTree") {
       MuseAccessibilityService.readCompressedTree(appContext.reactContext)
     }
@@ -55,6 +63,22 @@ class MuseAgentModule : Module() {
 
     AsyncFunction("listInstalledApps") { query: String? ->
       LocalDataTools.listInstalledApps(appContext.reactContext, query)
+    }
+
+    AsyncFunction("setAlarm") { hour: Int, minute: Int, label: String?, skipUi: Boolean? ->
+      LocalDataTools.setAlarm(appContext.reactContext, hour, minute, label, skipUi ?: true)
+    }
+
+    AsyncFunction("setTimer") { durationSec: Int, label: String?, skipUi: Boolean? ->
+      LocalDataTools.setTimer(appContext.reactContext, durationSec, label, skipUi ?: true)
+    }
+
+    AsyncFunction("getNextAlarm") {
+      LocalDataTools.getNextAlarm(appContext.reactContext)
+    }
+
+    AsyncFunction("openAlarmClock") {
+      LocalDataTools.openAlarmClock(appContext.reactContext)
     }
 
     /**
@@ -158,19 +182,6 @@ class MuseAgentModule : Module() {
       )
     }
 
-    // --- Health Connect ---------------------------------------------------
-    AsyncFunction("isHealthConnectAvailable") {
-      HealthConnectBridge.isAvailable(appContext.reactContext)
-    }
-
-    AsyncFunction("hasHealthConnectPermissions") {
-      HealthConnectBridge.hasPermissions(appContext.reactContext)
-    }
-
-    AsyncFunction("getHealthConnectStatus") {
-      HealthConnectBridge.getPermissionStatus(appContext.reactContext)
-    }
-
     AsyncFunction("hasPhotoAccess") {
       val context = appContext.reactContext
         ?: return@AsyncFunction mapOf("granted" to false, "limited" to false)
@@ -186,11 +197,11 @@ class MuseAgentModule : Module() {
     }
 
     AsyncFunction("shouldShowPermissionRationale") { permission: String ->
-      val activity = appContext.currentActivity ?: return@AsyncFunction false
+      val activity = appContext.currentActivity ?: return@AsyncFunction null
       try {
         ActivityCompat.shouldShowRequestPermissionRationale(activity, permission)
       } catch (_: Throwable) {
-        false
+        null
       }
     }
 
@@ -267,6 +278,10 @@ class MuseAgentModule : Module() {
       NativeMotionSensor.sampleForegroundPosture(appContext.reactContext, promise)
     }
 
+    AsyncFunction("sampleHeartRate") { promise: Promise ->
+      NativeMotionSensor.sampleHeartRate(appContext.reactContext, promise)
+    }
+
     // --- Device compute health & streaming SHA-256 (On-Device AI) ---------
     AsyncFunction("getDeviceComputeHealth") {
       DeviceComputeHealth.getComputeHealth(appContext.reactContext)
@@ -274,50 +289,6 @@ class MuseAgentModule : Module() {
 
     AsyncFunction("sha256File") { rawPath: String ->
       DeviceComputeHealth.sha256File(rawPath)
-    }
-
-    AsyncFunction("openHealthConnect") {
-      HealthConnectBridge.openInstallPage(appContext.reactContext)
-    }
-
-    /**
-     * Sleep hours for the morning brief. Null means "unknown", never zero:
-     * the reading is not implemented until the Health Connect client library is
-     * a dependency (see HealthConnectBridge).
-     */
-    /**
-     * Opens Health Connect's permission screen.
-     *
-     * Health Connect does not use the runtime-permission model, and its
-     * permission contract must be launched through a lifecycle-aware launcher —
-     * which cannot be registered from this module at call time. Opening the
-     * provider's own settings activity is the path that works from a module:
-     * the user grants the scopes there, and `hasHealthConnectPermissions` then
-     * reports the real state instead of us assuming it.
-     */
-    AsyncFunction("requestHealthPermissions") {
-      HealthConnectBridge.openPermissionSettings(appContext.reactContext)
-    }
-
-    AsyncFunction("readSleepHours") {
-      HealthConnectBridge.readSleepHours(appContext.reactContext)
-    }
-
-    AsyncFunction("readRestingHeartRate") {
-      HealthConnectBridge.readRestingHeartRate(appContext.reactContext)
-    }
-
-    AsyncFunction("readStepsToday") {
-      HealthConnectBridge.readStepsToday(appContext.reactContext)
-    }
-
-    AsyncFunction("readHrv") {
-      HealthConnectBridge.readHrv(appContext.reactContext)
-    }
-
-    /** Read scopes for the permission-request intent on the JS side. */
-    AsyncFunction("healthConnectPermissions") {
-      HealthConnectBridge.requiredPermissions().toList()
     }
 
     /** Whether Muse currently holds the system's assistant role. */

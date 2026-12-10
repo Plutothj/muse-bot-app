@@ -3,6 +3,8 @@ import { Platform } from 'react-native';
 
 import { API_BASE_URL, apiFetch, getAuthToken } from '@/src/api/http';
 import { loadAuthToken } from '@/src/services/authToken';
+import { diagnostics } from '@/src/services/diagnostics';
+import type { ArtifactRef } from '@/src/types/muse';
 
 /**
  * Attachment upload.
@@ -26,12 +28,16 @@ export type UploadedAttachment = {
   url?: string;
   sizeBytes?: number;
   mimeType?: string;
+  artifact?: ArtifactRef;
+  indexed?: boolean;
 };
 
 type UploadResponse = {
   id?: string;
   fileId?: string;
   url?: string;
+  indexed?: boolean;
+  artifact?: ArtifactRef;
 };
 
 function guessMimeType(name: string, kind: string): string {
@@ -62,6 +68,7 @@ export async function uploadAttachment(input: {
   uri: string;
   name: string;
   kind: 'image' | 'pdf' | 'file' | 'location';
+  addToLibrary?: boolean;
   /** 0-100, called as bytes leave the device. */
   onProgress?: (percent: number) => void;
 }): Promise<UploadedAttachment | null> {
@@ -75,11 +82,15 @@ export async function uploadAttachment(input: {
       name: input.name,
       kind: input.kind,
       mimeType,
+      addToLibrary: input.addToLibrary,
       onProgress: input.onProgress,
     });
 
     const fileId = result.fileId ?? result.id;
-    if (!fileId) return null;
+    if (!fileId) {
+      diagnostics.warn('upload', '上传响应缺少 fileId', { name: input.name });
+      return null;
+    }
 
     return {
       id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -89,8 +100,15 @@ export async function uploadAttachment(input: {
       uri: input.uri,
       url: result.url,
       mimeType,
+      artifact: result.artifact,
+      indexed: result.indexed,
     };
-  } catch {
+  } catch (error) {
+    diagnostics.warn('upload', '附件上传失败', {
+      name: input.name,
+      kind: input.kind,
+      message: error instanceof Error ? error.message : String(error),
+    });
     return null;
   }
 }
@@ -116,6 +134,7 @@ async function uploadBytes(input: {
   name: string;
   kind: string;
   mimeType: string;
+  addToLibrary?: boolean;
   onProgress?: (percent: number) => void;
 }): Promise<UploadResponse> {
   if (Platform.OS === 'web') {
@@ -124,6 +143,7 @@ async function uploadBytes(input: {
     form.append('file', blob, input.name);
     form.append('kind', input.kind);
     form.append('name', input.name);
+    if (input.addToLibrary) form.append('addToLibrary', '1');
     // The browser reports no upload progress on fetch; the chip simply shows
     // the completed state once the response arrives.
     const response = await apiFetch<UploadResponse>('/uploads', {
@@ -138,6 +158,8 @@ async function uploadBytes(input: {
   const file = new File(input.uri);
   await loadAuthToken();
   const token = getAuthToken();
+  const parameters: Record<string, string> = { kind: input.kind, name: input.name };
+  if (input.addToLibrary) parameters.addToLibrary = '1';
   const result = await file.upload(`${API_BASE_URL}/uploads`, {
     httpMethod: 'POST',
     uploadType: UploadType.MULTIPART,
@@ -145,7 +167,7 @@ async function uploadBytes(input: {
     mimeType: input.mimeType,
     // Multi-part framing bytes are counted by the native side, so the reported
     // total is slightly larger than the file; the percentage still tracks.
-    parameters: { kind: input.kind, name: input.name },
+    parameters,
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     onProgress: ({ bytesSent, totalBytes }) => {
       if (totalBytes <= 0) return;

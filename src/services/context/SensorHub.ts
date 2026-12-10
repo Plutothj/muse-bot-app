@@ -17,7 +17,6 @@ import { syncMotionSnapshot } from '@/src/services/context/MotionTracker';
 import {
   getBestAvailablePosition,
   hasForegroundLocationGrant,
-  syncHealthSnapshot,
 } from '@/src/services/device/liveSensors';
 import {
   getCallState,
@@ -389,13 +388,13 @@ export async function syncDeviceSnapshot(
   // --- Calendar -------------------------------------------------------------
   if (state.settings.calendar && !state.settings.hiddenMode) {
     try {
-      const permission = await Calendar.getCalendarPermissionsAsync();
+      const permission = await Calendar.getCalendarPermissions();
       if (permission.granted) {
-        const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
+        const calendars = await Calendar.getCalendars(Calendar.EntityTypes.EVENT);
         const now = new Date();
         const end = new Date(now.getTime() + 24 * 60 * 60 * 1000);
         const events = (
-          await Promise.all(calendars.map((calendar) => Calendar.getEventsAsync([calendar.id], now, end)))
+          await Promise.all(calendars.map((calendar) => calendar.listEvents(now, end)))
         ).flat();
         const next = events
           .filter((event) => new Date(event.startDate) >= now)
@@ -413,36 +412,24 @@ export async function syncDeviceSnapshot(
     }
   }
 
-  // --- Motion ---------------------------------------------------------------
+  // --- Motion & Native Health -----------------------------------------------
   if (state.settings.motion && !state.settings.hiddenMode) {
     try {
       const motion = await syncMotionSnapshot();
       if (motion.ok) {
-        if (motion.patch.motion) patch.motion = motion.patch.motion;
+        if (motion.patch.motion) {
+          patch.motion = motion.patch.motion;
+          patch.health = {
+            ...(patch.health ?? state.snapshot.health),
+            stepsToday: motion.patch.motion.todaySteps,
+          };
+        }
         if (motion.patch.device?.audioOutput && patch.device) {
           patch.device = { ...patch.device, audioOutput: motion.patch.device.audioOutput };
         }
       }
     } catch (error) {
       console.warn('[sensorHub] motion sync failed', error);
-    }
-  }
-
-  // --- Health Connect -------------------------------------------------------
-  if (state.settings.health && !state.settings.hiddenMode) {
-    try {
-      const health = await syncHealthSnapshot();
-      if (health.updated) {
-        patch.health = {
-          ...(patch.health ?? state.snapshot.health),
-          ...(health.sleepHours !== undefined ? { lastNightSleepHours: health.sleepHours } : {}),
-          ...(health.restingHeartRate !== undefined ? { restingHeartRate: health.restingHeartRate } : {}),
-          ...(health.hrvMs !== undefined ? { hrvMs: health.hrvMs } : {}),
-          ...(health.stepsToday !== undefined ? { stepsToday: health.stepsToday } : {}),
-        };
-      }
-    } catch (error) {
-      console.warn('[sensorHub] health sync failed', error);
     }
   }
 

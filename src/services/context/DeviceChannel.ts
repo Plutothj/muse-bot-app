@@ -41,6 +41,7 @@ class DeviceChannel {
   private manualClose = false;
   private listeners = new Set<Listener>();
   private state: ChannelState = 'idle';
+  private pendingToolResults: Array<{ payload: string; expiresAt: number }> = [];
 
   private setState(next: ChannelState) {
     this.state = next;
@@ -94,6 +95,8 @@ class DeviceChannel {
       });
       this.setState('open');
       this.startHeartbeat();
+      this.flushPendingToolResults();
+      this.flushPendingToolResults();
       // The socket is the only realtime path for approvals and proactive
       // messages. Android reclaims a backgrounded process holding one, so the
       // connection is paired with a foreground service for the whole time it is
@@ -183,21 +186,42 @@ class DeviceChannel {
     callId: string,
     result: { ok: boolean; message?: string; error?: string; data?: Record<string, unknown> },
   ) {
-    try {
-      this.socket?.send(
-        JSON.stringify({
-          type: 'tool_result',
-          callId,
-          ok: result.ok,
-          ...(result.error ? { error: result.error } : {}),
-          result: {
-            message: result.message ?? result.error ?? '',
-            ...(result.data ? { data: result.data } : {}),
-          },
-        }),
-      );
-    } catch {
-      // The cloud call will time out; reconnect replays the next request.
+    const payload = JSON.stringify({
+      type: 'tool_result',
+      callId,
+      ok: result.ok,
+      ...(result.error ? { error: result.error } : {}),
+      result: {
+        message: result.message ?? result.error ?? '',
+        ...(result.data ? { data: result.data } : {}),
+      },
+    });
+    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+      try {
+        this.socket.send(payload);
+        return;
+      } catch {
+        // Fall through to buffer so brief reconnects do not lose answers.
+      }
+    }
+    this.pendingToolResults.push({ payload, expiresAt: Date.now() + 15_000 });
+    if (this.pendingToolResults.length > 20) {
+      this.pendingToolResults = this.pendingToolResults.slice(-20);
+    }
+  }
+
+  private flushPendingToolResults(): void {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
+    const now = Date.now();
+    const queue = this.pendingToolResults;
+    this.pendingToolResults = [];
+    for (const entry of queue) {
+      if (entry.expiresAt < now) continue;
+      try {
+        this.socket.send(entry.payload);
+      } catch {
+        // Drop if socket failed again.
+      }
     }
   }
 

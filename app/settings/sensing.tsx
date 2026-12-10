@@ -27,7 +27,6 @@ import { apiFetch } from '@/src/api/http';
 import { Typography } from '@/src/theme/tokens';
 import { dispatchDeviceTool } from '@/src/services/context/DeviceToolDispatcher';
 import { probeCurrentPosture, syncMotionSnapshot } from '@/src/services/context/MotionTracker';
-import { wgs84ToGcj02 } from '@/src/services/context/geo';
 import { refreshLocationIfMoved } from '@/src/services/context/locationRefresher';
 import { diagnoseLocation } from '@/src/services/device/liveSensors';
 import {
@@ -48,13 +47,6 @@ import { deliverProactiveMessage } from '@/src/services/context/deliverProactive
 import { isNfcEnabled, isNfcSupported, promptEnableNfc, readNextTag } from '@/src/services/context/nfcReader';
 import { readClipboardSignal, syncDeviceSnapshot } from '@/src/services/context/SensorHub';
 import { searchNearby, localWeather, type NearbyPlace } from '@/src/services/context/amapClient';
-import {
-  geofenceAtCurrentLocation,
-  listGeofences,
-  removeGeofence,
-  syncGeofencesToSystem,
-  type Geofence,
-} from '@/src/services/context/Geofencing';
 import { scenarios, useContextStore } from '@/src/store/useContextStore';
 import type { SensingSettings } from '@/src/types/context';
 
@@ -65,8 +57,7 @@ import type { SensingSettings } from '@/src/types/context';
  */
 
 const PRIMARY_TOGGLES: Array<{ key: keyof SensingSettings; label: string; description: string }> = [
-  { key: 'motion', label: '运动与通勤状态', description: '识别步行、跑步、驾车或静止' },
-  { key: 'health', label: '健康数据', description: '通过 Health Connect 读取睡眠与步数' },
+  { key: 'motion', label: '运动与健康数据', description: '读取本机计步协处理器、运动状态、步行强度与心率' },
   { key: 'calendar', label: '系统日历', description: '提前 24 小时同步会议与航班' },
 ];
 
@@ -96,8 +87,6 @@ export default function SensingScreen() {
 
   const [nfcState, setNfcState] = useState<'checking' | 'supported' | 'disabled' | 'unsupported'>('checking');
   const [reading, setReading] = useState(false);
-  const [fences, setFences] = useState<Geofence[]>(() => listGeofences());
-  const [fenceBusy, setFenceBusy] = useState<string | null>(null);
   const [nearby, setNearby] = useState<NearbyPlace[]>([]);
   const [amapBusy, setAmapBusy] = useState<string | null>(null);
   const [locCheck, setLocCheck] = useState<PermissionCheckResult | null>(null);
@@ -191,7 +180,7 @@ export default function SensingScreen() {
   const groups = [...new Set(scenarios.map((scenario) => scenario.group))];
 
   async function toggle(key: keyof SensingSettings, value: boolean) {
-    if (value && (key === 'health' || key === 'calendar' || key === 'motion')) {
+    if (value && (key === 'calendar' || key === 'motion')) {
       const check = await inspectPermission(key);
       if (!isPermissionUsable(check.status)) {
         sheets.openPermissionPrimer(key, {
@@ -262,46 +251,6 @@ export default function SensingScreen() {
     }
   }
 
-  async function addFence(tag: 'home' | 'office' | 'gym' | 'supermarket', label: string) {
-    setFenceBusy(tag);
-    try {
-      const result = await geofenceAtCurrentLocation({ label, tag });
-      if (!result.ok && result.code === 'permission_required') {
-        sheets.openPermissionPrimer('location', {
-          focusBackgroundLocation: true,
-          onResolved: () => void refreshLocStatus(),
-        });
-        return;
-      }
-      if (result.ok && result.fence) {
-        // Mirror to cloud saved places in GCJ-02 so cloud trip/place tools agree!
-        const gcj =
-          Platform.OS === 'android'
-            ? wgs84ToGcj02(result.fence.latitude, result.fence.longitude)
-            : { lat: result.fence.latitude, lng: result.fence.longitude };
-        void apiFetch('/v1/places', {
-          method: 'POST',
-          body: {
-            key: tag,
-            label,
-            lat: gcj.lat,
-            lng: gcj.lng,
-            address: snapshot.location?.address ?? snapshot.location?.placeName,
-          },
-        }).catch(() => undefined);
-      }
-      Alert.alert(result.ok ? '已保存' : '未能保存', result.message);
-      setFences(listGeofences());
-    } finally {
-      setFenceBusy(null);
-    }
-  }
-
-  async function removeFence(id: string) {
-    await removeGeofence(id);
-    setFences(listGeofences());
-  }
-
   async function probeNearby(keywords: string) {
     const current = snapshot.location;
     if (current?.lat === undefined || current?.lng === undefined) {
@@ -367,7 +316,7 @@ export default function SensingScreen() {
           onChange={(precision) => void handlePrecisionChange(precision)}
         />
         <Text style={[Typography.caption, { color: palette.textSecondary, marginTop: 2 }]}>
-          选择「精确位置」时，地址解析、围栏与位置变化主动提醒会使用原生定位实时更新。
+          选择「精确位置」时，Muse 会结合对话和长期记忆中识别到的家庭、公司地址自动维护约 200 米默认半径围栏，无需手动配置。
         </Text>
       </View>
 
@@ -771,42 +720,6 @@ export default function SensingScreen() {
           </View>
         ) : null}
       </SurfaceBlock>
-
-      <SectionHeading>地理围栏</SectionHeading>
-      <View>
-        <ListRow
-          title="围栏由系统后台唤醒，不持续定位"
-          description="需要「始终允许」定位权限"
-          right={<Text style={[Typography.caption, { color: palette.textTertiary }]}>同步</Text>}
-          onPress={async () => {
-            const result = await syncGeofencesToSystem();
-            Alert.alert(result.ok ? '已同步' : '同步失败', result.message);
-          }}
-        />
-        {fences.map((fence, index) => (
-          <ListRow
-            key={fence.id}
-            last={index === fences.length - 1}
-            title={fence.label}
-            description={`${fence.tag} · ${fence.radius} 米`}
-            right={<TextButton label="删除" tone="danger" onPress={() => void removeFence(fence.id)} />}
-          />
-        ))}
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 16, rowGap: 6, paddingVertical: 10 }}>
-          {([
-            { tag: 'home', label: '家' },
-            { tag: 'office', label: '公司' },
-            { tag: 'gym', label: '健身房' },
-            { tag: 'supermarket', label: '常去超市' },
-          ] as const).map((item) => (
-            <TextButton
-              key={item.tag}
-              label={fenceBusy === item.tag ? '定位中…' : `设为${item.label}`}
-              onPress={() => void addFence(item.tag, item.label)}
-            />
-          ))}
-        </View>
-      </View>
 
       <SectionHeading>NFC 标签</SectionHeading>
       <SurfaceBlock>

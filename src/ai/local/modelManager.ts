@@ -47,6 +47,8 @@ export type LocalPreprocessSettings = {
 type LocalModelStoreState = {
   mirror: ModelMirrorKey;
   wifiOnly: boolean;
+  slmEnabled: boolean;
+  embeddingEnabled: boolean;
   activeSlmId: string | null;
   activeEmbeddingId: string | null;
   installed: Record<string, InstalledModelRecord>;
@@ -56,6 +58,8 @@ type LocalModelStoreState = {
 
   setMirror: (mirror: ModelMirrorKey) => void;
   setWifiOnly: (wifiOnly: boolean) => void;
+  setSlmEnabled: (enabled: boolean) => void;
+  setEmbeddingEnabled: (enabled: boolean) => void;
   setActiveSlm: (id: string | null) => void;
   setActiveEmbedding: (id: string | null) => void;
   setPreprocess: (patch: Partial<LocalPreprocessSettings>) => void;
@@ -107,6 +111,8 @@ export const useLocalModelStore = create<LocalModelStoreState>()(
     (set, get) => ({
       mirror: 'modelscope',
       wifiOnly: true,
+      slmEnabled: true,
+      embeddingEnabled: true,
       activeSlmId: null,
       activeEmbeddingId: null,
       installed: {},
@@ -123,8 +129,40 @@ export const useLocalModelStore = create<LocalModelStoreState>()(
 
       setMirror: (mirror) => set({ mirror }),
       setWifiOnly: (wifiOnly) => set({ wifiOnly }),
-      setActiveSlm: (id) => set({ activeSlmId: id }),
-      setActiveEmbedding: (id) => set({ activeEmbeddingId: id }),
+      setSlmEnabled: (slmEnabled) => {
+        set({ slmEnabled });
+        if (!slmEnabled) {
+          void import('./slmRuntime')
+            .then((m) => m.releaseSlmOnly())
+            .catch(() => undefined);
+        }
+      },
+      setEmbeddingEnabled: (embeddingEnabled) => {
+        set({ embeddingEnabled });
+        if (!embeddingEnabled) {
+          void import('./slmRuntime')
+            .then((m) => m.releaseEmbeddingOnly())
+            .catch(() => undefined);
+        }
+      },
+      setActiveSlm: (id) => {
+        const prev = get().activeSlmId;
+        set({ activeSlmId: id, ...(id ? { slmEnabled: true } : { slmEnabled: false }) });
+        if (prev !== id) {
+          void import('./slmRuntime')
+            .then((m) => m.releaseSlmOnly())
+            .catch(() => undefined);
+        }
+      },
+      setActiveEmbedding: (id) => {
+        const prev = get().activeEmbeddingId;
+        set({ activeEmbeddingId: id, ...(id ? { embeddingEnabled: true } : { embeddingEnabled: false }) });
+        if (prev !== id) {
+          void import('./slmRuntime')
+            .then((m) => m.releaseEmbeddingOnly())
+            .catch(() => undefined);
+        }
+      },
       setPreprocess: (patch) =>
         set((state) => ({ preprocess: { ...state.preprocess, ...patch } })),
 
@@ -162,11 +200,15 @@ export const useLocalModelStore = create<LocalModelStoreState>()(
           const fallbackSlm =
             currentSlm && next[currentSlm]
               ? currentSlm
-              : (LOCAL_MODEL_CATALOG.find((m) => m.role === 'slm' && next[m.id])?.id ?? null);
+              : get().slmEnabled
+                ? (LOCAL_MODEL_CATALOG.find((m) => m.role === 'slm' && next[m.id])?.id ?? null)
+                : null;
           const fallbackEmb =
             currentEmb && next[currentEmb]
               ? currentEmb
-              : (LOCAL_MODEL_CATALOG.find((m) => m.role === 'embedding' && next[m.id])?.id ?? null);
+              : get().embeddingEnabled
+                ? (LOCAL_MODEL_CATALOG.find((m) => m.role === 'embedding' && next[m.id])?.id ?? null)
+                : null;
           set({ installed: next, activeSlmId: fallbackSlm, activeEmbeddingId: fallbackEmb });
         } catch (error) {
           console.warn('[local-ai] refreshInstalled failed', error);
@@ -566,8 +608,20 @@ async function finalizeDownloadedModel(input: {
     return {
       downloads: nextDownloads,
       installed: { ...state.installed, [modelId]: record },
-      activeSlmId: spec.role === 'slm' ? modelId : state.activeSlmId,
-      activeEmbeddingId: spec.role === 'embedding' ? modelId : state.activeEmbeddingId,
+      activeSlmId:
+        spec.role === 'slm'
+          ? state.activeSlmId && state.installed[state.activeSlmId]
+            ? state.activeSlmId
+            : modelId
+          : state.activeSlmId,
+      slmEnabled: spec.role === 'slm' ? true : state.slmEnabled,
+      activeEmbeddingId:
+        spec.role === 'embedding'
+          ? state.activeEmbeddingId && state.installed[state.activeEmbeddingId]
+            ? state.activeEmbeddingId
+            : modelId
+          : state.activeEmbeddingId,
+      embeddingEnabled: spec.role === 'embedding' ? true : state.embeddingEnabled,
     };
   });
 

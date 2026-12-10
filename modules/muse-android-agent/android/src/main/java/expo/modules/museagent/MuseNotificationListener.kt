@@ -33,11 +33,28 @@ class MuseNotificationListener : NotificationListenerService() {
     @Volatile
     private var appContext: Context? = null
 
+    @Volatile
+    private var isBound: Boolean = false
+
     fun isEnabled(context: Context?): Boolean {
       if (context == null) return false
       val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: return false
       val prefix = "${context.packageName}/"
       return flat.split(':').any { it.startsWith(prefix) }
+    }
+
+    fun getState(context: Context?): Map<String, Any?> {
+      val settingsEnabled = isEnabled(context)
+      val sorted = listRecent()
+      val newest = sorted.firstOrNull()
+      return mapOf(
+        "settingsEnabled" to settingsEnabled,
+        "serviceBound" to (isBound && appContext != null),
+        "recentCount" to recent.size,
+        "replyableCount" to previews.size,
+        "latestApp" to (newest?.get("app") as? String),
+        "latestPostedAt" to (newest?.get("postedAt") as? Long),
+      )
     }
 
     fun listReplyable(): List<Map<String, Any?>> = previews.values.toList()
@@ -114,6 +131,12 @@ class MuseNotificationListener : NotificationListenerService() {
     super.onListenerConnected()
     // Cache the app context so the static reply() helper can send intents.
     appContext = applicationContext
+    isBound = true
+  }
+
+  override fun onListenerDisconnected() {
+    isBound = false
+    super.onListenerDisconnected()
   }
 
   override fun onNotificationPosted(sbn: StatusBarNotification) {

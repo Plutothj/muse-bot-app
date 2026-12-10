@@ -26,6 +26,10 @@ export type ChatReplyTapEvent = {
   messageId: string;
 };
 
+export type BriefingTapEvent = {
+  feedId?: string;
+};
+
 export async function enableNotifications(): Promise<EnableNotificationsResult> {
   return { granted: false, token: null, pushError: 'Web 预览不支持系统通知' };
 }
@@ -40,6 +44,7 @@ export function subscribeNotificationResponses(_callbacks: {
   onApproval?: (event: ApprovalNotificationActionEvent) => void;
   onChatReply?: (event: ChatReplyTapEvent) => void;
   onProactive?: (event: ProactiveNotificationActionEvent) => void;
+  onBriefing?: (event: BriefingTapEvent) => void;
 }): { remove: () => void } {
   return { remove() {} };
 }

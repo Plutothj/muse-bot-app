@@ -55,12 +55,13 @@ class MuseForegroundService : Service() {
   private fun createChannel() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    manager.deleteNotificationChannel("muse-background")
     if (manager.getNotificationChannel(CHANNEL_ID) != null) return
     val channel = NotificationChannel(
       CHANNEL_ID,
       "后台待命",
-      // LOW: the service must be visible but must never buzz or make a sound.
-      NotificationManager.IMPORTANCE_LOW,
+      // MIN: keeps ForegroundService alive in the minimized shade section without adding a status bar icon.
+      NotificationManager.IMPORTANCE_MIN,
     ).apply {
       description = "保持与云端的实时连接，接收任务与提醒"
       setShowBadge(false)
@@ -84,15 +85,17 @@ class MuseForegroundService : Service() {
       .setContentText(text)
       .setSmallIcon(R.drawable.ic_stat_muse)
       .setOngoing(true)
+      .setSilent(true)
       .setShowWhen(false)
-      .setPriority(NotificationCompat.PRIORITY_LOW)
+      .setGroup("muse-daemon")
+      .setPriority(NotificationCompat.PRIORITY_MIN)
       .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
       .apply { pendingIntent?.let { setContentIntent(it) } }
       .build()
   }
 
   companion object {
-    private const val CHANNEL_ID = "muse-background"
+    private const val CHANNEL_ID = "muse-background-v2"
     private const val NOTIFICATION_ID = 4711
     private const val EXTRA_TITLE = "title"
     private const val EXTRA_TEXT = "text"

@@ -42,6 +42,8 @@ function toRow(message: ChatMessage) {
     workflow,
     isStreaming,
     proactiveSource,
+    attachmentNames,
+    attachmentUris,
   } = message;
 
   const payload = {
@@ -55,6 +57,8 @@ function toRow(message: ChatMessage) {
     workflow,
     isStreaming,
     proactiveSource,
+    attachmentNames,
+    attachmentUris,
   };
 
   return {

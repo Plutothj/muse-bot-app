@@ -19,6 +19,7 @@ import {
   useSpecPalette,
 } from '@/src/components/ui/spec';
 import { Typography } from '@/src/theme/tokens';
+import { syncGeofencesFromLearnedPlaces } from '@/src/services/context/Geofencing';
 import {
   formatMemoryContent,
   presentProfile,
@@ -239,6 +240,8 @@ export default function MemoryScreen() {
     void client.invalidateQueries({ queryKey: ['memory-facts'] });
     void client.invalidateQueries({ queryKey: ['memory-episodes'] });
     void client.invalidateQueries({ queryKey: ['memory-files'] });
+    void client.invalidateQueries({ queryKey: ['places'] });
+    void syncGeofencesFromLearnedPlaces().catch(() => undefined);
   };
 
   const saveProfileField = useMutation({

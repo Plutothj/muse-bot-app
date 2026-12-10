@@ -68,7 +68,12 @@ export function useLocalNotificationL0(): void {
                 const res = await localAIEngine.runStructuredTask<L0Extraction>(
                   'notification_extract',
                   combined,
-                  { preferLocal: true, allowCloudFallback: false, timeoutMs: 4_500 },
+                  {
+                    preferLocal: true,
+                    allowCloudFallback: false,
+                    timeoutMs: 4_500,
+                    triggerSource: '系统通知感知',
+                  },
                 );
                 if (res.data) extracted = res.data;
               } catch {

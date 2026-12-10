@@ -25,7 +25,7 @@ import { Radius } from '@/src/theme/tokens';
 type NavItem = {
   route: string;
   label: string;
-  count: 'unreadFeed' | 'goals' | 'workflows' | 'ideas' | 'none';
+  count: 'unreadFeed' | 'goals' | 'workflows' | 'ideas' | 'library' | 'none';
 };
 
 const NAV_ITEMS: NavItem[] = [
@@ -33,7 +33,7 @@ const NAV_ITEMS: NavItem[] = [
   { route: '/goals', label: '目标与习惯', count: 'goals' },
   { route: '/workflows', label: '自动化工作流', count: 'workflows' },
   { route: '/ideas', label: '灵感收集', count: 'ideas' },
-  { route: '/library', label: '个人资料库', count: 'none' },
+  { route: '/library', label: '个人资料库', count: 'library' },
   { route: '/voice', label: '实时语音模式', count: 'none' },
 ];
 
@@ -47,6 +47,10 @@ export function CustomDrawerContent(props: any) {
   const feed = useMuseStore((s) => s.feed);
   const goals = useMuseStore((s) => s.goals);
   const workflows = useMuseStore((s) => s.workflows);
+  const artifacts = useMuseStore((s) => s.artifacts);
+  const seenSpaceIds = useMuseStore((s) => s.seenSpaceIds);
+  const seenInitialized = useMuseStore((s) => s.seenInitialized);
+  const activeThreadId = useMuseStore((s) => s.activeThreadId);
   const sideChats = useMuseStore((s) => s.sideChats);
   const setActiveThread = useMuseStore((s) => s.setActiveThread);
   const addSideChat = useMuseStore((s) => s.addSideChat);
@@ -58,11 +62,18 @@ export function CustomDrawerContent(props: any) {
   const facts = useMemoryFacts();
   const userName = displayNameOf(facts) ?? loadOnboarding().userName.trim();
 
+  const unseenOf = (space: 'goals' | 'workflows' | 'ideas' | 'library', ids: string[]): number => {
+    if (!seenInitialized[space]) return 0;
+    const seen = new Set(seenSpaceIds[space] ?? []);
+    return ids.filter((id) => !seen.has(id)).length;
+  };
+
   const counts = {
     unreadFeed: feed.filter((edition) => !edition.isRead).length,
-    goals: goals.length,
-    workflows: workflows.filter((workflow) => workflow.enabled).length,
-    ideas: ideas.length,
+    goals: unseenOf('goals', goals.map((g) => g.id)),
+    workflows: unseenOf('workflows', workflows.map((w) => w.id)),
+    ideas: unseenOf('ideas', ideas.map((i) => i.id)),
+    library: unseenOf('library', artifacts.map((a) => a.id)),
     none: 0,
   } as const;
 
@@ -159,9 +170,36 @@ export function CustomDrawerContent(props: any) {
 
         {/* Workspaces */}
         <View style={styles.navGroup}>
+          <Pressable
+            testID="drawer-nav-main-chat"
+            accessibilityRole="button"
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              openThread('main');
+            }}
+            style={[
+              styles.navRow,
+              (pathname === '/' || pathname === '') && activeThreadId === 'main' && {
+                backgroundColor: palette.accentSoft,
+              },
+            ]}>
+            <Text
+              style={{
+                flex: 1,
+                fontSize: 14.5,
+                fontWeight:
+                  (pathname === '/' || pathname === '') && activeThreadId === 'main' ? '600' : '500',
+                color:
+                  (pathname === '/' || pathname === '') && activeThreadId === 'main'
+                    ? palette.accentPrimary
+                    : palette.textPrimary,
+              }}>
+              回到主对话
+            </Text>
+          </Pressable>
           {NAV_ITEMS.map((item) => {
             const active = pathname === item.route;
-            const count = counts[item.count];
+            const unread = counts[item.count];
             return (
               <Pressable
                 key={item.route}
@@ -184,15 +222,26 @@ export function CustomDrawerContent(props: any) {
                   }}>
                   {item.label}
                 </Text>
-                {item.count !== 'none' ? (
-                  <Text
+                {item.count !== 'none' && unread > 0 ? (
+                  <View
                     style={{
-                      fontSize: 13,
-                      fontWeight: '500',
-                      color: active ? palette.accentPrimary : palette.textSecondary,
+                      minWidth: 20,
+                      height: 20,
+                      paddingHorizontal: 6,
+                      borderRadius: 10,
+                      backgroundColor: palette.accentPrimary,
+                      alignItems: 'center',
+                      justifyContent: 'center',
                     }}>
-                    {count}
-                  </Text>
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '700',
+                        color: '#FFFFFF',
+                      }}>
+                      {unread > 99 ? '99+' : unread}
+                    </Text>
+                  </View>
                 ) : null}
               </Pressable>
             );

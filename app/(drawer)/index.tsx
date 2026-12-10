@@ -1,4 +1,3 @@
-import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { BlurTargetView } from 'expo-blur';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -6,7 +5,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Redirect, router, useNavigation } from 'expo-router';
 import { AnimatePresence, MotiView } from 'moti';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useKeyboardHandler, useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
 import Animated, { runOnJS, useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -25,6 +24,8 @@ import {
 import {
   MultiFunctionalComposer,
   type ComposerAttachment,
+  type MentionRef,
+  type QuoteReplyRef,
 } from '@/src/components/chat/composer/MultiFunctionalComposer';
 import { useComposerBlurTarget } from '@/src/components/chat/composer/ComposerUi';
 import { MuseHeader } from '@/src/components/MuseHeader';
@@ -33,8 +34,11 @@ import { extractEmotionTag } from '@/src/services/agentStatus';
 import { readClipboardSignal } from '@/src/services/context/SensorHub';
 import { clearDraft, loadDraft, saveDraft } from '@/src/services/composerDraft';
 import { useMessagesQuery } from '@/src/api/queries';
-import { isAuthError } from '@/src/api/http';
+import { API_BASE_URL, isAuthError } from '@/src/api/http';
 import { uploadAttachment } from '@/src/api/upload';
+import { localAIEngine } from '@/src/ai/local/localAIEngine';
+import { useLocalModelStore } from '@/src/ai/local/modelManager';
+import { showToast } from '@/src/services/toast';
 import { useMuseChat } from '@/src/services/useMuseChat';
 import { supersedePendingChoiceCards } from '@/src/services/choiceCards';
 import { abortCurrentRun } from '@/src/api/runControl';
@@ -167,12 +171,9 @@ export default function ChatScreen() {
 
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  /** Quoted message for the "引用回复" chip in the composer. */
-  const [quoteReply, setQuoteReply] = useState<{
-    messageId: string;
-    role: 'user' | 'agent';
-    previewText: string;
-  } | null>(null);
+  /** Quoted message / briefing / library doc for the "引用" card in the composer. */
+  const [quoteReply, setQuoteReply] = useState<QuoteReplyRef | null>(null);
+  const [mentioned, setMentioned] = useState<MentionRef[]>([]);
   const [showJumpPill, setShowJumpPill] = useState(false);
   const [clipboardHint, setClipboardHint] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -187,7 +188,7 @@ export default function ChatScreen() {
     if (!item?.ocrText || !item.ocrRoute) return null;
     return { chars: item.ocrText.length, mode: item.ocrRoute };
   }, [attachments]);
-  const listRef = useRef<FlashListRef<TranscriptItem> | null>(null);
+  const listRef = useRef<FlatList<TranscriptItem> | null>(null);
   const isAtBottomRef = useRef(true);
   const lastLengthRef = useRef('');
   const activityRef = useRef<any>(null);
@@ -196,8 +197,19 @@ export default function ChatScreen() {
   const isStreaming = chatStatus === 'streaming' || chatStatus === 'submitted';
   const agentStatus = useMuseStore((s) => s.status);
   const feed = useMuseStore((s) => s.feed);
+  const goals = useMuseStore((s) => s.goals);
+  const workflows = useMuseStore((s) => s.workflows);
+  const ideas = useMuseStore((s) => s.ideas);
+  const artifacts = useMuseStore((s) => s.artifacts);
+  const seenSpaceIds = useMuseStore((s) => s.seenSpaceIds);
+  const seenInitialized = useMuseStore((s) => s.seenInitialized);
   const removeMessage = useMuseStore((s) => s.removeMessage);
   const consumePendingSend = useMuseStore((s) => s.consumePendingSend);
+  const pendingComposerDraft = useMuseStore((s) => s.pendingComposerDraft);
+  const consumePendingComposerDraft = useMuseStore((s) => s.consumePendingComposerDraft);
+  const requestComposerFocus = useMuseStore((s) => s.requestComposerFocus);
+  const setActiveThread = useMuseStore((s) => s.setActiveThread);
+  const renameSideChat = useMuseStore((s) => s.renameSideChat);
 
   /**
    * Long-press actions on any bubble: copy, quote back into the composer, or
@@ -271,7 +283,8 @@ export default function ChatScreen() {
 
     const mapped: ChatMessage[] = [];
     for (const row of rows) {
-      const text = (row.parts ?? [])
+      const parts = Array.isArray(row.parts) ? row.parts : [];
+      const text = parts
         .filter(
           (part): part is { type: 'text'; text: string } =>
             Boolean(part) &&
@@ -281,15 +294,28 @@ export default function ChatScreen() {
         )
         .map((part) => part.text)
         .join('');
+      const fileUris = parts
+        .filter(
+          (part): part is { type: 'file'; url?: string; mediaType?: string } =>
+            Boolean(part) &&
+            typeof part === 'object' &&
+            (part as { type?: string }).type === 'file' &&
+            typeof (part as { url?: unknown }).url === 'string',
+        )
+        .map((part) => {
+          const url = String(part.url);
+          return url.startsWith('/') ? `${API_BASE_URL}${url}` : url;
+        });
       const role = row.role === 'user' ? 'user' : row.role === 'assistant' ? 'agent' : 'system';
       const cleaned = role === 'agent' ? extractEmotionTag(text).cleaned.trim() : text.trim();
-      if (!cleaned) continue;
+      if (!cleaned && fileUris.length === 0) continue;
       mapped.push({
         id: row.id,
         threadId: activeThreadId,
         role,
         kind: 'text',
-        content: cleaned,
+        content: cleaned || '图片',
+        ...(fileUris.length > 0 ? { attachmentUris: fileUris } : {}),
         createdAt: row.createdAt,
       });
     }
@@ -338,8 +364,36 @@ export default function ChatScreen() {
     setShowJumpPill(false);
     setInput(loadDraft(activeThreadId));
     setQuoteReply(null);
+    setMentioned([]);
     requestAnimationFrame(() => listRef.current?.scrollToEnd?.({ animated: false }));
   }, [activeThreadId]);
+
+  /**
+   * Drains a prefilled composer draft + quote card requested by Feed or Library.
+   * Uses the store handoff so navigating back to `'main'` reliably updates
+   * `input`, `quoteReply`, and `mentioned` even when `activeThreadId` is already `'main'`.
+   */
+  useEffect(() => {
+    if (!pendingComposerDraft) return;
+    const draft = consumePendingComposerDraft();
+    if (!draft) return;
+    if (draft.threadId && draft.threadId !== activeThreadId) {
+      setActiveThread(draft.threadId);
+    }
+    setInput(draft.text);
+    saveDraft(draft.threadId || activeThreadId, draft.text);
+    setQuoteReply(draft.quote ?? null);
+    if (draft.mentions && draft.mentions.length > 0) {
+      setMentioned((prev) => {
+        const next = [...prev];
+        for (const m of draft.mentions ?? []) {
+          if (!next.some((item) => item.id === m.id)) next.push(m);
+        }
+        return next;
+      });
+    }
+    requestComposerFocus();
+  }, [pendingComposerDraft, consumePendingComposerDraft, activeThreadId, setActiveThread, requestComposerFocus]);
 
   const scrollToBottom = useCallback((animated = true) => {
     listRef.current?.scrollToEnd?.({ animated });
@@ -384,6 +438,11 @@ export default function ChatScreen() {
     [pinToBottomOnKeyboardOpen],
   );
 
+  useEffect(() => {
+    isAtBottomRef.current = true;
+    setShowJumpPill(false);
+  }, [activeThreadId]);
+
   const lastItem = items[items.length - 1];
   const lastItemKey = `${items.length}:${lastItem?.id ?? ''}:${
     lastItem && 'text' in lastItem ? lastItem.text?.length ?? 0 : 0
@@ -394,12 +453,7 @@ export default function ChatScreen() {
     lastLengthRef.current = lastItemKey;
 
     if (isAtBottomRef.current) {
-      // FlashList v2 `maintainVisibleContentPosition` keeps the viewport pinned
-      // during streaming; only issue an explicit scroll when new items land on
-      // web or when a brand-new message row is appended.
-      if (Platform.OS === 'web') {
-        requestAnimationFrame(() => scrollToBottom(false));
-      }
+      requestAnimationFrame(() => scrollToBottom(false));
     } else {
       setShowJumpPill(true);
     }
@@ -442,99 +496,85 @@ export default function ChatScreen() {
     text: string;
     attachments?: ComposerAttachment[];
     quoteMessageId?: string;
+    mentionedIds?: string[];
   }) {
     const value = payload.text.trim();
     const files = payload.attachments ?? [];
-    if (!value && files.length === 0) return;
+    if (!value && files.length === 0 && mentioned.length === 0) return;
 
-    // Quote is consumed by this send, so the chip clears like any other input.
+    // Quote & mentions are consumed by this send.
     const quoted = quoteReply;
+    const activeMentions = [...mentioned];
     setInput('');
     setAttachments([]);
     setQuoteReply(null);
+    setMentioned([]);
     clearDraft(activeThreadId);
     isAtBottomRef.current = true;
 
-    // Shared screenshots carry a local OCR sidecar. In `text` mode the image is
-    // not uploaded at all — the compact text goes instead; `image` mode uploads
-    // the original for multimodal understanding. Picker/camera images have no
-    // route and always upload.
     const textRoute = files.filter(
       (file) => file.kind === 'image' && file.ocrRoute === 'text' && file.ocrText?.trim(),
     );
     const textRouteIds = new Set(textRoute.map((file) => file.id));
     const uploadFiles = files.filter((file) => !textRouteIds.has(file.id));
 
-    // Kick the upload off first but keep the composer non-blocking: the bubble
-    // lands immediately with the local URIs, and the request waits on the
-    // upload so the agent receives real file ids.
-    // Each upload reports its own byte progress; the composer repaints that
-    // chip only, so a large photo does not re-render the whole sheet.
     const uploads = Promise.all(
       uploadFiles.map((file) =>
         uploadAttachment({
           uri: file.uri,
           name: file.name,
           kind: file.kind,
-          onProgress: (percent) =>
-            setAttachments((current) =>
-              current.map((item) =>
-                item.id === file.id ? { ...item, uploadProgress: percent } : item,
-              ),
-            ),
         }),
       ),
     ).then((results) => results.filter((item): item is NonNullable<typeof item> => item !== null));
 
-    // One id for the optimistic bubble, the AI SDK user message, and the row
-    // the server persists. The backend reuses this id, so `/v1/messages` and
-    // the live turn merge by id instead of producing a second bubble.
     const clientMessageId = `user-${Date.now()}`;
 
-    // Persist the user's line immediately: the queue must never block on the
-    // agent, and the message has to survive a failed/offline request.
+    const displayMentionPrefix =
+      activeMentions.length > 0 ? activeMentions.map((m) => `@${m.title}`).join(' ') + ' ' : '';
     addMessage({
       id: clientMessageId,
       threadId: activeThreadId,
       role: 'user',
       kind: 'text',
-      content: value || files.map((file) => file.name).join('、'),
+      content: `${displayMentionPrefix}${value || files.map((file) => file.name).join('、')}`.trim(),
       createdAt: new Date().toISOString(),
       deliveryState: isStreaming ? 'queued' : 'sent',
       attachmentNames: files.map((file) => file.name),
       attachmentUris: files.filter((file) => file.kind === 'image').map((file) => file.uri),
     });
 
-    // OCR text is available before the upload finishes, so it can also be kept
-    // in the offline retry payload. Without this, an offline text-route share
-    // would retry with the prompt alone and silently lose the recognized bill.
     const ocrBlock = textRoute
       .map((file) => `[本地识别：${file.name}]\n${file.ocrText?.trim() ?? ''}`)
       .join('\n\n');
+    const quoteBody = quoted
+      ? (quoted.fullContext ?? quoted.previewText).replace(/\n+/g, ' ').slice(0, 600)
+      : '';
     const quotedLine =
       quoted && quoted.messageId
-        ? `> 引用「${quoted.previewText.replace(/\n+/g, ' ')}」\n`
+        ? `> 引用${quoted.title ? `「${quoted.title}」` : ''}：${quoteBody}\n`
         : '';
-    const retryText = [quotedLine, value, ocrBlock].filter(Boolean).join('\n');
+    const mentionLines = activeMentions
+      .map((m) =>
+        m.kind === 'artifact'
+          ? `[引用资料库文档：${m.title}](${m.fileUrl ?? m.id})`
+          : `[引用目标：${m.title}]`,
+      )
+      .join('\n');
+    const retryText = [quotedLine, mentionLines, value, ocrBlock].filter(Boolean).join('\n');
 
     try {
       const uploaded = await uploads;
 
       if (uploaded.length === 0 && uploadFiles.length > 0) {
-        // Every upload failed. Still send the text so the turn is not lost, but
-        // tell the user their files did not make it.
         setUploadError('附件上传失败，已仅发送文字');
+        showToast('图片/文件上传失败，请检查网络与登录状态');
       }
 
       const attachmentLines = uploaded
-        // Images travel as file parts (vision input), not as a markdown link.
-        // Non-image files still need the link so the agent can read them.
         .filter((file) => file.kind !== 'image')
         .map((file) => `[附件 ${file.name}](${file.url ?? file.fileId})`)
         .join('\n');
-      // Uploaded images are sent as AI SDK file parts. The backend turns the
-      // URL into an image part for the multimodal model; a text link alone would
-      // never be seen as an image.
       const imageParts = uploaded
         .filter((file) => file.kind === 'image' && file.url)
         .map((file) => ({
@@ -543,13 +583,10 @@ export default function ChatScreen() {
           filename: file.name,
           url: file.url as string,
         }));
-      // OCR text is inserted as a labelled block rather than pretending to be
-      // the user's own words, so the model can tell transcription from intent.
-      const base = [value, ocrBlock, attachmentLines].filter(Boolean).join('\n\n');
-      const text = quotedLine ? `${quotedLine}\n${base}` : base;
+      const base = [mentionLines, value, ocrBlock, attachmentLines].filter(Boolean).join('\n\n');
+      const finalBase = base || (imageParts.length > 0 ? '请查看我发送的图片并回复。' : '');
+      const text = quotedLine ? `${quotedLine}\n${finalBase}` : finalBase;
 
-      // The user answered by typing instead of tapping: any choice card still
-      // pending in this thread is now stale, so it must not stay tappable.
       supersedePendingChoiceCards(activeThreadId);
 
       await sendMessage({
@@ -557,11 +594,34 @@ export default function ChatScreen() {
         role: 'user',
         parts: [{ type: 'text', text }, ...imageParts],
       });
-      // A delivered message leaves nothing queued under its id.
       void removeOutbox(`outbox-${clientMessageId}`).catch(() => undefined);
+
+      // Local zero-cloud-token side-chat naming after 2 user turns.
+      if (
+        activeThreadId !== 'main' &&
+        activeSideChat?.title === '新对话' &&
+        useLocalModelStore.getState().preprocess.enableAutoTitle
+      ) {
+        const userTurns = history.filter((m) => m.role === 'user').length + 1;
+        if (userTurns >= 2 && (value || quoted?.title)) {
+          const sample = `${history
+            .filter((m) => m.role === 'user')
+            .slice(-1)
+            .map((m) => m.content ?? '')
+            .join(' ')} ${value}`.trim();
+          void localAIEngine
+            .runStructuredTask<string>('chat_title', sample, {
+              preferLocal: true,
+              allowCloudFallback: false,
+              triggerSource: '侧边对话自动起名',
+            })
+            .then((res) => {
+              if (res.data) renameSideChat(activeThreadId, res.data);
+            })
+            .catch(() => undefined);
+        }
+      }
     } catch {
-      // Offline or transport failure: keep the text in the outbox so it is
-      // retried on reconnect instead of silently vanishing from the thread.
       void enqueueOutbox({
         threadId: activeThreadId,
         text: retryText,
@@ -632,8 +692,6 @@ export default function ChatScreen() {
     [palette, messageActions],
   );
 
-  const getItemType = useCallback((item: TranscriptItem) => item.kind, []);
-
   if (!hasCompletedOnboarding) {
     return <Redirect href="/(onboarding)/welcome" />;
   }
@@ -657,8 +715,17 @@ export default function ChatScreen() {
           activityRef.current?.present();
         }}
         onDrawerPress={() => navigation.openDrawer()}
+        backToChat={activeThreadId !== 'main'}
+        onBackToChatPress={() => setActiveThread('main')}
         title={threadTitle}
-        showBadge={agentStatus.pendingApprovalCount > 0 || feed.some((item) => !item.isRead)}
+        showBadge={
+          agentStatus.pendingApprovalCount > 0 ||
+          feed.some((item) => !item.isRead) ||
+          (seenInitialized.goals && goals.some((g) => !seenSpaceIds.goals.includes(g.id))) ||
+          (seenInitialized.workflows && workflows.some((w) => !seenSpaceIds.workflows.includes(w.id))) ||
+          (seenInitialized.ideas && ideas.some((i) => !seenSpaceIds.ideas.includes(i.id))) ||
+          (seenInitialized.library && artifacts.some((a) => !seenSpaceIds.library.includes(a.id)))
+        }
         badgeColor={agentStatus.pendingApprovalCount > 0 ? palette.warning : palette.primary}
       />
 
@@ -685,22 +752,27 @@ export default function ChatScreen() {
           ))}
         </ScrollView>
       ) : (
-        <FlashList
+        <FlatList
           key={activeThreadId}
           ref={listRef}
           data={items}
           renderItem={renderItem}
           keyExtractor={(item) => item.id}
-          getItemType={getItemType}
-          ListEmptyComponent={emptyState}
+          ListEmptyComponent={emptyState ?? undefined}
           style={styles.list}
           contentContainerStyle={[styles.listContent, { paddingTop: headerClearance }]}
           showsVerticalScrollIndicator={false}
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
-          maintainVisibleContentPosition={{
-            autoscrollToBottomThreshold: 0.25,
-            animateAutoScrollToBottom: false,
+          removeClippedSubviews={false}
+          initialNumToRender={20}
+          maxToRenderPerBatch={12}
+          windowSize={9}
+          scrollEventThrottle={16}
+          onContentSizeChange={() => {
+            if (isAtBottomRef.current) {
+              listRef.current?.scrollToEnd({ animated: false });
+            }
           }}
           onScroll={(event) => {
             const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
@@ -789,9 +861,14 @@ export default function ChatScreen() {
           isAgentStreaming={isStreaming}
           attachments={attachments}
           quoteReply={quoteReply}
-          mentioned={[]}
+          mentioned={mentioned}
           onClearQuote={() => setQuoteReply(null)}
-          onRemoveMention={() => {}}
+          onAddMention={(item) =>
+            setMentioned((prev) => (prev.some((m) => m.id === item.id) ? prev : [...prev, item]))
+          }
+          onRemoveMention={(id) =>
+            setMentioned((prev) => prev.filter((item) => item.id !== id))
+          }
           onAddAttachments={(next) => setAttachments((current) => [...current, ...next].slice(0, 6))}
           onRemoveAttachment={(id) => setAttachments((current) => current.filter((item) => item.id !== id))}
           onSend={handleSend}

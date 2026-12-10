@@ -2,7 +2,7 @@ import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { AudioLines, PanelLeft, SlidersHorizontal } from 'lucide-react-native';
+import { AudioLines, ChevronLeft, PanelLeft, SlidersHorizontal } from 'lucide-react-native';
 import { MotiView } from 'moti';
 import type React from 'react';
 import { useEffect, useState } from 'react';
@@ -99,6 +99,7 @@ function IconButton({
 export function MuseHeader({
   onActivityPress,
   onDrawerPress,
+  onBackToChatPress,
   badgeColor,
   showBadge = false,
   backToChat = false,
@@ -106,6 +107,7 @@ export function MuseHeader({
 }: {
   onActivityPress?: () => void;
   onDrawerPress?: () => void;
+  onBackToChatPress?: () => void;
   badgeColor?: string;
   showBadge?: boolean;
   backToChat?: boolean;
@@ -297,6 +299,32 @@ export function MuseHeader({
             </View>
           </View>
         </Pressable>
+
+        {backToChat ? (
+          <Pressable
+            testID="header-back-main-chat"
+            accessibilityRole="button"
+            accessibilityLabel="回到主对话"
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              if (onBackToChatPress) onBackToChatPress();
+              else useMuseStore.getState().setActiveThread('main');
+            }}
+            style={({ pressed }) => [
+              {
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 2,
+                paddingHorizontal: 8,
+                paddingVertical: 5,
+                borderRadius: 999,
+                backgroundColor: pressed ? palette.bgSurfaceElevated : palette.accentSoft,
+              },
+            ]}>
+            <ChevronLeft size={14} color={palette.accentPrimary} strokeWidth={2.2} />
+            <Text style={{ fontSize: 12, fontWeight: '600', color: palette.accentPrimary }}>主对话</Text>
+          </Pressable>
+        ) : null}
 
         <IconButton label="语音模式" palette={palette} onPress={() => router.push('/voice' as never)}>
           <AudioLines size={19} color={palette.textSecondary} strokeWidth={1.8} />

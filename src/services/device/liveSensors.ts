@@ -8,10 +8,12 @@ import {
   getLocationProvidersState,
   getNativeFreshLocation,
   getNativeLastKnownLocation,
-  readHealthConnect,
+  getNativeMotionSnapshot,
   reverseGeocodeNative,
+  sampleHeartRate,
   type NativeLocationFix,
 } from '@/src/services/device/nativeAgent';
+import { getDailyMotionState, recordBootSteps } from '@/src/services/context/MotionTracker';
 import { resolveLocation } from '@/src/services/context/amapClient';
 import { useContextStore } from '@/src/store/useContextStore';
 
@@ -409,7 +411,7 @@ export type HealthSummary = {
   hrvMs?: number;
   restingHeartRate?: number;
   stepsToday?: number;
-  source: 'snapshot';
+  source: 'snapshot' | 'native_sensors';
   unavailable?: boolean;
 };
 
@@ -557,51 +559,82 @@ export async function readCurrentCity(): Promise<{
 export function readHealthSummary(): HealthSummary {
   const snapshot = useContextStore.getState().snapshot;
   const health = snapshot.health;
+  const stepsToday = snapshot.motion?.todaySteps ?? health?.stepsToday;
   const summary: HealthSummary = {
     sleepHours: health?.lastNightSleepHours ?? undefined,
     hrvMs: health?.hrvMs ?? undefined,
     restingHeartRate: health?.restingHeartRate ?? undefined,
-    stepsToday: health?.stepsToday ?? snapshot.motion?.todaySteps ?? undefined,
-    source: 'snapshot',
+    stepsToday,
+    source: 'native_sensors',
   };
   const hasAnything =
     summary.sleepHours !== undefined ||
     summary.hrvMs !== undefined ||
     summary.restingHeartRate !== undefined ||
-    (summary.stepsToday !== undefined && summary.stepsToday > 0);
+    (summary.stepsToday !== undefined && summary.stepsToday >= 0);
   if (!hasAnything) summary.unavailable = true;
   return summary;
 }
 
 export async function syncHealthSnapshot(): Promise<{
   updated: boolean;
-  sleepHours?: number;
-  restingHeartRate?: number;
-  hrvMs?: number;
   stepsToday?: number;
+  sedentaryMinutes?: number;
+  activeCaloriesKcal?: number;
+  distanceKm?: number;
+  restingHeartRate?: number;
+  currentActivity?: string;
 }> {
-  const reading = await readHealthConnect();
-  if (!reading.available) return { updated: false };
-  const { sleepHours: sleep, restingHeartRate: resting, hrvMs, stepsToday } = reading;
-  if (sleep === null && resting === null && hrvMs === null && stepsToday === null) {
+  const motion = await getNativeMotionSnapshot();
+  if (!motion?.permissionGranted) {
     return { updated: false };
   }
 
+  let daily = getDailyMotionState();
+  if (motion.totalStepsSinceBoot !== null) {
+    daily = recordBootSteps(motion.totalStepsSinceBoot);
+  }
   const store = useContextStore.getState();
+  const stepsToday = Math.max(daily.todaySteps ?? 0, store.snapshot.motion?.todaySteps ?? 0);
+  const activeCaloriesKcal = Math.round(stepsToday * 0.04);
+  const distanceKm = Number(((stepsToday * 0.72) / 1000).toFixed(2));
+
+  let restingHeartRate: number | undefined;
+  if (motion.hasHeartRateSensor && motion.bodySensorsGranted) {
+    const hr = await sampleHeartRate();
+    if (hr.ok && typeof hr.bpm === 'number') {
+      restingHeartRate = hr.bpm;
+    }
+  }
+
   const nextHealth = {
     ...store.snapshot.health,
-    ...(sleep !== null ? { lastNightSleepHours: sleep } : {}),
-    ...(resting !== null ? { restingHeartRate: Number(resting) } : {}),
-    ...(hrvMs !== null ? { hrvMs: Math.round(hrvMs) } : {}),
-    ...(stepsToday !== null ? { stepsToday: Number(stepsToday) } : {}),
+    stepsToday,
+    ...(restingHeartRate !== undefined ? { restingHeartRate } : {}),
   };
 
-  useContextStore.getState().setSnapshot({ health: nextHealth });
+  useContextStore.getState().setSnapshot({
+    motion: {
+      ...(store.snapshot.motion ?? {
+        currentActivity: 'stationary',
+        activityConfidence: 'medium',
+        todaySteps: 0,
+      }),
+      currentActivity: motion.inferredActivity,
+      todaySteps: stepsToday,
+      activeCaloriesKcal,
+      sedentaryMinutes: store.snapshot.motion?.sedentaryMinutes ?? 0,
+    },
+    health: nextHealth,
+  });
+
   return {
     updated: true,
-    sleepHours: sleep ?? undefined,
-    restingHeartRate: resting ?? undefined,
-    hrvMs: hrvMs !== null ? Math.round(hrvMs) : undefined,
-    stepsToday: stepsToday !== null ? Number(stepsToday) : undefined,
+    stepsToday,
+    sedentaryMinutes: store.snapshot.motion?.sedentaryMinutes ?? 0,
+    activeCaloriesKcal,
+    distanceKm,
+    restingHeartRate,
+    currentActivity: motion.inferredActivity,
   };
 }

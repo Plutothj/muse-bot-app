@@ -22,6 +22,7 @@ export type DeviceToolName =
   | 'device.calendar_upsert_event'
   | 'device.calendar_delete_event'
   | 'device.set_alarm_or_timer'
+  | 'device.get_alarms'
   | 'device.search_contact'
   // Outbound comms. These reach another person, so both are approval-gated and
   // their numbers are screened in Kotlin (emergency / premium codes refused).
@@ -35,6 +36,7 @@ export type DeviceToolName =
   | 'device.list_installed_apps'
   | 'device.read_recent_screenshot'
   // L3: accessibility automation
+  | 'device.read_ui_tree'
   | 'device.android_phone_use'
   | 'device.android_permission_status';
 

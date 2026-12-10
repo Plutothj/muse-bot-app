@@ -91,6 +91,22 @@ function identifierFor(input: MuseNotificationInput): string {
       return 'muse-live-task';
     case 'undo_receipt':
       return 'muse-undo';
+    case 'chat_reply': {
+      const threadId =
+        typeof input.data?.threadId === 'string' && input.data.threadId.trim()
+          ? input.data.threadId.trim()
+          : 'main';
+      return `muse-chat-${threadId}`;
+    }
+    case 'proactive_notice': {
+      const topic =
+        typeof input.data?.dedupTopic === 'string' && input.data.dedupTopic.trim()
+          ? input.data.dedupTopic.trim()
+          : '';
+      return topic ? `muse-proactive-${topic}` : `muse-proactive-${Date.now()}`;
+    }
+    case 'briefing':
+      return 'muse-briefing-latest';
     default:
       return `muse-${input.type}-${Date.now()}`;
   }

@@ -192,9 +192,10 @@ class MuseWakeWordService : Service() {
   private fun createChannel() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    manager.deleteNotificationChannel("muse-wake-word")
     if (manager.getNotificationChannel(CHANNEL_ID) != null) return
     manager.createNotificationChannel(
-      NotificationChannel(CHANNEL_ID, "唤醒词", NotificationManager.IMPORTANCE_LOW).apply {
+      NotificationChannel(CHANNEL_ID, "唤醒词", NotificationManager.IMPORTANCE_MIN).apply {
         description = "说出唤醒词即可唤起 Muse"
         setShowBadge(false)
       },
@@ -221,14 +222,16 @@ class MuseWakeWordService : Service() {
       .setContentText(label)
       .setSmallIcon(R.drawable.ic_stat_muse)
       .setOngoing(true)
+      .setSilent(true)
       .setShowWhen(false)
-      .setPriority(NotificationCompat.PRIORITY_LOW)
+      .setGroup("muse-daemon")
+      .setPriority(NotificationCompat.PRIORITY_MIN)
       .apply { pending?.let { setContentIntent(it) } }
       .build()
   }
 
   companion object {
-    private const val CHANNEL_ID = "muse-wake-word"
+    private const val CHANNEL_ID = "muse-wake-word-v2"
     private const val NOTIFICATION_ID = 4712
     private const val MODEL_DIR = "muse-kws"
     private const val KEYWORDS_FILE = "keywords.txt"

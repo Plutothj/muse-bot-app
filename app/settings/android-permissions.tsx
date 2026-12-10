@@ -10,6 +10,7 @@ import {
   ListRow,
   PrimaryButton,
   ProgressBar,
+  SecondaryButton,
   SectionHeading,
   SpecPage,
   SurfaceBlock,
@@ -31,8 +32,10 @@ import {
   isPermissionUsable,
   openLocationSourceSettings,
   permissionsByTier,
+  verifyPermissionLive,
   type PermissionCheckResult,
   type PermissionKey,
+  type PermissionLiveProof,
   type PermissionStatus,
   type PermissionTier,
 } from '@/src/services/permissions/orchestrator';
@@ -56,6 +59,8 @@ export default function AndroidPermissionsScreen() {
   });
   const [assistantRole, setAssistantRole] = useState<boolean>(false);
   const [assistantHint, setAssistantHint] = useState<string | null>(null);
+  const [proofs, setProofs] = useState<Partial<Record<PermissionKey, PermissionLiveProof>>>({});
+  const [verifyingAll, setVerifyingAll] = useState(false);
 
   const refresh = useCallback(async () => {
     const [nextChecks, wakeState, role] = await Promise.all([
@@ -92,6 +97,28 @@ export default function AndroidPermissionsScreen() {
         void refresh();
       },
     });
+  }
+
+  async function runVerifyAll() {
+    if (verifyingAll) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setVerifyingAll(true);
+    try {
+      const results = await Promise.all(
+        PERMISSION_CATALOG.map((item) => verifyPermissionLive(item.key)),
+      );
+      const next: Partial<Record<PermissionKey, PermissionLiveProof>> = {};
+      let okCount = 0;
+      for (const res of results) {
+        next[res.key] = res;
+        if (res.ok) okCount += 1;
+      }
+      setProofs(next);
+      await refresh();
+      showToast(`实测完成：${okCount}/${results.length} 项权限已实时读到系统数据`);
+    } finally {
+      setVerifyingAll(false);
+    }
   }
 
   function startWizard() {
@@ -196,7 +223,7 @@ export default function AndroidPermissionsScreen() {
             当前为 {Platform.OS === 'web' ? 'Web 预览' : 'iOS'} 环境
           </Text>
           <Text style={[Typography.caption, { color: palette.textSecondary }]}>
-            无障碍自动化、通知使用权、Health Connect、应用使用时长与后台保活为 Android 专属能力；请在 Android 真机开发版中配置并测试完整体验。
+            无障碍自动化、通知使用权、运动健康传感器、应用使用时长与后台保活为 Android 专属能力；请在 Android 真机开发版中配置并测试完整体验。
           </Text>
         </SurfaceBlock>
       ) : null}
@@ -228,12 +255,45 @@ export default function AndroidPermissionsScreen() {
         <ProgressBar progress={(usableCount / total) * 100} />
 
         {Platform.OS === 'android' ? (
-          <PrimaryButton
-            label={essentialReady < essentialItems.length ? '分步向导：补齐核心权限' : '打开分步配置向导'}
-            onPress={startWizard}
-          />
+          <View style={{ gap: 8 }}>
+            <PrimaryButton
+              label={essentialReady < essentialItems.length ? '分步向导：补齐核心权限' : '打开分步配置向导'}
+              onPress={startWizard}
+            />
+            <SecondaryButton
+              label={verifyingAll ? '正在实测系统数据…' : '一键实测验真（实时读取系统数据）'}
+              disabled={verifyingAll}
+              onPress={() => void runVerifyAll()}
+            />
+          </View>
         ) : null}
       </SurfaceBlock>
+
+      {/* Unbound special service warning */}
+      {checks?.accessibility?.status === 'partial' ||
+      checks?.notification_listener?.status === 'partial' ? (
+        <View
+          style={[
+            styles.alertBanner,
+            { backgroundColor: palette.statusWarnSoft, borderColor: palette.statusWarning },
+          ]}>
+          <AlertTriangle size={18} color={palette.statusWarning} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={{ fontSize: 13.5, fontWeight: '600', color: palette.textPrimary }}>
+              检测到系统开关已开但后台服务未连接
+            </Text>
+            <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+              {checks?.accessibility?.status === 'partial'
+                ? '「无障碍自动化」系统开关虽开但服务实例为 null；'
+                : ''}
+              {checks?.notification_listener?.status === 'partial'
+                ? '「通知使用权」监听器尚未绑定；'
+                : ''}
+              请点下方对应权限，先关闭系统开关再重新打开一次即可恢复连接。
+            </Text>
+          </View>
+        </View>
+      ) : null}
 
       {/* Location master switch warning */}
       {locationServicesOff ? (
@@ -305,6 +365,7 @@ export default function AndroidPermissionsScreen() {
             <View>
               {items.map((permission, idx) => {
                 const check = checks?.[permission.key];
+                const proof = proofs[permission.key];
                 const status = check?.status ?? 'denied';
                 const badgeText =
                   check?.badge ?? (permission.kind === 'runtime' ? '去开启' : '查看指引');
@@ -338,6 +399,19 @@ export default function AndroidPermissionsScreen() {
                             ? check.detail
                             : permission.description}
                         </Text>
+                        {proof ? (
+                          <Text
+                            style={{
+                              fontSize: 11.5,
+                              marginTop: 4,
+                              fontWeight: '600',
+                              color: proof.ok ? palette.statusRunning : palette.statusWarning,
+                            }}
+                            numberOfLines={2}>
+                            {proof.ok ? '✓ 实测：' : '⚠ 实测：'}
+                            {proof.summary}
+                          </Text>
+                        ) : null}
                       </View>
                     </View>
                   </ListRow>

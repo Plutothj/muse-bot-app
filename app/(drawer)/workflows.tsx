@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { Alert, Text, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
@@ -108,6 +108,18 @@ function lastRunLabel(workflow: WorkflowRecord): string {
   return today ? `今天 ${time}` : `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${time}`;
 }
 
+function nextRunLabel(workflow: WorkflowRecord): string | null {
+  if (!workflow.enabled || workflow.trigger.type !== 'cron' || !workflow.nextRunAt) return null;
+  const date = new Date(workflow.nextRunAt);
+  if (Number.isNaN(date.getTime())) return null;
+  const now = new Date();
+  const tomorrow = new Date(now.getTime() + 86_400_000);
+  const time = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  if (date.toDateString() === now.toDateString()) return `今天 ${time}`;
+  if (date.toDateString() === tomorrow.toDateString()) return `明天 ${time}`;
+  return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${time}`;
+}
+
 function outputSurfaceLabel(surface: WorkflowRecord['outputSurface']): string {
   if (surface === 'feed') return '写入今日简报';
   if (surface === 'artifact') return '生成交互卡片';
@@ -124,13 +136,26 @@ export default function WorkflowsScreen() {
   const run = useRunWorkflow();
   const remove = useDeleteWorkflow();
   const sheets = useSheetBus();
+  const markSpaceSeen = useMuseStore((s) => s.markSpaceSeen);
+  const focusedRef = useRef(false);
 
-  // Always refresh from the server whenever the user enters this drawer page.
+  // Always refresh from the server and mark workflows seen while user is viewing.
   useFocusEffect(
     useCallback(() => {
+      focusedRef.current = true;
+      markSpaceSeen('workflows', useMuseStore.getState().workflows.map((item) => item.id));
       void refetch();
-    }, [refetch]),
+      return () => {
+        focusedRef.current = false;
+      };
+    }, [markSpaceSeen, refetch]),
   );
+
+  useEffect(() => {
+    if (focusedRef.current) {
+      markSpaceSeen('workflows', storeWorkflows.map((item) => item.id));
+    }
+  }, [markSpaceSeen, storeWorkflows]);
 
   // One mirror owns this state: useServerSpacesSync. Reading the query cache
   // here as a second source hid socket updates and optimistic toggle changes.
@@ -206,6 +231,7 @@ export default function WorkflowsScreen() {
                 </Text>
                 <Text style={[Typography.caption, { color: palette.textSecondary, marginTop: 2 }]}>
                   {workflow.trigger.humanLabel} · {outputSurfaceLabel(workflow.outputSurface)}
+                  {nextRunLabel(workflow) ? ` · 下次：${nextRunLabel(workflow)}` : ''}
                 </Text>
                 {workflow.description ? (
                   <Text

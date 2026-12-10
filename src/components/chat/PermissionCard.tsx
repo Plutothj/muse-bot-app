@@ -151,11 +151,10 @@ export function PermissionCard({
     if (busy) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
-    // Special system-page permissions, Health Connect, or permanently blocked runtime grants
+    // Special system-page permissions or permanently blocked runtime grants
     // always open the step-by-step Primer Sheet first so the user knows what to tap.
     if (
       meta.kind === 'settings' ||
-      meta.kind === 'health' ||
       check?.status === 'blocked'
     ) {
       openGuide();
@@ -198,7 +197,7 @@ export function PermissionCard({
 
   const granted = status === 'granted';
   const needsPrimerCta =
-    meta.kind === 'settings' || meta.kind === 'health' || check?.status === 'blocked';
+    meta.kind === 'settings' || check?.status === 'blocked';
 
   return (
     <View

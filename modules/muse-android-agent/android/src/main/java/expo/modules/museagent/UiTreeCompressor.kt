@@ -22,16 +22,29 @@ data class CompressedNode(
 object UiTreeCompressor {
 
   fun compress(root: AccessibilityNodeInfo?): List<CompressedNode> {
-    if (root == null) return emptyList()
+    return compressWithNodes(root).first
+  }
+
+  /**
+   * Returns both the compressed node list and an id -> AccessibilityNodeInfo map
+   * built during the exact same traversal, so `click_node` / `type_text` always
+   * resolve the exact node the model observed.
+   */
+  fun compressWithNodes(
+    root: AccessibilityNodeInfo?,
+  ): Pair<List<CompressedNode>, Map<Int, AccessibilityNodeInfo>> {
+    if (root == null) return emptyList<CompressedNode>() to emptyMap()
     val out = ArrayList<CompressedNode>()
+    val nodeMap = HashMap<Int, AccessibilityNodeInfo>()
     var nextId = 1
-    walk(root, out) { nextId++ }
-    return out
+    walk(root, out, nodeMap) { nextId++ }
+    return out to nodeMap
   }
 
   private fun walk(
     node: AccessibilityNodeInfo,
     out: MutableList<CompressedNode>,
+    nodeMap: MutableMap<Int, AccessibilityNodeInfo>,
     next: () -> Int
   ) {
     val text = node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
@@ -43,9 +56,11 @@ object UiTreeCompressor {
     if (interesting && node.isVisibleToUser) {
       val rect = android.graphics.Rect()
       node.getBoundsInScreen(rect)
+      val id = next()
+      nodeMap[id] = node
       out.add(
         CompressedNode(
-          id = next(),
+          id = id,
           type = node.className?.toString()?.substringAfterLast('.') ?: "View",
           text = text,
           bounds = intArrayOf(rect.left, rect.top, rect.right, rect.bottom),
@@ -59,7 +74,7 @@ object UiTreeCompressor {
     }
 
     for (i in 0 until node.childCount) {
-      node.getChild(i)?.let { walk(it, out, next) }
+      node.getChild(i)?.let { walk(it, out, nodeMap, next) }
     }
   }
 

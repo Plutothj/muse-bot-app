@@ -31,6 +31,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { useMuseStore } from '@/src/store/useMuseStore';
 import {
+  Image,
   Keyboard,
   Platform,
   Pressable,
@@ -70,12 +71,16 @@ export type QuoteReplyRef = {
   messageId: string;
   role: 'user' | 'agent';
   previewText: string;
+  kind?: 'message' | 'briefing' | 'document';
+  title?: string;
+  fullContext?: string;
 };
 
 export type MentionRef = {
   id: string;
   title: string;
   kind: 'goal' | 'artifact';
+  fileUrl?: string;
 };
 
 type Props = {
@@ -87,6 +92,7 @@ type Props = {
   quoteReply: QuoteReplyRef | null;
   mentioned: MentionRef[];
   onClearQuote: () => void;
+  onAddMention?: (item: MentionRef) => void;
   onRemoveMention: (id: string) => void;
   onAddAttachments: (items: ComposerAttachment[]) => void;
   onRemoveAttachment: (id: string) => void;
@@ -124,12 +130,6 @@ const builtinSkills = [
   { id: 'parcel', label: '查快递进度', prompt: '/查快递进度 ' },
 ];
 
-const mentionCandidates: MentionRef[] = [
-  { id: 'g1', title: '半马备赛计划', kind: 'goal' },
-  { id: 'art1', title: '12月开支追踪器', kind: 'artifact' },
-  { id: 'art2', title: '日本旅行行程单', kind: 'artifact' },
-];
-
 export function MultiFunctionalComposer({
   threadId,
   value,
@@ -139,6 +139,7 @@ export function MultiFunctionalComposer({
   quoteReply,
   mentioned,
   onClearQuote,
+  onAddMention,
   onRemoveMention,
   onAddAttachments,
   onRemoveAttachment,
@@ -275,12 +276,28 @@ export function MultiFunctionalComposer({
   const slashQuery = slashOpen ? value.slice(1).toLowerCase() : '';
   const atQuery = atOpen ? value.slice(atIndex + 1).toLowerCase() : '';
 
+  const artifacts = useMuseStore((s) => s.artifacts);
+  const goals = useMuseStore((s) => s.goals);
+  const mentionCandidates: MentionRef[] = [
+    ...artifacts.map((a) => ({
+      id: a.id,
+      title: a.title,
+      kind: 'artifact' as const,
+      fileUrl: a.fileUrl,
+    })),
+    ...goals.map((g) => ({
+      id: g.id,
+      title: g.title,
+      kind: 'goal' as const,
+    })),
+  ];
+
   const skillMatches = [...builtinSkills, ...userSkills].filter((skill) =>
     skill.label.toLowerCase().includes(slashQuery),
   );
-  const mentionMatches = mentionCandidates.filter((item) =>
-    item.title.toLowerCase().includes(atQuery),
-  );
+  const mentionMatches = mentionCandidates
+    .filter((item) => item.title.toLowerCase().includes(atQuery))
+    .slice(0, 12);
 
   // Pull the user's crystallized skills the first time the slash panel opens.
   useEffect(() => {
@@ -486,8 +503,13 @@ export function MultiFunctionalComposer({
                 <Pressable
                   key={item.id}
                   onPress={() => {
-                    const next = value.slice(0, atIndex) + `@${item.title} `;
-                    onChangeText(next);
+                    const beforeAt = value.slice(0, atIndex);
+                    if (onAddMention) {
+                      onAddMention(item);
+                      onChangeText(beforeAt);
+                    } else {
+                      onChangeText(`${beforeAt}@${item.title} `);
+                    }
                     inputRef.current?.focus();
                   }}
                   style={styles.panelRow}>
@@ -496,7 +518,12 @@ export function MultiFunctionalComposer({
                   ) : (
                     <Layers size={15} color={palette.primary} />
                   )}
-                  <Text style={{ color: palette.text, fontSize: 14 }}>{item.title}</Text>
+                  <Text numberOfLines={1} style={{ color: palette.text, fontSize: 14, flex: 1 }}>
+                    {item.title}
+                  </Text>
+                  <Text style={{ color: palette.textSecondary, fontSize: 11.5 }}>
+                    {item.kind === 'goal' ? '目标' : '资料'}
+                  </Text>
                 </Pressable>
               ))}
             </ScrollView>
@@ -505,13 +532,31 @@ export function MultiFunctionalComposer({
       </AnimatePresence>
 
       {quoteReply ? (
-        <View style={[styles.quote, { backgroundColor: palette.surfaceAlt }]}>
+        <View
+          testID="composer-quote-card"
+          style={[
+            styles.quote,
+            { backgroundColor: palette.surfaceAlt, borderColor: palette.border },
+          ]}>
           <View style={[styles.quoteBar, { backgroundColor: palette.primary }]} />
-          <CornerDownRight size={14} color={palette.textSecondary} />
-          <Text numberOfLines={1} style={{ color: palette.textSecondary, fontSize: 12, flex: 1 }}>
-            {quoteReply.previewText}
-          </Text>
-          <Pressable onPress={onClearQuote}>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <CornerDownRight size={13} color={palette.primary} />
+              <Text numberOfLines={1} style={{ color: palette.primary, fontSize: 11.5, fontWeight: '600', flexShrink: 1 }}>
+                {quoteReply.kind === 'briefing'
+                  ? `引用简报${quoteReply.title ? ` · ${quoteReply.title}` : ''}`
+                  : quoteReply.kind === 'document'
+                    ? `引用资料${quoteReply.title ? ` · ${quoteReply.title}` : ''}`
+                    : quoteReply.role === 'user'
+                      ? '引用你的消息'
+                      : '引用 Muse 回复'}
+              </Text>
+            </View>
+            <Text numberOfLines={2} style={{ color: palette.textSecondary, fontSize: 12.5, lineHeight: 17 }}>
+              {quoteReply.previewText}
+            </Text>
+          </View>
+          <Pressable hitSlop={8} onPress={onClearQuote} accessibilityLabel="取消引用">
             <X size={15} color={palette.textSecondary} />
           </Pressable>
         </View>
@@ -568,15 +613,26 @@ export function MultiFunctionalComposer({
                 layout={LinearTransition.springify().damping(24).stiffness(320)}
                 style={[styles.attachCard, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
                 {item.kind === 'image' ? (
-                  <ImageIcon size={22} color={palette.textSecondary} />
+                  <Image
+                    source={{ uri: item.uri }}
+                    style={{ width: 62, height: 62, borderRadius: 13 }}
+                    resizeMode="cover"
+                  />
                 ) : item.kind === 'location' ? (
-                  <MapPin size={22} color={palette.textSecondary} />
+                  <>
+                    <MapPin size={22} color={palette.textSecondary} />
+                    <Text numberOfLines={1} style={{ color: palette.textSecondary, fontSize: 10, maxWidth: 52 }}>
+                      {item.name}
+                    </Text>
+                  </>
                 ) : (
-                  <FileText size={22} color={palette.textSecondary} />
+                  <>
+                    <FileText size={22} color={palette.textSecondary} />
+                    <Text numberOfLines={1} style={{ color: palette.textSecondary, fontSize: 10, maxWidth: 52 }}>
+                      {item.name}
+                    </Text>
+                  </>
                 )}
-                <Text numberOfLines={1} style={{ color: palette.textSecondary, fontSize: 10, maxWidth: 52 }}>
-                  {item.name}
-                </Text>
                 {/* Upload progress: a thin bar under the name. 100 is the
                     resting state, so anything below it means bytes are still
                     moving and the chip is not yet safe to send. */}
@@ -842,8 +898,17 @@ const styles = StyleSheet.create({
   dictationError: { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
   panel: { borderWidth: 1, borderRadius: 20, padding: 6 },
   panelRow: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 44, paddingHorizontal: 10, borderRadius: 12 },
-  quote: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 40, borderRadius: 14, paddingHorizontal: 10 },
-  quoteBar: { width: 3, height: 22, borderRadius: 2 },
+  quote: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 46,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  quoteBar: { width: 3, alignSelf: 'stretch', borderRadius: 2 },
   clipboard: { borderRadius: FlatRadii.pill, paddingHorizontal: 12, paddingVertical: 7, alignSelf: 'flex-start' },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: FlatRadii.pill, paddingHorizontal: 10, paddingVertical: 5 },

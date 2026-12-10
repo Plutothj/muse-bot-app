@@ -56,9 +56,11 @@ type HeaderProps = {
   /** Replaces the default activity + side-chat actions. */
   right?: React.ReactNode;
   bordered?: boolean;
+  /** Hides the quick "返回对话" button when a screen already handles returning itself. */
+  hideBackToChat?: boolean;
 };
 
-export function PageHeader({ left = 'menu', title, right, bordered }: HeaderProps) {
+export function PageHeader({ left = 'menu', title, right, bordered, hideBackToChat }: HeaderProps) {
   const palette = useSpecPalette();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
@@ -78,6 +80,38 @@ export function PageHeader({ left = 'menu', title, right, bordered }: HeaderProp
     navigation.openDrawer?.();
   }, [left, navigation]);
 
+  const goHomeChat = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (router.canDismiss()) {
+      router.dismissAll();
+    }
+    router.navigate('/' as never);
+  }, []);
+
+  const backToChatChip = !hideBackToChat ? (
+    <Pressable
+      testID="header-back-to-chat"
+      accessibilityRole="button"
+      accessibilityLabel="返回对话"
+      onPress={goHomeChat}
+      style={({ pressed }) => [
+        {
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 4,
+          paddingHorizontal: 10,
+          paddingVertical: 6,
+          borderRadius: 999,
+          backgroundColor: pressed ? palette.bgSubtle : palette.accentSoft,
+        },
+      ]}>
+      <MessageCircle size={13.5} color={palette.accentPrimary} strokeWidth={2.2} />
+      <Text style={{ fontSize: 12.5, fontWeight: '600', color: palette.accentPrimary }}>
+        返回对话
+      </Text>
+    </Pressable>
+  ) : null;
+
   return (
     <View
       style={[
@@ -94,7 +128,7 @@ export function PageHeader({ left = 'menu', title, right, bordered }: HeaderProp
             <Menu size={20} color={palette.textPrimary} strokeWidth={2} />
           </IconButton>
         ) : (
-          <IconButton onPress={onLeft} accessibilityLabel="返回">
+          <IconButton onPress={onLeft} accessibilityLabel="返回" testID="header-back-btn">
             <ChevronLeft size={20} color={palette.textPrimary} strokeWidth={2} />
           </IconButton>
         )}
@@ -105,24 +139,29 @@ export function PageHeader({ left = 'menu', title, right, bordered }: HeaderProp
         ) : null}
       </View>
 
-      {right === undefined ? (
-        <View style={styles.headerRight}>
-          <IconButton
-            onPress={sheets.openActivity}
-            accessibilityLabel="活动控制台"
-            testID="header-activity">
-            <Activity size={19} color={palette.textPrimary} strokeWidth={2} />
-          </IconButton>
-          <IconButton
-            onPress={sheets.openSideChat}
-            accessibilityLabel="侧边快聊"
-            testID="header-side-chat">
-            <MessageCircle size={19} color={palette.textPrimary} strokeWidth={2} />
-          </IconButton>
-        </View>
-      ) : (
-        right
-      )}
+      <View style={styles.headerRight}>
+        {backToChatChip}
+        {right === undefined ? (
+          <>
+            <IconButton
+              onPress={sheets.openActivity}
+              accessibilityLabel="活动控制台"
+              testID="header-activity">
+              <Activity size={19} color={palette.textPrimary} strokeWidth={2} />
+            </IconButton>
+            {left !== 'menu' ? null : (
+              <IconButton
+                onPress={sheets.openSideChat}
+                accessibilityLabel="侧边快聊"
+                testID="header-side-chat">
+                <MessageCircle size={19} color={palette.textPrimary} strokeWidth={2} />
+              </IconButton>
+            )}
+          </>
+        ) : (
+          right
+        )}
+      </View>
     </View>
   );
 }

@@ -1,10 +1,12 @@
 package expo.modules.museagent
 
 import android.Manifest
+import android.app.AlarmManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.AlarmClock
 import android.provider.CallLog
 import java.time.Instant
 
@@ -109,5 +111,117 @@ object LocalDataTools {
       .take(60)
 
     return mapOf("ok" to true, "items" to items)
+  }
+
+  fun setAlarm(
+    context: Context?,
+    hour: Int,
+    minute: Int,
+    label: String?,
+    skipUi: Boolean,
+  ): Map<String, Any?> {
+    if (context == null) return mapOf("ok" to false, "message" to "原生上下文不可用")
+    val safeHour = hour.coerceIn(0, 23)
+    val safeMinute = minute.coerceIn(0, 59)
+    val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+      putExtra(AlarmClock.EXTRA_HOUR, safeHour)
+      putExtra(AlarmClock.EXTRA_MINUTES, safeMinute)
+      if (!label.isNullOrBlank()) {
+        putExtra(AlarmClock.EXTRA_MESSAGE, label.trim())
+      }
+      putExtra(AlarmClock.EXTRA_SKIP_UI, skipUi)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    return try {
+      val pm = context.packageManager
+      if (intent.resolveActivity(pm) == null) {
+        return mapOf("ok" to false, "message" to "系统未找到支持设置闹钟的时钟应用")
+      }
+      context.startActivity(intent)
+      val hh = safeHour.toString().padStart(2, '0')
+      val mm = safeMinute.toString().padStart(2, '0')
+      mapOf(
+        "ok" to true,
+        "hour" to safeHour,
+        "minute" to safeMinute,
+        "label" to (label?.trim() ?: "Muse 闹钟"),
+        "message" to "已向系统时钟下发 $hh:$mm 闹钟${if (!label.isNullOrBlank()) "（$label）" else ""}",
+      )
+    } catch (error: Throwable) {
+      mapOf("ok" to false, "message" to (error.message ?: "设置系统闹钟失败"))
+    }
+  }
+
+  fun setTimer(
+    context: Context?,
+    durationSec: Int,
+    label: String?,
+    skipUi: Boolean,
+  ): Map<String, Any?> {
+    if (context == null) return mapOf("ok" to false, "message" to "原生上下文不可用")
+    val safeSec = durationSec.coerceAtLeast(1)
+    val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+      putExtra(AlarmClock.EXTRA_LENGTH, safeSec)
+      if (!label.isNullOrBlank()) {
+        putExtra(AlarmClock.EXTRA_MESSAGE, label.trim())
+      }
+      putExtra(AlarmClock.EXTRA_SKIP_UI, skipUi)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    return try {
+      val pm = context.packageManager
+      if (intent.resolveActivity(pm) == null) {
+        return mapOf("ok" to false, "message" to "系统未找到支持倒计时的时钟应用")
+      }
+      context.startActivity(intent)
+      mapOf(
+        "ok" to true,
+        "durationSec" to safeSec,
+        "label" to (label?.trim() ?: "Muse 计时"),
+        "message" to "已启动 ${safeSec} 秒倒计时",
+      )
+    } catch (error: Throwable) {
+      mapOf("ok" to false, "message" to (error.message ?: "启动倒计时失败"))
+    }
+  }
+
+  fun getNextAlarm(context: Context?): Map<String, Any?> {
+    if (context == null) return mapOf("ok" to false, "hasAlarm" to false, "message" to "原生上下文不可用")
+    return try {
+      val manager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        ?: return mapOf("ok" to false, "hasAlarm" to false, "message" to "AlarmManager 不可用")
+      val next = manager.nextAlarmClock
+      if (next == null) {
+        mapOf("ok" to true, "hasAlarm" to false)
+      } else {
+        val triggerMs = next.triggerTime
+        val sourcePkg = next.showIntent?.creatorPackage
+        mapOf(
+          "ok" to true,
+          "hasAlarm" to true,
+          "triggerTimeMs" to triggerMs,
+          "triggerTimeIso" to Instant.ofEpochMilli(triggerMs).toString(),
+          "sourcePackage" to sourcePkg,
+        )
+      }
+    } catch (error: Throwable) {
+      mapOf("ok" to false, "hasAlarm" to false, "message" to (error.message ?: "读取系统闹钟失败"))
+    }
+  }
+
+  fun openAlarmClock(context: Context?): Map<String, Any?> {
+    if (context == null) return mapOf("ok" to false, "message" to "原生上下文不可用")
+    val intent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    return try {
+      if (intent.resolveActivity(context.packageManager) == null) {
+        return mapOf("ok" to false, "message" to "系统未找到时钟应用")
+      }
+      context.startActivity(intent)
+      mapOf("ok" to true, "message" to "已打开系统时钟闹钟列表")
+    } catch (error: Throwable) {
+      mapOf("ok" to false, "message" to (error.message ?: "打开系统时钟失败"))
+    }
   }
 }

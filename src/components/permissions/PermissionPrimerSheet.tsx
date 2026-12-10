@@ -41,9 +41,11 @@ import {
   openPermissionSystemSettings,
   requestBackgroundLocationUpgrade,
   requestPermission,
+  verifyPermissionLive,
   type LegacyPermissionKey,
   type PermissionCheckResult,
   type PermissionKey,
+  type PermissionLiveProof,
 } from '@/src/services/permissions/orchestrator';
 import { showToast } from '@/src/services/toast';
 
@@ -78,6 +80,8 @@ export const PermissionPrimerSheet = forwardRef<PermissionPrimerHandle>(
     const [options, setOptions] = useState<PermissionPrimerOptions>({});
     const [check, setCheck] = useState<PermissionCheckResult | null>(null);
     const [busy, setBusy] = useState(false);
+    const [verifying, setVerifying] = useState(false);
+    const [proof, setProof] = useState<PermissionLiveProof | null>(null);
     const [awaitingReturn, setAwaitingReturn] = useState(false);
     const [feedback, setFeedback] = useState<{
       tone: 'ok' | 'warn' | 'info';
@@ -113,6 +117,8 @@ export const PermissionPrimerSheet = forwardRef<PermissionPrimerHandle>(
           setActiveKey(key);
           setOptions(nextOptions);
           setFeedback(null);
+          setProof(null);
+          setVerifying(false);
           setAwaitingReturn(false);
           setBusy(false);
           isOpenRef.current = true;
@@ -193,11 +199,10 @@ export const PermissionPrimerSheet = forwardRef<PermissionPrimerHandle>(
           return;
         }
 
-        // Already permanently blocked or special settings / Health Connect: open settings directly
+        // Already permanently blocked or special settings: open settings directly
         if (
           check?.status === 'blocked' ||
-          meta.kind === 'settings' ||
-          meta.kind === 'health'
+          meta.kind === 'settings'
         ) {
           setAwaitingReturn(true);
           const opened = await openPermissionSystemSettings(activeKey);
@@ -259,6 +264,20 @@ export const PermissionPrimerSheet = forwardRef<PermissionPrimerHandle>(
       await openLocationSourceSettings();
     }
 
+    async function handleVerifyLive() {
+      if (!activeKey || verifying) return;
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      setVerifying(true);
+      try {
+        const res = await verifyPermissionLive(activeKey);
+        setProof(res);
+        await refresh(activeKey, false);
+        showToast(res.ok ? '实时读取验证通过' : '暂未读到有效系统数据');
+      } finally {
+        setVerifying(false);
+      }
+    }
+
     const status = check?.status ?? 'denied';
     const isGranted = status === 'granted';
     const isPartial = status === 'partial';
@@ -267,7 +286,6 @@ export const PermissionPrimerSheet = forwardRef<PermissionPrimerHandle>(
     const showSteps =
       Boolean(meta?.settingsSteps?.length) &&
       (meta?.kind === 'settings' ||
-        meta?.kind === 'health' ||
         isBlocked ||
         (activeKey === 'location' && (isPartial || options.focusBackgroundLocation)));
 
@@ -289,8 +307,6 @@ export const PermissionPrimerSheet = forwardRef<PermissionPrimerHandle>(
       primaryLabel = '升级为「始终允许」';
     } else if (isBlocked) {
       primaryLabel = '前往系统设置开启';
-    } else if (meta?.kind === 'health') {
-      primaryLabel = isPartial ? '前往 Health Connect 补全' : '前往 Health Connect 授权';
     } else if (meta?.kind === 'settings') {
       primaryLabel = '前往系统页面开启';
     }
@@ -333,7 +349,7 @@ export const PermissionPrimerSheet = forwardRef<PermissionPrimerHandle>(
                       {check?.badge ?? '检测中…'}
                     </Text>
                   </View>
-                  {meta.kind === 'settings' || meta.kind === 'health' ? (
+                  {meta.kind === 'settings' ? (
                     <Text style={{ fontSize: 11.5, color: palette.textTertiary }}>
                       需在系统页切换开关
                     </Text>
@@ -361,6 +377,31 @@ export const PermissionPrimerSheet = forwardRef<PermissionPrimerHandle>(
                     label="打开系统位置总开关 →"
                     onPress={() => void handleOpenLocationSwitch()}
                   />
+                </View>
+              </View>
+            ) : null}
+
+            {/* Live verification proof */}
+            {proof ? (
+              <View
+                style={[
+                  styles.banner,
+                  {
+                    backgroundColor: proof.ok ? palette.statusOkSoft : palette.statusWarnSoft,
+                    borderColor: proof.ok ? palette.statusRunning : palette.statusWarning,
+                  },
+                ]}>
+                <CheckCircle2
+                  size={16}
+                  color={proof.ok ? palette.statusRunning : palette.statusWarning}
+                />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: palette.textPrimary }}>
+                    {proof.ok ? '实测读取通过（非假状态）' : '实测未读到有效系统数据'}
+                  </Text>
+                  <Text style={{ fontSize: 12.5, lineHeight: 18, color: palette.textPrimary }}>
+                    {proof.summary}
+                  </Text>
                 </View>
               </View>
             ) : null}
@@ -501,6 +542,11 @@ export const PermissionPrimerSheet = forwardRef<PermissionPrimerHandle>(
 
             {/* Footer actions */}
             <View style={{ gap: 10, paddingTop: 4 }}>
+              <SecondaryButton
+                label={verifying ? '正在实时读取系统数据…' : '实测读取（检验权限是否真生效）'}
+                disabled={verifying}
+                onPress={() => void handleVerifyLive()}
+              />
               {isUnavailable ? (
                 <SecondaryButton label="知道了" onPress={() => modalRef.current?.dismiss()} />
               ) : isGranted ? (

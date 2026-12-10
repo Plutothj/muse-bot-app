@@ -1,14 +1,24 @@
 import * as Haptics from 'expo-haptics';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
-import { Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
 
-import { SpecPage, Segmented, SurfaceBlock, TextButton, hairline, useSpecPalette } from '@/src/components/ui/spec';
+import { MarkdownBody } from '@/src/components/chat/MarkdownBody';
+import {
+  PrimaryButton,
+  Segmented,
+  SpecPage,
+  SurfaceBlock,
+  TextButton,
+  hairline,
+  useSpecPalette,
+} from '@/src/components/ui/spec';
 import { apiFetch } from '@/src/api/http';
 import { useFeedQuery } from '@/src/api/queries';
 import { restorePII } from '@/src/ai/local/piiRedaction';
 import { useContextStore } from '@/src/store/useContextStore';
 import { useMuseStore } from '@/src/store/useMuseStore';
+import { useFlatPalette } from '@/src/theme/flat';
 import { Typography } from '@/src/theme/tokens';
 import type { FeedEdition } from '@/src/types/muse';
 
@@ -65,36 +75,75 @@ function plainText(value: string): string {
 
 export default function FeedScreen() {
   const palette = useSpecPalette();
+  const flatPalette = useFlatPalette();
   const feed = useMuseStore((s) => s.feed);
   const { error, isLoading, refetch } = useFeedQuery();
-  useFocusEffect(useCallback(() => { void refetch(); }, [refetch]));
   const markFeedRead = useMuseStore((s) => s.markFeedRead);
-  const addMessage = useMuseStore((s) => s.addMessage);
+  const markAllFeedRead = useMuseStore((s) => s.markAllFeedRead);
+  const requestComposerDraft = useMuseStore((s) => s.requestComposerDraft);
   const setActiveThread = useMuseStore((s) => s.setActiveThread);
   const city = useContextStore((s) => s.snapshot.location?.city);
   const decisions = useContextStore((s) => s.decisions);
   const [tab, setTab] = useState<FeedTab>('all');
+  const [selectedEdition, setSelectedEdition] = useState<FeedEdition | null>(null);
+  const focusedRef = useRef(false);
+
+  const ackUnread = useCallback((items: FeedEdition[]) => {
+    const unread = items.filter((item) => !item.isRead);
+    if (unread.length === 0) return;
+    markAllFeedRead();
+    for (const item of unread) {
+      void apiFetch(`/v1/feed/${item.id}`, { method: 'PATCH', body: { isRead: true } }).catch(
+        () => undefined,
+      );
+    }
+  }, [markAllFeedRead]);
+
+  useFocusEffect(
+    useCallback(() => {
+      focusedRef.current = true;
+      ackUnread(useMuseStore.getState().feed);
+      void refetch();
+      return () => {
+        focusedRef.current = false;
+      };
+    }, [ackUnread, refetch]),
+  );
+
+  useEffect(() => {
+    if (focusedRef.current) {
+      ackUnread(feed);
+    }
+  }, [ackUnread, feed]);
 
   const deliveredToday = decisions.filter((decision) => !decision.suppressed && decision.tier > 0).length;
   const visible = feed.filter((edition) => tab === 'all' || categoryOf(edition) === tab);
 
   function openChatWith(edition: FeedEdition) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    markFeedRead(edition.id);
-    addMessage({
-      id: `feed-${edition.id}-${Date.now()}`,
+    if (!edition.isRead) {
+      markFeedRead(edition.id);
+      void apiFetch(`/v1/feed/${edition.id}`, { method: 'PATCH', body: { isRead: true } }).catch(
+        () => undefined,
+      );
+    }
+    const title = restorePII(edition.title);
+    const fullBullets = edition.summaryBullets.map((b) => restorePII(plainText(b))).filter(Boolean);
+    const preview = fullBullets.join(' ').slice(0, 120);
+    requestComposerDraft({
       threadId: 'main',
-      role: 'user',
-      kind: 'text',
-      content: `关于「${restorePII(edition.title)}」这份简报，我想再了解：`,
-      createdAt: new Date().toISOString(),
-      deliveryState: 'sent',
+      text: `关于「${title}」，我想进一步了解：`,
+      quote: {
+        messageId: `feed:${edition.id}`,
+        role: 'agent',
+        kind: 'briefing',
+        title,
+        previewText: preview || '今日简报',
+        fullContext: [title, ...fullBullets].join('\n'),
+      },
     });
     setActiveThread('main');
-    // Mirror the read state so the badge clears on the next sync as well.
-    void apiFetch(`/v1/feed/${edition.id}`, { method: 'PATCH', body: { isRead: true } }).catch(
-      () => undefined,
-    );
+    setSelectedEdition(null);
     router.navigate('/' as never);
   }
 
@@ -124,13 +173,18 @@ export default function FeedScreen() {
       ) : (
         <View>
           {visible.map((edition, index) => (
-            <View
+            <Pressable
               key={edition.id}
-              style={{
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setSelectedEdition(edition);
+              }}
+              style={({ pressed }) => ({
                 paddingVertical: 14,
                 borderBottomWidth: index === visible.length - 1 ? 0 : hairline,
                 borderBottomColor: palette.borderSubtle,
-              }}>
+                opacity: pressed ? 0.72 : 1,
+              })}>
               <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
                 <Text style={[Typography.sectionTitle, { flex: 1, color: palette.textPrimary }]}>
                   {restorePII(edition.title)}
@@ -147,8 +201,18 @@ export default function FeedScreen() {
                 ]}>
                 {restorePII(edition.summaryBullets.map(plainText).join(' '))}
               </Text>
-              <TextButton label="追问 Muse" onPress={() => openChatWith(edition)} />
-            </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+                <TextButton
+                  label="查看详情"
+                  tone="muted"
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    setSelectedEdition(edition);
+                  }}
+                />
+                <TextButton label="追问 Muse" onPress={() => openChatWith(edition)} />
+              </View>
+            </Pressable>
           ))}
         </View>
       )}
@@ -166,6 +230,68 @@ export default function FeedScreen() {
           <TextButton label="调整" onPress={() => router.push('/settings/proactivity' as never)} />
         </View>
       </SurfaceBlock>
+
+      <Modal
+        visible={Boolean(selectedEdition)}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setSelectedEdition(null)}>
+        {selectedEdition ? (
+          <View style={{ flex: 1, backgroundColor: palette.bgCanvas }}>
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingHorizontal: 20,
+                paddingTop: 18,
+                paddingBottom: 14,
+                borderBottomWidth: hairline,
+                borderBottomColor: palette.borderSubtle,
+              }}>
+              <View style={{ flex: 1, paddingRight: 12 }}>
+                <Text style={{ fontSize: 12, fontWeight: '600', color: palette.textTertiary }}>
+                  {selectedEdition.editionLabel || '今日简报'} · {timeLabel(selectedEdition.createdAt)}
+                </Text>
+                <Text style={{ fontSize: 18, fontWeight: '700', color: palette.textPrimary, marginTop: 3 }}>
+                  {restorePII(selectedEdition.title)}
+                </Text>
+              </View>
+              <TextButton label="关闭" tone="muted" onPress={() => setSelectedEdition(null)} />
+            </View>
+
+            <ScrollView
+              contentContainerStyle={{ paddingHorizontal: 20, paddingVertical: 18, gap: 14 }}>
+              {selectedEdition.summaryBullets.map((bullet, idx) => (
+                <View
+                  key={`${selectedEdition.id}-b-${idx}`}
+                  style={{
+                    paddingVertical: 10,
+                    paddingHorizontal: 14,
+                    borderRadius: 14,
+                    backgroundColor: palette.bgSurface,
+                    borderWidth: hairline,
+                    borderColor: palette.borderSubtle,
+                  }}>
+                  <MarkdownBody text={restorePII(bullet)} palette={flatPalette} />
+                </View>
+              ))}
+            </ScrollView>
+
+            <View
+              style={{
+                paddingHorizontal: 20,
+                paddingTop: 12,
+                paddingBottom: 28,
+                borderTopWidth: hairline,
+                borderTopColor: palette.borderSubtle,
+                backgroundColor: palette.bgCanvas,
+              }}>
+              <PrimaryButton label="追问 Muse" onPress={() => openChatWith(selectedEdition)} />
+            </View>
+          </View>
+        ) : null}
+      </Modal>
     </SpecPage>
   );
 }

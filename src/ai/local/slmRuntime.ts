@@ -6,6 +6,7 @@ import {
 } from '@/src/services/device/nativeAgent';
 import { getModelSpec, type LocalModelSpec } from './modelCatalog';
 import { useLocalModelStore } from './modelManager';
+import { useLocalAITelemetry } from './runtimeTelemetry';
 
 /**
  * Managed `llama.rn` on-device inference runtime.
@@ -79,8 +80,18 @@ export function isLlamaNativeLinked(): boolean {
   return loadLlamaModule() !== null;
 }
 
+function syncTelemetryResidency(): void {
+  useLocalAITelemetry.getState().setRuntimeStatus({
+    loadedSlmId,
+    loadedEmbId,
+    runtimeStatus: loadedSlmId || loadedEmbId ? 'loaded_ready' : 'idle_unloaded',
+  });
+}
+
 function scheduleSlmIdleRelease(): void {
   if (slmIdleTimer) clearTimeout(slmIdleTimer);
+  const idleReleaseAt = Date.now() + IDLE_RELEASE_MS;
+  useLocalAITelemetry.getState().setRuntimeStatus({ idleReleaseAt });
   slmIdleTimer = setTimeout(() => {
     void releaseSlmContext();
   }, IDLE_RELEASE_MS);
@@ -101,6 +112,12 @@ async function releaseSlmContext(): Promise<void> {
   const ctx = slmContext;
   slmContext = null;
   loadedSlmId = null;
+  useLocalAITelemetry.getState().setRuntimeStatus({
+    loadedSlmId: null,
+    idleReleaseAt: null,
+    currentTask: null,
+    runtimeStatus: loadedEmbId ? 'loaded_ready' : 'idle_unloaded',
+  });
   if (ctx) {
     try {
       await ctx.release();
@@ -118,6 +135,7 @@ async function releaseEmbeddingContext(): Promise<void> {
   const ctx = embContext;
   embContext = null;
   loadedEmbId = null;
+  syncTelemetryResidency();
   if (ctx) {
     try {
       await ctx.release();
@@ -125,6 +143,14 @@ async function releaseEmbeddingContext(): Promise<void> {
       // Ignore native release errors.
     }
   }
+}
+
+export async function releaseSlmOnly(): Promise<void> {
+  await releaseSlmContext();
+}
+
+export async function releaseEmbeddingOnly(): Promise<void> {
+  await releaseEmbeddingContext();
 }
 
 export async function releaseLocalRuntime(): Promise<void> {
@@ -148,53 +174,65 @@ export async function checkSlmGate(): Promise<RuntimeGateResult> {
     return { ok: false, reason: '当前安装包尚未编译 llama.rn 原生引擎（需重新构建 Android Dev Build）' };
   }
   const state = useLocalModelStore.getState();
+  if (!state.slmEnabled) {
+    return { ok: false, reason: '端侧对话模型已被手动停用，可在下方切换开启' };
+  }
   const activeId = state.activeSlmId;
   if (!activeId || !state.installed[activeId]) {
-    return { ok: false, reason: '尚未下载端侧预处理模型，请在「设置 → 端侧隐私 AI」下载 Qwen3 0.6B' };
-  }
-  const spec = getModelSpec(activeId);
-  const record = state.installed[activeId];
-  if (!spec || !record) {
-    return { ok: false, reason: '端侧模型配置缺失' };
+    return { ok: false, reason: '尚未下载或启用端侧预处理模型，请在下方安装/开启 Qwen3 0.6B' };
   }
 
   const health = await getDeviceComputeHealth();
-  if (health) {
-    // Rule #3: battery < 20% and not charging → skip local LLM to preserve battery.
-    if (!health.isCharging && health.batteryLevel >= 0 && health.batteryLevel < 20) {
-      return {
-        ok: false,
-        reason: `电量仅 ${health.batteryLevel}% 且未充电，已自动暂停端侧推理省电`,
-        spec,
-        fileUri: record.fileUri,
-        health,
-      };
-    }
-    // Rule #3: thermal > 40°C → block heavy 1.7B model, warn at > 43°C for 0.6B.
-    const maxTemp = spec.flagshipOnly ? 40 : 43;
-    if (health.batteryTempC !== null && health.batteryTempC > maxTemp) {
-      return {
-        ok: false,
-        reason: `电池温度 ${health.batteryTempC.toFixed(1)}°C 偏高，已暂停端侧模型防发热`,
-        spec,
-        fileUri: record.fileUri,
-        health,
-      };
-    }
-    // Rule #3: available RAM guardrail.
-    const minAvailRam = spec.flagshipOnly ? 1536 : 850;
-    if (health.lowMemory || (health.availableRamMb > 0 && health.availableRamMb < minAvailRam)) {
-      return {
-        ok: false,
-        reason: `可用内存约 ${health.availableRamMb} MB（需 ≥ ${minAvailRam} MB），已自动降级`,
-        spec,
-        fileUri: record.fileUri,
-        health,
-      };
-    }
-  }
 
-  return { ok: true, spec, fileUri: record.fileUri, health };
+  const evalSpec = (candidateId: string): RuntimeGateResult => {
+    const spec = getModelSpec(candidateId);
+    const record = state.installed[candidateId];
+    if (!spec || !record) {
+      return { ok: false, reason: '端侧模型配置缺失' };
+    }
+    if (health) {
+      if (!health.isCharging && health.batteryLevel >= 0 && health.batteryLevel < 20) {
+        return {
+          ok: false,
+          reason: `电量仅 ${health.batteryLevel}% 且未充电，已自动暂停端侧推理省电`,
+          spec,
+          fileUri: record.fileUri,
+          health,
+        };
+      }
+      const maxTemp = spec.flagshipOnly ? 40 : 43;
+      if (health.batteryTempC !== null && health.batteryTempC > maxTemp) {
+        return {
+          ok: false,
+          reason: `电池温度 ${health.batteryTempC.toFixed(1)}°C 偏高，已暂停端侧模型防发热`,
+          spec,
+          fileUri: record.fileUri,
+          health,
+        };
+      }
+      const minAvailRam = spec.flagshipOnly ? 1536 : 850;
+      if (health.lowMemory || (health.availableRamMb > 0 && health.availableRamMb < minAvailRam)) {
+        return {
+          ok: false,
+          reason: `可用内存约 ${health.availableRamMb} MB（需 ≥ ${minAvailRam} MB），已自动降级`,
+          spec,
+          fileUri: record.fileUri,
+          health,
+        };
+      }
+    }
+    return { ok: true, spec, fileUri: record.fileUri, health };
+  };
+
+  const primary = evalSpec(activeId);
+  if (primary.ok) return primary;
+
+  // If 1.7B hit RAM/thermal gate while 0.6B is also installed, safely fall back to 0.6B.
+  if (activeId !== 'qwen3-0.6b-q4km' && state.installed['qwen3-0.6b-q4km']) {
+    const lite = evalSpec('qwen3-0.6b-q4km');
+    if (lite.ok) return lite;
+  }
+  return primary;
 }
 
 async function ensureSlmContext(spec: LocalModelSpec, fileUri: string): Promise<LlamaContextLike> {
@@ -206,18 +244,39 @@ async function ensureSlmContext(spec: LocalModelSpec, fileUri: string): Promise<
   const llama = loadLlamaModule();
   if (!llama) throw new Error('llama.rn 原生引擎不可用');
 
-  const ctx = await llama.initLlama({
-    model: fileUri,
-    n_ctx: 2048,
-    // Keep n_gpu_layers at 0 on Android by default for broad Adreno/Mali stability.
-    n_gpu_layers: 0,
-    n_threads: 4,
-    use_mlock: false,
+  useLocalAITelemetry.getState().setRuntimeStatus({
+    runtimeStatus: 'loading',
+    currentTask: `加载 ${spec.shortName}`,
+    lastError: null,
   });
-  slmContext = ctx;
-  loadedSlmId = spec.id;
-  scheduleSlmIdleRelease();
-  return ctx;
+
+  try {
+    const ctx = await llama.initLlama({
+      model: fileUri,
+      n_ctx: 2048,
+      // Keep n_gpu_layers at 0 on Android by default for broad Adreno/Mali stability.
+      n_gpu_layers: 0,
+      n_threads: 4,
+      use_mlock: false,
+    });
+    slmContext = ctx;
+    loadedSlmId = spec.id;
+    useLocalAITelemetry.getState().setRuntimeStatus({
+      runtimeStatus: 'loaded_ready',
+      loadedSlmId: spec.id,
+      currentTask: null,
+    });
+    scheduleSlmIdleRelease();
+    return ctx;
+  } catch (err) {
+    useLocalAITelemetry.getState().setRuntimeStatus({
+      runtimeStatus: 'idle_unloaded',
+      loadedSlmId: null,
+      currentTask: null,
+      lastError: err instanceof Error ? err.message : '模型加载失败',
+    });
+    throw err;
+  }
 }
 
 /**
@@ -230,6 +289,7 @@ export function runLocalSlmCompletion(input: {
   maxTokens?: number;
   timeoutMs?: number;
   expectJson?: boolean;
+  taskLabel?: string;
 }): Promise<{ text: string; elapsedMs: number; modelId: string }> {
   const run = async () => {
     const gate = await checkSlmGate();
@@ -239,6 +299,12 @@ export function runLocalSlmCompletion(input: {
 
     const startedAt = Date.now();
     const ctx = await ensureSlmContext(gate.spec, gate.fileUri);
+    useLocalAITelemetry.getState().setRuntimeStatus({
+      runtimeStatus: 'inferring',
+      loadedSlmId: gate.spec.id,
+      currentTask: input.taskLabel ?? '端侧推理',
+      lastError: null,
+    });
     const maxTokens = Math.min(Math.max(input.maxTokens ?? 192, 32), 256);
     const timeoutMs = Math.min(Math.max(input.timeoutMs ?? 8_000, 2_000), 12_000);
 
@@ -279,8 +345,17 @@ export function runLocalSlmCompletion(input: {
         elapsedMs: Date.now() - startedAt,
         modelId: gate.spec.id,
       };
+    } catch (err) {
+      useLocalAITelemetry.getState().setRuntimeStatus({
+        lastError: err instanceof Error ? err.message : '推理失败',
+      });
+      throw err;
     } finally {
       clearTimeout(timer);
+      useLocalAITelemetry.getState().setRuntimeStatus({
+        runtimeStatus: slmContext ? 'loaded_ready' : 'idle_unloaded',
+        currentTask: null,
+      });
     }
   };
 
@@ -295,6 +370,9 @@ export async function runLocalEmbedding(text: string): Promise<Float32Array> {
     throw new Error('当前安装包未编译 llama.rn 原生引擎');
   }
   const state = useLocalModelStore.getState();
+  if (!state.embeddingEnabled) {
+    throw new Error('端侧向量模型已被手动停用');
+  }
   const activeId = state.activeEmbeddingId;
   if (!activeId || !state.installed[activeId]) {
     throw new Error('端侧向量模型未安装，请在「端侧隐私 AI」下载 BGE-Small-ZH');
@@ -315,6 +393,7 @@ export async function runLocalEmbedding(text: string): Promise<Float32Array> {
       embedding: true,
     });
     loadedEmbId = spec.id;
+    syncTelemetryResidency();
   }
 
   scheduleEmbIdleRelease();

@@ -42,20 +42,25 @@ export type ChatReplyTapEvent = {
   messageId: string;
 };
 
+export type BriefingTapEvent = {
+  feedId?: string;
+};
+
 // Configure foreground notification behavior once at module load.
 // While the app is active, InAppBanner renders foreground alerts cleanly so
-// system heads-ups don't cover our header; approvals stay in the shade list
-// until decided (`shouldShowList: true`).
+// system heads-ups don't cover our header; approvals & briefings stay in the
+// shade list (`shouldShowList: true`).
 try {
   Device.setNotificationHandler({
     handleNotification: async (notification) => {
       const data = notification.request.content.data as { kind?: unknown } | undefined;
       const isForeground = AppState.currentState === 'active';
       const isApproval = data?.kind === 'approval';
+      const isBriefing = data?.kind === 'briefing';
       if (isForeground) {
         return {
           shouldShowBanner: false,
-          shouldShowList: isApproval,
+          shouldShowList: isApproval || isBriefing,
           shouldPlaySound: isApproval,
           shouldSetBadge: false,
         };
@@ -282,6 +287,7 @@ function dispatchResponse(
     onApproval?: (event: ApprovalNotificationActionEvent) => void;
     onChatReply?: (event: ChatReplyTapEvent) => void;
     onProactive?: (event: ProactiveNotificationActionEvent) => void;
+    onBriefing?: (event: BriefingTapEvent) => void;
   },
 ): void {
   if (!claimResponse(response)) return;
@@ -334,6 +340,13 @@ function dispatchResponse(
   if (action === Device.DEFAULT_ACTION_IDENTIFIER && kind === 'chat_reply') {
     const messageId = typeof data.messageId === 'string' ? data.messageId : '';
     callbacks.onChatReply?.({ threadId, messageId });
+    return;
+  }
+
+  // 4. Plain tap on `briefing` notification
+  if (action === Device.DEFAULT_ACTION_IDENTIFIER && kind === 'briefing') {
+    const feedId = typeof data.feedId === 'string' ? data.feedId : undefined;
+    callbacks.onBriefing?.({ feedId });
   }
 }
 
@@ -345,6 +358,7 @@ export function subscribeNotificationResponses(callbacks: {
   onApproval?: (event: ApprovalNotificationActionEvent) => void;
   onChatReply?: (event: ChatReplyTapEvent) => void;
   onProactive?: (event: ProactiveNotificationActionEvent) => void;
+  onBriefing?: (event: BriefingTapEvent) => void;
 }): { remove: () => void } {
   // Cold-start catch-up: if the user launched the app by tapping a notification or
   // one of its action buttons, `getLastNotificationResponseAsync` delivers it once.

@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Status-bar glyph for Muse's persistent notifications.
+  Status-bar glyph for Muse notifications.
 
-  Android renders notification small icons as an alpha mask and tints them with
-  the system colour, so only the silhouette matters: the Muse orb (filled
-  circle) with its two signature slits punched out through evenOdd. Keeping it
-  in this module means the foreground/wake-word services do not depend on the
-  app module's resources.
+  Android masks notification small icons purely by alpha and tints opaque pixels.
+  Using a crisp hollow ring (2.1dp stroke inside 24dp viewport with 3dp inset)
+  and two centered vertical pill eyes guarantees clear negative space so multiple
+  notifications in Samsung/Android status bars stay sharp instead of merging into
+  a solid dark disc.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
@@ -16,5 +16,11 @@
   <path
       android:fillColor="#FFFFFFFF"
       android:fillType="evenOdd"
-      android:pathData="M12,1.5A10.5,10.5 0 1,0 12,22.5A10.5,10.5 0 1,0 12,1.5ZM5.75,7.5L7.75,7L9,11.75L7,12.25ZM10,7.5L12,7L13.25,11.75L11.25,12.25Z" />
+      android:pathData="M12,3A9,9 0 1,0 12,21A9,9 0 1,0 12,3ZM12,5.1A6.9,6.9 0 1,1 12,18.9A6.9,6.9 0 1,1 12,5.1Z" />
+  <path
+      android:fillColor="#FFFFFFFF"
+      android:pathData="M9.5,9.3A1.0,1.0 0 0,1 10.5,10.3V13.7A1.0,1.0 0 0,1 8.5,13.7V10.3A1.0,1.0 0 0,1 9.5,9.3Z" />
+  <path
+      android:fillColor="#FFFFFFFF"
+      android:pathData="M14.5,9.3A1.0,1.0 0 0,1 15.5,10.3V13.7A1.0,1.0 0 0,1 13.5,13.7V10.3A1.0,1.0 0 0,1 14.5,9.3Z" />
 </vector>

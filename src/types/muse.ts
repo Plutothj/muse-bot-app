@@ -163,6 +163,8 @@ export interface WorkflowRecord {
   outputSurface: WorkflowOutputSurface;
   lastRunAt?: string;
   lastRunStatus?: 'success' | 'failed' | 'waiting_approval' | 'running' | 'cancelled';
+  nextRunAt?: string;
+  timezone?: string;
   createdAt: string;
   updatedAt: string;
 }

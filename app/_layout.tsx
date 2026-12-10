@@ -33,7 +33,7 @@ import { ShareIntentProvider } from 'expo-share-intent';
 import { useShareIntake } from '@/src/services/share/useShareIntake';
 import { useLocalNotificationL0 } from '@/src/services/notifications/useLocalNotificationL0';
 import { startStepAccumulator } from '@/src/services/context/MotionTracker';
-import { restoreGeofences } from '@/src/services/context/Geofencing';
+import { syncGeofencesFromLearnedPlaces } from '@/src/services/context/Geofencing';
 import { startLocationRefresh, refreshLocationIfMoved } from '@/src/services/context/locationRefresher';
 import { inspectPermission, isPermissionUsable } from '@/src/services/permissions/orchestrator';
 import { useContextStore } from '@/src/store/useContextStore';
@@ -119,11 +119,10 @@ export default function RootLayout() {
       // zero dialogs), then run the first authenticated location + snapshot sync.
       void (async () => {
         try {
-          const [loc, cal, mot, health] = await Promise.all([
+          const [loc, cal, mot] = await Promise.all([
             inspectPermission('location'),
             inspectPermission('calendar'),
             inspectPermission('motion'),
-            inspectPermission('health'),
           ]);
           const store = useContextStore.getState();
           const patch: Partial<typeof store.settings> = {};
@@ -132,7 +131,6 @@ export default function RootLayout() {
           }
           if (cal.status === 'granted' && !store.settings.calendar) patch.calendar = true;
           if (mot.status === 'granted' && !store.settings.motion) patch.motion = true;
-          if (isPermissionUsable(health.status) && !store.settings.health) patch.health = true;
           if (Object.keys(patch).length > 0) store.setSettings(patch);
         } catch {
           // Non-fatal.
@@ -218,6 +216,9 @@ export default function RootLayout() {
         if (messageId) {
           void resumeMessage(messageId).catch(() => undefined);
         }
+      },
+      onBriefing: () => {
+        router.push('/feed' as never);
       },
       onProactive: ({ action, eventType, title, body, threadId, notificationId }) => {
         if (action === 'open') {
@@ -331,11 +332,13 @@ function AppShell({ colorScheme }: { colorScheme: 'light' | 'dark' }) {
   // Foreground/interval position refresh, gated on real movement so the
   // geocode round-trip is not paid for a stationary user.
   useEffect(() => startLocationRefresh(), []);
-  // Re-register fences after a reinstall or OS reboot; the definitions live in
-  // storage but the OS forgets regions when the app is replaced.
+  // Derive default-radius geofences from remembered home/office places once authenticated.
   useEffect(() => {
-    void restoreGeofences().catch((error) => console.warn('[geofence] restore failed', error));
-  }, []);
+    if (!onboarded) return;
+    void syncGeofencesFromLearnedPlaces().catch((error) =>
+      console.warn('[geofence] learned-place sync failed', error),
+    );
+  }, [onboarded]);
 
   return (
     <BottomSheetModalProvider>

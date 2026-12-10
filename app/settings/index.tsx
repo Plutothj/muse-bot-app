@@ -1,17 +1,23 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Device from 'expo-device';
+import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { ChevronRight } from 'lucide-react-native';
-import { Text, View } from 'react-native';
+import { useState } from 'react';
+import { Modal, Pressable, Text, TextInput, View } from 'react-native';
 
 import {
   ListRow,
+  PrimaryButton,
   ProgressBar,
+  SecondaryButton,
   SpecPage,
   SurfaceBlock,
+  TextButton,
   useSpecPalette,
 } from '@/src/components/ui/spec';
 import { apiFetch } from '@/src/api/http';
+import { showToast } from '@/src/services/toast';
 import { displayNameOf, useMemoryFacts } from '@/src/hooks/useDisplayName';
 import { useLocalModelStore } from '@/src/ai/local/modelManager';
 import { getModelSpec } from '@/src/ai/local/modelCatalog';
@@ -42,6 +48,7 @@ const PROACTIVITY_LABEL = {
 
 export default function SettingsScreen() {
   const palette = useSpecPalette();
+  const queryClient = useQueryClient();
   const onboarding = loadOnboarding();
   const facts = useMemoryFacts();
   const name = displayNameOf(facts) ?? (onboarding.userName.trim() || onboarding.name);
@@ -50,6 +57,9 @@ export default function SettingsScreen() {
   const proactivity = useContextStore((s) => s.proactivity);
   const activeSlmId = useLocalModelStore((s) => s.activeSlmId);
   const activeSlmLabel = activeSlmId ? (getModelSpec(activeSlmId)?.shortName ?? '已安装') : '仅 L0 规则';
+  const [budgetModalOpen, setBudgetModalOpen] = useState(false);
+  const [budgetInput, setBudgetInput] = useState('15');
+  const [budgetSaving, setBudgetSaving] = useState(false);
 
   const { data: usage } = useQuery({
     queryKey: ['usage'],
@@ -93,11 +103,21 @@ export default function SettingsScreen() {
             paddingTop: 12,
             gap: 6,
           }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
             <Text style={[Typography.caption, { color: palette.textSecondary }]}>今日推理预算</Text>
-            <Text style={{ fontSize: 13, fontWeight: '600', color: palette.textPrimary }}>
-              {usage ? `${percent}% · ¥${usage.estimatedCostCny.toFixed(2)} / ¥${usage.dailyBudgetCny.toFixed(0)}` : '读取中…'}
-            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Text style={{ fontSize: 13, fontWeight: '600', color: palette.textPrimary }}>
+                {usage ? `${percent}% · ¥${usage.estimatedCostCny.toFixed(2)} / ¥${usage.dailyBudgetCny.toFixed(2).replace(/\.00$/, '')}` : '读取中…'}
+              </Text>
+              <TextButton
+                label="调整"
+                tone="accent"
+                onPress={() => {
+                  setBudgetInput(usage ? String(usage.dailyBudgetCny) : '15');
+                  setBudgetModalOpen(true);
+                }}
+              />
+            </View>
           </View>
           <ProgressBar progress={percent} />
           {usage && tokens > 0 ? (
@@ -107,6 +127,130 @@ export default function SettingsScreen() {
           ) : null}
         </View>
       </SurfaceBlock>
+
+      <Modal
+        visible={budgetModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setBudgetModalOpen(false)}>
+        <Pressable
+          onPress={() => setBudgetModalOpen(false)}
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(0,0,0,0.42)',
+            justifyContent: 'center',
+            paddingHorizontal: 24,
+          }}>
+          <Pressable
+            onPress={() => undefined}
+            style={{
+              backgroundColor: palette.bgSurface,
+              borderRadius: 18,
+              padding: 18,
+              borderWidth: 1,
+              borderColor: palette.borderSubtle,
+              gap: 14,
+            }}>
+            <View style={{ gap: 4 }}>
+              <Text style={{ fontSize: 17, fontWeight: '700', color: palette.textPrimary }}>
+                设置每日推理预算（¥）
+              </Text>
+              <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+                达到每日预算上限后，后台主动扫描会自动暂停；你仍可手动发起对话。
+              </Text>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+              {[5, 15, 50, 100].map((preset) => {
+                const active = Number(budgetInput) === preset;
+                return (
+                  <Pressable
+                    key={preset}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setBudgetInput(String(preset));
+                    }}
+                    style={{
+                      paddingHorizontal: 12,
+                      paddingVertical: 7,
+                      borderRadius: 999,
+                      backgroundColor: active ? palette.accentPrimary : palette.bgCanvas,
+                      borderWidth: 1,
+                      borderColor: active ? palette.accentPrimary : palette.borderSubtle,
+                    }}>
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: '600',
+                        color: active ? '#FFFFFF' : palette.textPrimary,
+                      }}>
+                      ¥{preset}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={[Typography.caption, { color: palette.textSecondary }]}>自定义金额（支持 0.5 – 5000 元）</Text>
+              <TextInput
+                value={budgetInput}
+                onChangeText={setBudgetInput}
+                keyboardType="decimal-pad"
+                placeholder="例如 15 或 30"
+                placeholderTextColor={palette.textTertiary}
+                style={{
+                  borderWidth: 1,
+                  borderColor: palette.borderSubtle,
+                  backgroundColor: palette.bgCanvas,
+                  borderRadius: 12,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  fontSize: 16,
+                  fontWeight: '600',
+                  color: palette.textPrimary,
+                }}
+              />
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <SecondaryButton
+                label="取消"
+                style={{ flex: 1 }}
+                disabled={budgetSaving}
+                onPress={() => setBudgetModalOpen(false)}
+              />
+              <PrimaryButton
+                label={budgetSaving ? '保存中…' : '保存'}
+                style={{ flex: 1 }}
+                disabled={budgetSaving}
+                onPress={async () => {
+                  const parsed = Number(budgetInput.trim());
+                  if (!Number.isFinite(parsed) || parsed < 0.5 || parsed > 5000) {
+                    showToast('请输入 0.5 到 5000 之间的有效金额');
+                    return;
+                  }
+                  setBudgetSaving(true);
+                  try {
+                    await apiFetch('/v1/usage/budget', {
+                      method: 'PUT',
+                      body: { dailyBudgetCny: parsed },
+                    });
+                    await queryClient.invalidateQueries({ queryKey: ['usage'] });
+                    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                    showToast(`每日推理预算已更新为 ¥${parsed}`);
+                    setBudgetModalOpen(false);
+                  } catch (error) {
+                    showToast(error instanceof Error ? error.message : '保存预算失败');
+                  } finally {
+                    setBudgetSaving(false);
+                  }
+                }}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       <View>
         <ListRow
@@ -148,17 +292,6 @@ export default function SettingsScreen() {
             </View>
           }
           onPress={() => router.push('/settings/memory' as never)}
-        />
-        <ListRow
-          title="常去地点"
-          description="家、公司与地理围栏半径"
-          right={
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <Text style={[Typography.caption, { color: palette.textSecondary }]}>查看</Text>
-              <ChevronRight size={16} color={palette.textTertiary} />
-            </View>
-          }
-          onPress={() => router.push('/settings/places' as never)}
         />
         <ListRow
           title="端侧隐私 AI 中心"

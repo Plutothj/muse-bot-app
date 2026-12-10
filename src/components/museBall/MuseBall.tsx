@@ -1161,7 +1161,7 @@ export function MuseBall({
     const squash = 2 - breath.value;
     return {
       transform: [{ scaleX: squash }],
-      opacity: 0.1 * (2 - breath.value),
+      opacity: 0.055 * (2 - breath.value),
     };
   });
 
@@ -1240,26 +1240,26 @@ export function MuseBall({
         {/* Layer 2 — the sphere itself. */}
         <Svg style={canvasStyle} viewBox={`${VIEW_MIN} ${VIEW_MIN} ${VIEW_SPAN} ${VIEW_SPAN}`}>
           <Defs>
-            <RadialGradient id={`${uid}-body`} cx="33%" cy="28%" r="76%">
+            <RadialGradient id={`${uid}-body`} cx="35%" cy="28%" fx="33%" fy="25%" r="74%">
               <Stop offset="0" stopColor={shades.highlight} />
-              <Stop offset="0.38" stopColor={shades.light} />
+              <Stop offset="0.32" stopColor={shades.light} />
               <Stop offset="0.72" stopColor={shades.base} />
               <Stop offset="1" stopColor={shades.dark} />
             </RadialGradient>
-            <RadialGradient id={`${uid}-spec`} cx="30%" cy="24%" r="26%">
-              <Stop offset="0" stopColor="#FFFFFF" stopOpacity={0.76} />
-              <Stop offset="0.55" stopColor="#FFFFFF" stopOpacity={0.18} />
+            <RadialGradient id={`${uid}-spec`} cx="50%" cy="46%" r="50%">
+              <Stop offset="0" stopColor="#FFFFFF" stopOpacity={0.64} />
+              <Stop offset="0.52" stopColor="#FFFFFF" stopOpacity={0.18} />
               <Stop offset="1" stopColor="#FFFFFF" stopOpacity={0} />
             </RadialGradient>
           </Defs>
 
           <Circle cx={50} cy={50} r={SPHERE_R} fill={`url(#${uid}-body)`} />
 
-          {/* Terminator crescent on the lower-right edge. */}
+          {/* Subtle optical crescent depth along the lower-right limb (non-degenerate inner arc). */}
           <Path
-            d="M50 4 A46 46 0 0 1 50 96 A46 46 0 0 0 50 4"
+            d="M50 4 A46 46 0 0 1 50 96 A34 46 0 0 0 50 4"
             fill={shades.deepest}
-            fillOpacity={0.28}
+            fillOpacity={0.12}
           />
 
           {/* Lit rim. */}
@@ -1267,8 +1267,8 @@ export function MuseBall({
             d="M50 4 A46 46 0 0 0 50 96"
             fill="none"
             stroke={shades.highlight}
-            strokeOpacity={0.46}
-            strokeWidth={1.6}
+            strokeOpacity={0.42}
+            strokeWidth={1.3}
           />
 
           {/* Top-left specular catchlight; slides with the yaw spin. */}

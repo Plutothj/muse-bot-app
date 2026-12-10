@@ -71,7 +71,7 @@ export interface LiveContextSnapshot {
     calendar: boolean;
     batteryExempt: boolean;
     motion: boolean;
-    health: 'granted' | 'partial' | 'denied' | 'unavailable';
+    health?: 'granted' | 'partial' | 'denied' | 'unavailable';
     notificationListener: boolean;
     usage: boolean;
     contacts: boolean;
@@ -159,7 +159,7 @@ export interface QuietHours {
 export interface SensingSettings {
   locationPrecision: 'off' | 'city' | 'exact';
   motion: boolean;
-  health: boolean;
+  health?: boolean;
   device: boolean;
   calendar: boolean;
   clipboard: boolean;

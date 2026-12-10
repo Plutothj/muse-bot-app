@@ -1,10 +1,47 @@
 import * as Calendar from 'expo-calendar';
 import * as Contacts from 'expo-contacts';
-import * as IntentLauncher from 'expo-intent-launcher';
+import { createMMKV } from 'react-native-mmkv';
 import { Platform } from 'react-native';
-const ALARM_SET_ACTION = 'android.intent.action.SET_ALARM';
-const TIMER_SET_ACTION = 'android.intent.action.SET_TIMER';
-const SHOW_ALARMS_ACTION = 'android.intent.action.SHOW_ALARMS';
+
+import {
+  getNextNativeAlarm,
+  openNativeAlarmClock,
+  setNativeAlarm,
+  setNativeTimer,
+} from './nativeAgent';
+
+const alarmStorage = createMMKV({ id: 'muse-alarms' });
+const RECENT_ALARMS_KEY = 'recent_alarms';
+
+type StoredAlarmEntry = {
+  mode: 'alarm' | 'timer';
+  hour?: number;
+  minute?: number;
+  durationSec?: number;
+  label: string;
+  createdAt: string;
+};
+
+function recordLocalAlarm(entry: StoredAlarmEntry): void {
+  try {
+    const raw = alarmStorage.getString(RECENT_ALARMS_KEY);
+    const list = raw ? (JSON.parse(raw) as StoredAlarmEntry[]) : [];
+    const next = [entry, ...(Array.isArray(list) ? list : [])].slice(0, 12);
+    alarmStorage.set(RECENT_ALARMS_KEY, JSON.stringify(next));
+  } catch {
+    // Non-fatal.
+  }
+}
+
+function readLocalAlarms(): StoredAlarmEntry[] {
+  try {
+    const raw = alarmStorage.getString(RECENT_ALARMS_KEY);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(parsed) ? (parsed as StoredAlarmEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
 
 export type CalendarEventSummary = {
   id: string;
@@ -17,18 +54,16 @@ export type CalendarEventSummary = {
 
 async function ensureCalendarPermission(): Promise<boolean> {
   if (Platform.OS === 'web') return false;
-  const { status } = await Calendar.requestCalendarPermissionsAsync();
+  const { status } = await Calendar.requestCalendarPermissions();
   return status === 'granted';
 }
 
-async function defaultCalendarId(): Promise<string | null> {
-  const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
-  // Prefer a calendar marked as default, else the first writable one.
+async function defaultCalendar(): Promise<Calendar.ExpoCalendar | null> {
+  const calendars = await Calendar.getCalendars(Calendar.EntityTypes.EVENT);
   const writable = calendars.filter(
     (calendar) => calendar.allowsModifications && calendar.source?.name !== 'Birthdays',
   );
-  const preferred = writable.find((calendar) => calendar.isPrimary) ?? writable[0];
-  return preferred?.id ?? null;
+  return writable.find((calendar) => calendar.isPrimary) ?? writable[0] ?? null;
 }
 
 export async function calendarListEvents(input: {
@@ -40,12 +75,12 @@ export async function calendarListEvents(input: {
   }
   const start = new Date(input.startDateIso);
   const end = new Date(input.endDateIso);
-  const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
+  const calendars = await Calendar.getCalendars(Calendar.EntityTypes.EVENT);
   const events: CalendarEventSummary[] = [];
 
   for (const calendar of calendars) {
     try {
-      const found = await Calendar.getEventsAsync([calendar.id], start, end);
+      const found = await calendar.listEvents(start, end);
       for (const event of found) {
         events.push({
           id: event.id,
@@ -105,13 +140,14 @@ export async function calendarUpsertEvent(input: {
 
   try {
     if (input.eventId) {
-      await Calendar.updateEventAsync(input.eventId, base);
+      const existing = await Calendar.ExpoCalendarEvent.get(input.eventId);
+      await existing.update(base);
       return { ok: true, eventId: input.eventId };
     }
-    const calendarId = await defaultCalendarId();
-    if (!calendarId) return { ok: false, error: '设备上没有可写入的日历' };
-    const eventId = await Calendar.createEventAsync(calendarId, base);
-    return { ok: true, eventId };
+    const calendar = await defaultCalendar();
+    if (!calendar) return { ok: false, error: '设备上没有可写入的日历' };
+    const created = await calendar.createEvent(base);
+    return { ok: true, eventId: created.id };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : '日历写入失败' };
   }
@@ -124,7 +160,8 @@ export async function calendarDeleteEvent(input: {
     return { ok: false, error: '日历权限未授权' };
   }
   try {
-    await Calendar.deleteEventAsync(input.eventId);
+    const existing = await Calendar.ExpoCalendarEvent.get(input.eventId);
+    await existing.delete();
     return { ok: true };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : '删除失败' };
@@ -132,8 +169,8 @@ export async function calendarDeleteEvent(input: {
 }
 
 /**
- * Sets a system alarm or timer through Android's AlarmClock intent so it rings
- * through Do Not Disturb, unlike an in-app notification.
+ * Sets a system alarm or timer through Android's AlarmClock intent via our
+ * native Kotlin helper (never blocks on `startActivityForResult`).
  */
 export async function setAlarmOrTimer(input: {
   mode: 'alarm' | 'timer';
@@ -141,42 +178,95 @@ export async function setAlarmOrTimer(input: {
   minute?: number;
   durationSec?: number;
   label: string;
-}): Promise<{ ok: boolean; error?: string }> {
+  skipUi?: boolean;
+}): Promise<{ ok: boolean; message?: string; error?: string }> {
   if (Platform.OS !== 'android') {
     return { ok: false, error: '系统闹钟仅支持 Android' };
   }
-  try {
-    if (input.mode === 'alarm') {
-      await IntentLauncher.startActivityAsync(ALARM_SET_ACTION, {
-        extra: {
-          'android.intent.extra.alarm.HOUR': input.hour ?? 7,
-          'android.intent.extra.alarm.MINUTES': input.minute ?? 0,
-          'android.intent.extra.alarm.MESSAGE': input.label,
-          'android.intent.extra.alarm.SKIP_UI': true,
-        },
-      });
-    } else {
-      await IntentLauncher.startActivityAsync(TIMER_SET_ACTION, {
-        extra: {
-          'android.intent.extra.alarm.LENGTH': input.durationSec ?? 60,
-          'android.intent.extra.alarm.MESSAGE': input.label,
-          'android.intent.extra.alarm.SKIP_UI': true,
-        },
+  const label = input.label?.trim() || 'Muse 提醒';
+  const skipUi = input.skipUi ?? true;
+  if (input.mode === 'timer') {
+    const durationSec = Math.max(1, Math.round(Number(input.durationSec ?? 60)));
+    const res = await setNativeTimer(durationSec, label, skipUi);
+    if (res.ok) {
+      recordLocalAlarm({
+        mode: 'timer',
+        durationSec,
+        label,
+        createdAt: new Date().toISOString(),
       });
     }
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : '设置闹钟失败' };
+    return { ok: res.ok, message: res.message, error: res.ok ? undefined : res.message };
   }
+
+  const hour = Math.min(23, Math.max(0, Math.round(Number(input.hour ?? 7))));
+  const minute = Math.min(59, Math.max(0, Math.round(Number(input.minute ?? 0))));
+  const res = await setNativeAlarm(hour, minute, label, skipUi);
+  if (res.ok) {
+    recordLocalAlarm({
+      mode: 'alarm',
+      hour,
+      minute,
+      label,
+      createdAt: new Date().toISOString(),
+    });
+  }
+  return { ok: res.ok, message: res.message, error: res.ok ? undefined : res.message };
+}
+
+export async function getAlarmsSummary(): Promise<{
+  ok: boolean;
+  message: string;
+  data: Record<string, unknown>;
+}> {
+  if (Platform.OS !== 'android') {
+    return { ok: false, message: '系统闹钟查询仅支持 Android', data: {} };
+  }
+  const next = await getNextNativeAlarm();
+  const recent = readLocalAlarms();
+  const lines: string[] = [];
+
+  if (next.ok && next.hasAlarm && next.triggerTimeIso) {
+    const dt = new Date(next.triggerTimeIso);
+    const localLabel = Number.isNaN(dt.getTime())
+      ? next.triggerTimeIso
+      : dt.toLocaleString('zh-CN', {
+          month: 'numeric',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        });
+    lines.push(`下一次系统闹钟：${localLabel}${next.sourcePackage ? `（来源 ${next.sourcePackage}）` : ''}`);
+  } else if (next.ok) {
+    lines.push('当前系统未排期即将响铃的闹钟');
+  } else {
+    lines.push(next.message ?? '未能读取系统下一次闹钟');
+  }
+
+  if (recent.length > 0) {
+    const recentDesc = recent
+      .slice(0, 5)
+      .map((item) =>
+        item.mode === 'timer'
+          ? `倒计时 ${item.durationSec ?? 60}秒（${item.label}）`
+          : `${String(item.hour ?? 0).padStart(2, '0')}:${String(item.minute ?? 0).padStart(2, '0')}（${item.label}）`,
+      )
+      .join('、');
+    lines.push(`Muse 最近设置记录：${recentDesc}`);
+  }
+  lines.push('注：Android 系统安全限制仅向第三方暴露最近一次即将触发的系统闹钟，完整历史闹钟清单需在系统时钟 App 内查看。');
+
+  return {
+    ok: next.ok,
+    message: lines.join('\n'),
+    data: { nextAlarm: next, recentMuseAlarms: recent },
+  };
 }
 
 export async function openAlarmList(): Promise<void> {
   if (Platform.OS !== 'android') return;
-  try {
-    await IntentLauncher.startActivityAsync(SHOW_ALARMS_ACTION);
-  } catch {
-    // Best effort.
-  }
+  await openNativeAlarmClock().catch(() => undefined);
 }
 
 export type ContactMatch = {

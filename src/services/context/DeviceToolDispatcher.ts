@@ -9,23 +9,25 @@ import {
   calendarListEvents,
   calendarUpsertEvent,
   findConflicts,
+  getAlarmsSummary,
   setAlarmOrTimer,
   searchContact,
 } from '@/src/services/device/calendarTools';
 import {
+  getAccessibilityState,
   getUsageSummary,
-  hasAccessibilityEnabled,
-  hasHealthConnectPermissions,
   hasNotificationAccess,
   hasUsageAccess,
+  isForegroundServiceRunning,
   listInstalledApps,
   placeCall,
   readCallLog,
-  readHealthConnect,
   readRecentScreenshotText,
+  readUiTree,
   replyToNotification,
   runPhoneUseActions,
   sendSms,
+  startDeviceChannelService,
 } from '@/src/services/device/nativeAgent';
 import {
   describeDeviceStatus,
@@ -36,6 +38,7 @@ import {
   readCurrentCityDetailed,
   readDeviceStatus,
   readHealthSummary,
+  syncHealthSnapshot,
 } from '@/src/services/device/liveSensors';
 import { scheduleLocalReminder, speakBriefing } from '@/src/services/device/deviceActions';
 import { promptPermission } from '@/src/services/context/permissionPrompts';
@@ -137,50 +140,48 @@ export async function dispatchDeviceTool(
       return { ok: true, message: await diagnoseLocation() };
     }
     case 'device.read_health_summary': {
-      // Health Connect first: it is live and covers steps/HRV as well as the
-      // sleep data the snapshot may carry. HealthKit does not exist on Android.
-      const reading = await readHealthConnect();
-      const live: string[] = [];
-      if (reading.stepsToday !== null) live.push(`今日步数 ${reading.stepsToday}`);
-      if (reading.hrvMs !== null) live.push(`HRV ${Math.round(reading.hrvMs)}ms`);
-      if (reading.sleepHours !== null) live.push(`睡眠 ${reading.sleepHours} 小时`);
-      if (reading.restingHeartRate !== null) live.push(`静息心率 ${reading.restingHeartRate}`);
-      if (live.length > 0) return { ok: true, message: live.join(' · ') };
+      const synced = await syncHealthSnapshot();
+      if (synced.updated) {
+        const parts: string[] = [];
+        if (synced.stepsToday !== undefined) parts.push(`今日步数 ${synced.stepsToday}`);
+        if (synced.distanceKm !== undefined) parts.push(`约 ${synced.distanceKm} km`);
+        if (synced.activeCaloriesKcal !== undefined) parts.push(`活动消耗约 ${synced.activeCaloriesKcal} kcal`);
+        if (synced.currentActivity) {
+          const actLabel =
+            synced.currentActivity === 'running'
+              ? '跑步中'
+              : synced.currentActivity === 'walking'
+                ? '步行中'
+                : '静止';
+          parts.push(`当前状态 ${actLabel}`);
+        }
+        if (synced.sedentaryMinutes !== undefined) parts.push(`久坐 ${synced.sedentaryMinutes} 分钟`);
+        if (synced.restingHeartRate !== undefined) parts.push(`心率 ${synced.restingHeartRate} bpm`);
+        return {
+          ok: true,
+          message: parts.join(' · '),
+          data: synced as unknown as Record<string, unknown>,
+        };
+      }
 
       const health = readHealthSummary();
       if (!health.unavailable) {
         const parts: string[] = [];
-        if (health.sleepHours !== undefined) parts.push(`睡眠 ${health.sleepHours} 小时`);
-        if (health.hrvMs !== undefined) parts.push(`HRV ${health.hrvMs}ms`);
-        if (health.restingHeartRate !== undefined) parts.push(`静息心率 ${health.restingHeartRate}`);
         if (health.stepsToday !== undefined) parts.push(`今日步数 ${health.stepsToday}`);
+        if (health.restingHeartRate !== undefined) parts.push(`心率 ${health.restingHeartRate} bpm`);
+        if (health.sleepHours !== undefined) parts.push(`睡眠 ${health.sleepHours} 小时`);
         return { ok: true, message: parts.join(' · ') };
       }
 
-      if (!reading.available) {
-        return {
-          ok: false,
-          message:
-            '本机没有可用的 Health Connect 数据源。Health Connect 是 Android 16 系统能力；若已停用，请在系统设置中重新启用后重试。',
-        };
-      }
-      const granted = await hasHealthConnectPermissions();
-      if (!granted) {
-        promptPermission({
-          permission: 'health',
-          title: '健康数据',
-          reason: '开启 Health Connect 后，我可以结合睡眠、步数与 HRV 调整提醒强度。',
-          retry: { tool: 'device.read_health_summary', args: {} },
-        });
-        return {
-          ok: false,
-          message:
-            '需要 Health Connect 授权：请在「健康数据」页允许 Muse 读取睡眠、静息心率、步数与 HRV，然后重试。',
-        };
-      }
+      promptPermission({
+        permission: 'motion',
+        title: '运动与健康数据',
+        reason: '开启系统「健身运动」权限后，我可直接读取手机硬件计步器与活动健康数据（无需 Health Connect）。',
+        retry: { tool: 'device.read_health_summary', args: {} },
+      });
       return {
         ok: false,
-        message: 'Health Connect 已授权，但最近 24 小时没有可读的睡眠、心率或步数记录。',
+        message: '需要「运动与健康数据」系统权限：请在对话里的权限卡中开启后重试。',
       };
     }
     case 'device.schedule_local_reminder': {
@@ -263,7 +264,7 @@ export async function dispatchDeviceTool(
 
     // --- L1: system calendar, alarms, contacts ---
     case 'device.calendar_list_events': {
-      const permission = await Calendar.getCalendarPermissionsAsync();
+      const permission = await Calendar.getCalendarPermissions();
       if (!permission.granted) {
         promptPermission({
           permission: 'calendar',
@@ -289,7 +290,7 @@ export async function dispatchDeviceTool(
       };
     }
     case 'device.calendar_upsert_event': {
-      const permission = await Calendar.getCalendarPermissionsAsync();
+      const permission = await Calendar.getCalendarPermissions();
       if (!permission.granted) {
         promptPermission({
           permission: 'calendar',
@@ -320,7 +321,7 @@ export async function dispatchDeviceTool(
       if (!call.requiresUserConfirm) {
         return { ok: false, message: '删除日程需要用户在审批卡中确认' };
       }
-      const permission = await Calendar.getCalendarPermissionsAsync();
+      const permission = await Calendar.getCalendarPermissions();
       if (!permission.granted) {
         promptPermission({
           permission: 'calendar',
@@ -339,8 +340,15 @@ export async function dispatchDeviceTool(
         minute: call.args.minute as number | undefined,
         durationSec: call.args.durationSec as number | undefined,
         label: String(call.args.label ?? 'Muse 提醒'),
+        skipUi: typeof call.args.skipUi === 'boolean' ? call.args.skipUi : true,
       });
-      return { ok: result.ok, message: result.ok ? '系统闹钟已设置' : result.error ?? '设置失败' };
+      return {
+        ok: result.ok,
+        message: result.ok ? result.message ?? '系统闹钟已设置' : result.error ?? '设置失败',
+      };
+    }
+    case 'device.get_alarms': {
+      return getAlarmsSummary();
     }
     case 'device.search_contact': {
       const result = await searchContact(String(call.args.query ?? ''));
@@ -521,26 +529,73 @@ export async function dispatchDeviceTool(
     }
 
     // --- L3: accessibility phone-use automation ---
+    case 'device.read_ui_tree': {
+      const a11y = await getAccessibilityState();
+      if (!a11y.serviceConnected) {
+        if (!a11y.settingsEnabled) {
+          promptPermission({
+            permission: 'accessibility',
+            title: '无障碍服务',
+            reason: '开启无障碍服务后，我才能查看当前屏幕控件并代你操作。',
+          });
+          return { ok: false, message: '无障碍服务未开启：请在对话里的权限卡中开启。' };
+        }
+        return {
+          ok: false,
+          message:
+            '系统无障碍开关已开但后台服务实例未连接（可能被系统省电策略回收），请在「手机系统设置 → 无障碍 → Muse 自动化」中关闭后重新打开一次。',
+        };
+      }
+      const tree = await readUiTree();
+      if (!tree) {
+        return {
+          ok: false,
+          message: '当前界面无法读取（可能是系统设置/安全敏感页面受保护，或窗口尚未就绪）。',
+        };
+      }
+      return {
+        ok: true,
+        message: `当前前台应用 ${tree.packageName}（共 ${tree.nodes.length} 个可交互/可读节点）`,
+        data: tree as unknown as Record<string, unknown>,
+      };
+    }
     case 'device.android_phone_use': {
       const actions = call.args.actions;
       if (!Array.isArray(actions) || actions.length === 0) {
         return { ok: false, message: '缺少 actions 动作列表' };
       }
-      if (!(await hasAccessibilityEnabled())) {
-        promptPermission({
-          permission: 'accessibility',
-          title: '无障碍服务',
-          reason: '开启后我才能跨 App 代你点击、填写并完成真正的操作。',
-        });
-        return { ok: false, message: '需要无障碍服务：请在对话里的权限卡中开启。' };
+      const a11y = await getAccessibilityState();
+      if (!a11y.serviceConnected) {
+        if (!a11y.settingsEnabled) {
+          promptPermission({
+            permission: 'accessibility',
+            title: '无障碍服务',
+            reason: '开启后我才能跨 App 代你点击、填写并完成真正的操作。',
+          });
+          return { ok: false, message: '需要无障碍服务：请在对话里的权限卡中开启。' };
+        }
+        return {
+          ok: false,
+          message:
+            '无障碍开关已开但服务未连接（被系统省电回收），请在系统「无障碍 → Muse 自动化」中重新开关一次即可恢复。',
+        };
+      }
+      // Keep WS alive when driving another app into the foreground.
+      if (!(await isForegroundServiceRunning())) {
+        await startDeviceChannelService().catch(() => false);
       }
       const result = await runPhoneUseActions(actions);
       if (!result.ok) {
-        return { ok: false, message: result.error ?? `执行中断（已完成 ${result.steps} 步）` };
+        return {
+          ok: false,
+          message: result.error ?? `执行中断（已完成 ${result.steps} 步）`,
+          ...(result.afterScreen ? { data: { afterScreen: result.afterScreen } } : {}),
+        };
       }
       return {
         ok: true,
         message: `已完成 ${result.steps} 步无障碍操作`,
+        ...(result.afterScreen ? { data: { afterScreen: result.afterScreen } } : {}),
       };
     }
     case 'device.android_permission_status': {
@@ -551,14 +606,6 @@ export async function dispatchDeviceTool(
           : summary.location === 'foreground'
             ? '仅使用时'
             : '未授权';
-      const healthLabel =
-        summary.health === 'granted'
-          ? '开'
-          : summary.health === 'partial'
-            ? '部分'
-            : summary.health === 'unavailable'
-              ? '不支持'
-              : '关';
       const photoLabel =
         summary.photos === 'granted' ? '开' : summary.photos === 'limited' ? '仅所选' : '关';
       return {
@@ -568,8 +615,7 @@ export async function dispatchDeviceTool(
           ` · 定位 ${locLabel}` +
           ` · 电池白名单 ${summary.batteryExempt ? '开' : '关'}` +
           ` · 日历 ${summary.calendar ? '开' : '关'}` +
-          ` · 运动 ${summary.motion ? '开' : '关'}` +
-          ` · 健康 ${healthLabel}` +
+          ` · 运动健康 ${summary.motion ? '开' : '关'}` +
           ` · 通讯录 ${summary.contacts ? '开' : '关'}` +
           ` · 麦克风 ${summary.microphone ? '开' : '关'}` +
           ` · 相机 ${summary.camera ? '开' : '关'}` +

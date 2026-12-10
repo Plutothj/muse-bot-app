@@ -1,5 +1,4 @@
 import type { UIMessage } from 'ai';
-import { useRecyclingState } from '@shopify/flash-list';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -714,14 +713,10 @@ const PlainText = memo(function PlainText({
 const MAX_VISIBLE_TOOL_STEPS = 6;
 
 function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatColorScheme }) {
-  // FlashList reuses a tool cell for a different message. Keeping ordinary
-  // local state here carried an expanded (potentially very tall) step list
-  // into the next pill. Recycling state resets by message identity and tells
-  // the list to recalculate positions when either toggle changes its height.
-  const [expanded, setExpanded] = useRecyclingState(false, [message.id]);
+  const [expanded, setExpanded] = useState(false);
   // A long retry run (the agent can log dozens of attempts) must not push the
   // reply off screen just because the user tapped the pill once.
-  const [showAllSteps, setShowAllSteps] = useRecyclingState(false, [message.id]);
+  const [showAllSteps, setShowAllSteps] = useState(false);
   const steps = message.toolSteps ?? [];
   const running = steps.some((step) => step.status === 'running');
   const failedSteps = steps.filter((step) => step.status === 'error').length;
@@ -892,10 +887,7 @@ function approveVerb(approval: ApprovalPayload): string {
 function ApprovalCard({ approval, palette }: { approval: ApprovalPayload; palette: FlatColorScheme }) {
   const setApprovalStatus = useMuseStore((s) => s.setApprovalStatus);
   const setApprovalScope = useMuseStore((s) => s.setApprovalScope);
-  const [submitting, setSubmitting] = useRecyclingState<'approve' | 'reject' | null>(
-    null,
-    [approval.approvalId],
-  );
+  const [submitting, setSubmitting] = useState<'approve' | 'reject' | null>(null);
   const resolved = approval.status !== 'pending';
   // If a failed network resolve reverted the card back to `pending`, clear the
   // local button lock so the user can retry cleanly.
@@ -1344,7 +1336,7 @@ function ProactiveBubble({
   );
 }
 
-export function TranscriptRow({
+export const TranscriptRow = memo(function TranscriptRow({
   item,
   palette,
   actions,
@@ -1472,7 +1464,7 @@ export function TranscriptRow({
       ) : null}
     </AgentRow>
   );
-}
+});
 
 const styles = StyleSheet.create({
   agentRow: { marginBottom: 6, paddingHorizontal: 20, alignItems: 'flex-start' },

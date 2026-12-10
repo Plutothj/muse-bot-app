@@ -13,6 +13,7 @@ import { requestRecordingPermissionsAsync } from 'expo-audio';
 
 type NativeAgent = {
   hasNotificationAccess?: () => Promise<boolean>;
+  getNotificationListenerState?: () => Promise<NotificationListenerState>;
   listReplyableNotifications?: () => Promise<
     Array<{ key: string; sender: string; app: string; preview: string; canReply: boolean }>
   >;
@@ -25,12 +26,20 @@ type NativeAgent = {
     Array<{ packageName: string; label: string; minutes: number }>
   >;
   hasAccessibilityEnabled?: () => Promise<boolean>;
+  getAccessibilityState?: () => Promise<AccessibilityState>;
   readUiTree?: () => Promise<{ packageName: string; screenHash: string; nodes: unknown[] } | null>;
-  runPhoneUseActions?: (actions: unknown[]) => Promise<{ ok: boolean; steps: number }>;
+  runPhoneUseActions?: (actions: unknown[]) => Promise<{
+    ok: boolean;
+    steps: number;
+    reason?: string;
+    afterScreen?: { packageName: string; screenHash: string; nodes: unknown[] } | null;
+  }>;
   stopPhoneUse?: () => Promise<void>;
-  readSleepHours?: () => Promise<number | null>;
-  readRestingHeartRate?: () => Promise<number | null>;
-  healthConnectPermissions?: () => Promise<string[]>;
+  setAlarm?: (hour: number, minute: number, label?: string | null, skipUi?: boolean) => Promise<NativeAlarmResult>;
+  setTimer?: (durationSec: number, label?: string | null, skipUi?: boolean) => Promise<NativeAlarmResult>;
+  getNextAlarm?: () => Promise<NextNativeAlarm>;
+  openAlarmClock?: () => Promise<{ ok: boolean; message?: string }>;
+  sampleHeartRate?: () => Promise<{ ok: boolean; bpm?: number; reason?: string }>;
   isAssistantRoleHeld?: () => Promise<boolean>;
   requestAssistantRole?: () => Promise<boolean>;
   hasWakeWordModel?: () => Promise<boolean>;
@@ -60,9 +69,8 @@ type NativeAgent = {
   startForegroundService?: (title?: string, text?: string) => Promise<boolean>;
   stopForegroundService?: () => Promise<boolean>;
   isForegroundServiceRunning?: () => Promise<boolean>;
-  getHealthConnectStatus?: () => Promise<HealthConnectStatus>;
   hasPhotoAccess?: () => Promise<{ granted: boolean; limited: boolean }>;
-  shouldShowPermissionRationale?: (permission: string) => Promise<boolean>;
+  shouldShowPermissionRationale?: (permission: string) => Promise<boolean | null>;
   restartCallStateObserver?: () => Promise<boolean>;
   getLocationProvidersState?: () => Promise<NativeLocationProvidersState>;
   getNativeLastKnownLocation?: (maxAgeMs?: number) => Promise<NativeLocationFix | null>;
@@ -111,14 +119,37 @@ export type NativeLocationProvidersState = {
   watching: boolean;
 };
 
-export type HealthConnectStatus = {
-  available: boolean;
-  status: 'granted' | 'partial' | 'denied' | 'unavailable' | 'update_required';
-  granted: string[];
-  required: string[];
-  missing: string[];
-  hasAll: boolean;
-  hasAny: boolean;
+export type AccessibilityState = {
+  settingsEnabled: boolean;
+  serviceConnected: boolean;
+  activePackage?: string | null;
+};
+
+export type NotificationListenerState = {
+  settingsEnabled: boolean;
+  serviceBound: boolean;
+  recentCount: number;
+  replyableCount: number;
+  latestApp?: string | null;
+  latestPostedAt?: number | null;
+};
+
+export type NativeAlarmResult = {
+  ok: boolean;
+  hour?: number;
+  minute?: number;
+  durationSec?: number;
+  label?: string;
+  message?: string;
+};
+
+export type NextNativeAlarm = {
+  ok: boolean;
+  hasAlarm: boolean;
+  triggerTimeMs?: number;
+  triggerTimeIso?: string;
+  sourcePackage?: string | null;
+  message?: string;
 };
 
 function loadNativeAgent(): NativeAgent | null {
@@ -151,6 +182,19 @@ export async function hasNotificationAccess(): Promise<boolean> {
     return await agent.hasNotificationAccess();
   } catch {
     return false;
+  }
+}
+
+export async function getNotificationListenerState(): Promise<NotificationListenerState> {
+  const agent = loadNativeAgent();
+  if (!agent?.getNotificationListenerState) {
+    const enabled = await hasNotificationAccess();
+    return { settingsEnabled: enabled, serviceBound: enabled, recentCount: 0, replyableCount: 0 };
+  }
+  try {
+    return await agent.getNotificationListenerState();
+  } catch {
+    return { settingsEnabled: false, serviceBound: false, recentCount: 0, replyableCount: 0 };
   }
 }
 
@@ -237,6 +281,19 @@ export async function hasAccessibilityEnabled(): Promise<boolean> {
   }
 }
 
+export async function getAccessibilityState(): Promise<AccessibilityState> {
+  const agent = loadNativeAgent();
+  if (!agent?.getAccessibilityState) {
+    const enabled = await hasAccessibilityEnabled();
+    return { settingsEnabled: enabled, serviceConnected: enabled, activePackage: null };
+  }
+  try {
+    return await agent.getAccessibilityState();
+  } catch {
+    return { settingsEnabled: false, serviceConnected: false, activePackage: null };
+  }
+}
+
 export async function readUiTree() {
   const agent = loadNativeAgent();
   if (!agent?.readUiTree) return null;
@@ -247,16 +304,83 @@ export async function readUiTree() {
   }
 }
 
-export async function runPhoneUseActions(actions: unknown[]) {
+export async function runPhoneUseActions(actions: unknown[]): Promise<{
+  ok: boolean;
+  steps: number;
+  error?: string;
+  afterScreen?: { packageName: string; screenHash: string; nodes: unknown[] } | null;
+}> {
   const agent = loadNativeAgent();
   if (!agent?.runPhoneUseActions) {
     return { ok: false, steps: 0, error: '无障碍引擎需要 Android 原生模块' };
   }
   try {
     const result = await agent.runPhoneUseActions(actions);
-    return { ...result, error: undefined };
+    return {
+      ok: Boolean(result.ok),
+      steps: Number(result.steps ?? 0),
+      error: result.ok ? undefined : result.reason ?? `执行中断（已完成 ${result.steps ?? 0} 步）`,
+      afterScreen: result.afterScreen ?? null,
+    };
   } catch (error) {
     return { ok: false, steps: 0, error: error instanceof Error ? error.message : '执行失败' };
+  }
+}
+
+export async function setNativeAlarm(
+  hour: number,
+  minute: number,
+  label?: string,
+  skipUi = true,
+): Promise<NativeAlarmResult> {
+  const agent = loadNativeAgent();
+  if (!agent?.setAlarm) {
+    return { ok: false, message: '系统闹钟需要 Android 原生模块' };
+  }
+  try {
+    return await agent.setAlarm(hour, minute, label ?? null, skipUi);
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : '设置系统闹钟失败' };
+  }
+}
+
+export async function setNativeTimer(
+  durationSec: number,
+  label?: string,
+  skipUi = true,
+): Promise<NativeAlarmResult> {
+  const agent = loadNativeAgent();
+  if (!agent?.setTimer) {
+    return { ok: false, message: '倒计时需要 Android 原生模块' };
+  }
+  try {
+    return await agent.setTimer(durationSec, label ?? null, skipUi);
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : '设置倒计时失败' };
+  }
+}
+
+export async function getNextNativeAlarm(): Promise<NextNativeAlarm> {
+  const agent = loadNativeAgent();
+  if (!agent?.getNextAlarm) {
+    return { ok: false, hasAlarm: false, message: '读取系统闹钟需要 Android 原生模块' };
+  }
+  try {
+    return await agent.getNextAlarm();
+  } catch (error) {
+    return { ok: false, hasAlarm: false, message: error instanceof Error ? error.message : '读取失败' };
+  }
+}
+
+export async function openNativeAlarmClock(): Promise<{ ok: boolean; message?: string }> {
+  const agent = loadNativeAgent();
+  if (!agent?.openAlarmClock) {
+    return { ok: false, message: '打开系统时钟需要 Android 原生模块' };
+  }
+  try {
+    return await agent.openAlarmClock();
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : '打开失败' };
   }
 }
 
@@ -286,6 +410,16 @@ export async function stopDeviceChannelService(): Promise<void> {
     await agent?.stopForegroundService?.();
   } catch {
     // Stopping is best-effort.
+  }
+}
+
+export async function isForegroundServiceRunning(): Promise<boolean> {
+  const agent = loadNativeAgent();
+  if (!agent?.isForegroundServiceRunning) return false;
+  try {
+    return await agent.isForegroundServiceRunning();
+  } catch {
+    return false;
   }
 }
 
@@ -495,85 +629,6 @@ export async function isIgnoringBatteryOptimizations(): Promise<boolean> {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Health Connect
-// ---------------------------------------------------------------------------
-
-export type HealthReading = {
-  available: boolean;
-  permitted: boolean;
-  sleepHours: number | null;
-  restingHeartRate: number | null;
-  stepsToday: number | null;
-  hrvMs: number | null;
-};
-
-/** Whether Muse already holds the Health Connect read scopes. */
-export async function hasHealthConnectPermissions(): Promise<boolean> {
-  const agent = loadNativeAgent();
-  if (!agent) return false;
-  try {
-    const fn = (agent as { hasHealthConnectPermissions?: () => Promise<boolean> })
-      .hasHealthConnectPermissions;
-    return fn ? await fn() : false;
-  } catch {
-    return false;
-  }
-}
-
-/** Detailed Health Connect availability and scope breakdown. */
-export async function getHealthConnectStatus(): Promise<HealthConnectStatus> {
-  const agent = loadNativeAgent();
-  if (!agent) {
-    return {
-      available: false,
-      status: 'unavailable',
-      granted: [],
-      required: [],
-      missing: [],
-      hasAll: false,
-      hasAny: false,
-    };
-  }
-  try {
-    if (typeof agent.getHealthConnectStatus === 'function') {
-      return await agent.getHealthConnectStatus();
-    }
-    const available = await isHealthConnectAvailable();
-    if (!available) {
-      return {
-        available: false,
-        status: 'unavailable',
-        granted: [],
-        required: [],
-        missing: [],
-        hasAll: false,
-        hasAny: false,
-      };
-    }
-    const granted = await hasHealthConnectPermissions();
-    return {
-      available: true,
-      status: granted ? 'granted' : 'denied',
-      granted: [],
-      required: [],
-      missing: [],
-      hasAll: granted,
-      hasAny: granted,
-    };
-  } catch {
-    return {
-      available: false,
-      status: 'unavailable',
-      granted: [],
-      required: [],
-      missing: [],
-      hasAll: false,
-      hasAny: false,
-    };
-  }
-}
-
 /** Photo / screenshot read access, including Android 14+ partial access. */
 export async function hasPhotoAccess(): Promise<{ granted: boolean; limited: boolean } | null> {
   const agent = loadNativeAgent();
@@ -585,13 +640,13 @@ export async function hasPhotoAccess(): Promise<{ granted: boolean; limited: boo
   }
 }
 
-export async function shouldShowPermissionRationale(permission: string): Promise<boolean> {
+export async function shouldShowPermissionRationale(permission: string): Promise<boolean | null> {
   const agent = loadNativeAgent();
-  if (!agent?.shouldShowPermissionRationale) return false;
+  if (!agent?.shouldShowPermissionRationale) return null;
   try {
     return await agent.shouldShowPermissionRationale(permission);
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -688,76 +743,6 @@ export function subscribeNativeLocationUpdates(
     return () => subscription.remove();
   } catch {
     return () => undefined;
-  }
-}
-
-/** Opens Health Connect's permission screen; resolves false when unavailable. */
-export async function requestHealthConnectPermissions(): Promise<boolean> {
-  const agent = loadNativeAgent();
-  if (!agent) return false;
-  try {
-    // `requestHealthPermissions` is not in the typed surface yet; the call is
-    // guarded so an older native build simply reports false.
-    const fn = (agent as { requestHealthPermissions?: () => Promise<boolean> })
-      .requestHealthPermissions;
-    return fn ? await fn() : false;
-  } catch {
-    return false;
-  }
-}
-
-export async function isHealthConnectAvailable(): Promise<boolean> {
-  const agent = loadNativeAgent();
-  if (!agent) return false;
-  // `isHealthConnectAvailable` is not on the typed surface yet; the presence of
-  // the read function is the same signal at runtime.
-  return typeof (agent as { isHealthConnectAvailable?: unknown }).isHealthConnectAvailable === 'function'
-    ? Boolean(await (agent as { isHealthConnectAvailable: () => Promise<boolean> }).isHealthConnectAvailable())
-    : typeof agent.readSleepHours === 'function';
-}
-
-/** One pass over Health Connect; null fields mean "not reported". */
-export async function readHealthConnect(): Promise<HealthReading> {
-  const agent = loadNativeAgent();
-  if (!agent?.readSleepHours) {
-    return {
-      available: false,
-      permitted: false,
-      sleepHours: null,
-      restingHeartRate: null,
-      stepsToday: null,
-      hrvMs: null,
-    };
-  }
-  try {
-    const stepsReader = (agent as { readStepsToday?: () => Promise<number | null> }).readStepsToday;
-    const hrvReader = (agent as { readHrv?: () => Promise<number | null> }).readHrv;
-    const [status, sleepHours, restingHeartRate, stepsToday, hrvMs] = await Promise.all([
-      getHealthConnectStatus(),
-      agent.readSleepHours(),
-      agent.readRestingHeartRate?.() ?? Promise.resolve(null),
-      // Optional: an older native build without these methods simply reports
-      // null instead of failing the whole reading.
-      stepsReader ? stepsReader() : Promise.resolve(null),
-      hrvReader ? hrvReader() : Promise.resolve(null),
-    ]);
-    return {
-      available: status.available,
-      permitted: status.hasAny || sleepHours !== null || restingHeartRate !== null || stepsToday !== null || hrvMs !== null,
-      sleepHours,
-      restingHeartRate,
-      stepsToday,
-      hrvMs,
-    };
-  } catch {
-    return {
-      available: false,
-      permitted: false,
-      sleepHours: null,
-      restingHeartRate: null,
-      stepsToday: null,
-      hrvMs: null,
-    };
   }
 }
 
@@ -895,7 +880,9 @@ export type NativeMotionSnapshot = {
   hasStepCounter: boolean;
   hasSignificantMotion: boolean;
   hasAccelerometer: boolean;
+  hasHeartRateSensor?: boolean;
   permissionGranted: boolean;
+  bodySensorsGranted?: boolean;
   monitoring: boolean;
   totalStepsSinceBoot: number | null;
   uptimeMs: number;
@@ -985,6 +972,16 @@ export async function sampleForegroundPosture(): Promise<ForegroundPostureSample
     return await agent.sampleForegroundPosture();
   } catch {
     return { ok: false, posture: 'unknown' };
+  }
+}
+
+export async function sampleHeartRate(): Promise<{ ok: boolean; bpm?: number; reason?: string }> {
+  const agent = loadNativeAgent();
+  if (!agent?.sampleHeartRate) return { ok: false, reason: 'unavailable' };
+  try {
+    return await agent.sampleHeartRate();
+  } catch {
+    return { ok: false, reason: 'error' };
   }
 }
 

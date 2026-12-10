@@ -119,12 +119,20 @@ export function useServerSpacesSync(enabled = true): void {
   // 2. Live pass: server truth wins, then flows back into the cache.
   useEffect(() => {
     if (!ideas.data) return;
+    const store = useMuseStore.getState();
+    if (!store.seenInitialized.ideas) {
+      store.markSpaceSeen('ideas', ideas.data.map((item) => item.id));
+    }
     useMuseStore.setState({ ideas: ideas.data });
     void writeSpace('ideas', ideas.data).catch(() => undefined);
   }, [ideas.data]);
 
   useEffect(() => {
     if (!goals.data) return;
+    const store = useMuseStore.getState();
+    if (!store.seenInitialized.goals) {
+      store.markSpaceSeen('goals', goals.data.map((item) => item.id));
+    }
     useMuseStore.setState({ goals: goals.data });
     void writeSpace('goals', goals.data).catch(() => undefined);
   }, [goals.data]);
@@ -137,12 +145,20 @@ export function useServerSpacesSync(enabled = true): void {
 
   useEffect(() => {
     if (!library.data) return;
+    const store = useMuseStore.getState();
+    if (!store.seenInitialized.library) {
+      store.markSpaceSeen('library', library.data.map((item) => item.id));
+    }
     useMuseStore.setState({ artifacts: library.data });
     void writeSpace('artifacts', library.data).catch(() => undefined);
   }, [library.data]);
 
   useEffect(() => {
     if (!workflows.data || workflows.isFetching || workflows.isError) return;
+    const store = useMuseStore.getState();
+    if (!store.seenInitialized.workflows) {
+      store.markSpaceSeen('workflows', workflows.data.map((item) => item.id));
+    }
     useMuseStore.setState({ workflows: workflows.data });
     void writeSpace('workflows', workflows.data).catch(() => undefined);
   }, [workflows.data, workflows.isFetching, workflows.isError]);

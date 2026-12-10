@@ -1,32 +1,39 @@
-import { BlurView } from 'expo-blur';
-import { MotiView } from 'moti';
+import {
+  Canvas,
+  Circle,
+  Group,
+  Oval,
+  RadialGradient,
+  RoundedRect,
+  Shadow,
+  vec,
+} from '@shopify/react-native-skia';
 import { useCallback, useEffect, useState } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
-import Animated, {
+import { Platform, StyleSheet, Text, useColorScheme, View } from 'react-native';
+import Reanimated, {
   Easing,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
+  withRepeat,
+  withSequence,
   withTiming,
 } from 'react-native-reanimated';
 
-import { MuseBall } from '@/src/components/museBall/MuseBall';
-import { useColorScheme } from '@/components/useColorScheme';
-import { MotionPresets } from '@/src/theme/motion';
-
 /**
- * Launch screen shown while the JS bundle boots.
+ * Apple-style launch overlay that masks hydration between the native Android 12
+ * splash screen and the mounted chat workspace.
  *
- * The orb is deliberately huge — 80% of the screen width — because a launch
- * screen has exactly one job: make the product's character the first thing you
- * see. A small orb floating in whitespace reads as a placeholder.
- *
- * It sits on a pale blue frosted panel rather than flat white, so the launch
- * state has depth instead of looking like an empty screen that is still loading.
+ * Uses a pure solid #FFFFFF / #000000 canvas (no BlurView / dimezisBlurView bitmap
+ * card and no flat pastel wash blobs) and renders a hardware-accelerated optical
+ * Skia orb matching assets/images/splash-icon.png so the transition feels crisp
+ * and seamless at any DPI.
  */
 
-/** Orb diameter as a fraction of screen width. */
-const ORB_WIDTH_RATIO = 0.8;
+const ORB_DIAMETER = 108;
+const ORB_RADIUS = ORB_DIAMETER / 2;
+const CANVAS_SIZE = 168;
+const CENTER = CANVAS_SIZE / 2;
 
 export function LaunchOverlay({
   visible,
@@ -37,136 +44,179 @@ export function LaunchOverlay({
 }) {
   const scheme = useColorScheme();
   const isDark = scheme === 'dark';
-  const [orbSize, setOrbSize] = useState(0);
   const [gone, setGone] = useState(false);
+
   const opacity = useSharedValue(1);
-  const orbScale = useSharedValue(0.9);
-
-  // Orb settles in rather than popping, so the first frame feels intentional.
-  useEffect(() => {
-    orbScale.value = withTiming(1, { duration: 480, easing: Easing.out(Easing.cubic) });
-  }, [orbScale]);
-
-  /** Runs on the JS thread once the fade animation finishes on the UI thread. */
-  const handleFaded = useCallback(() => setGone(true), []);
-
-  const fadeOut = useCallback(() => {
-    opacity.value = withTiming(0, { duration: 280, easing: Easing.out(Easing.quad) }, (done) => {
-      if (!done) return;
-      // The completion callback runs on the **UI thread**, so React state cannot
-      // be touched here — calling setState directly throws
-      // "Tried to synchronously call a Remote Function ... dispatchSetState on
-      // the UI Runtime" and leaves the app on a blank screen. Hop back first.
-      runOnJS(handleFaded)();
-    });
-  }, [opacity, handleFaded]);
+  const orbScale = useSharedValue(0.95);
+  const breath = useSharedValue(1);
 
   useEffect(() => {
-    if (!visible) fadeOut();
-  }, [visible, fadeOut]);
+    orbScale.value = withTiming(1, { duration: 420, easing: Easing.out(Easing.cubic) });
+    breath.value = withRepeat(
+      withSequence(
+        withTiming(1.022, { duration: 1500, easing: Easing.inOut(Easing.sin) }),
+        withTiming(1, { duration: 1500, easing: Easing.inOut(Easing.sin) }),
+      ),
+      -1,
+      true,
+    );
+  }, [breath, orbScale]);
 
-  useEffect(() => {
-    if (!gone) return;
+  const finishHide = useCallback(() => {
+    setGone(true);
     onHidden?.();
-  }, [gone, onHidden]);
+  }, [onHidden]);
 
-  const shellStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
-  const orbStyle = useAnimatedStyle(() => ({ transform: [{ scale: orbScale.value }] }));
+  useEffect(() => {
+    if (visible) {
+      setGone(false);
+      opacity.value = withTiming(1, { duration: 180 });
+      return;
+    }
+    opacity.value = withTiming(0, { duration: 260, easing: Easing.out(Easing.quad) }, (done) => {
+      if (done) {
+        runOnJS(finishHide)();
+      }
+    });
+  }, [finishHide, opacity, visible]);
 
-  if (gone) return null;
+  const containerStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+  }));
+
+  const heroStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: orbScale.value * breath.value }],
+  }));
+
+  if (gone && !visible) return null;
+
+  const bgColor = isDark ? '#000000' : '#FFFFFF';
+  const titleColor = isDark ? '#F5F5F7' : '#1D1D1F';
+  const subtitleColor = isDark ? 'rgba(245, 245, 247, 0.56)' : 'rgba(29, 29, 31, 0.52)';
+  const haloColor = isDark ? 'rgba(38, 132, 255, 0.34)' : 'rgba(26, 121, 245, 0.22)';
+  const rimColor = isDark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(255, 255, 255, 0.48)';
+
+  const eyeW = ORB_RADIUS * 0.145;
+  const eyeH = ORB_RADIUS * 0.31;
+  const eyeOffset = ORB_RADIUS * 0.23;
 
   return (
-    <Animated.View
+    <Reanimated.View
       pointerEvents={visible ? 'auto' : 'none'}
-      style={[
-        StyleSheet.absoluteFill,
-        styles.shell,
-        { backgroundColor: isDark ? '#0B0C0F' : '#F2F7FF' },
-        shellStyle,
-      ]}>
-      {/* Pale blue wash behind the glass so the frost has something to sample.
-          Two soft spheres at opposite corners give the blur a gradient to work
-          with; a flat tint would blur to a flat rectangle. */}
-      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-        <View style={[styles.wash, styles.washTop, { backgroundColor: isDark ? '#1E3A8A' : '#BFDBFE' }]} />
-        <View style={[styles.wash, styles.washBottom, { backgroundColor: isDark ? '#1E40AF' : '#DBEAFE' }]} />
-      </View>
-
-      <View
-        style={styles.center}
-        onLayout={(event) => {
-          // Width, not the smaller edge: the orb should feel oversized, and on a
-          // tall phone the width is the binding constraint anyway.
-          const { width } = event.nativeEvent.layout;
-          setOrbSize(width * ORB_WIDTH_RATIO);
-        }}>
-        {/* Frosted panel. `blurMethod` is required on Android — without it
-            expo-blur renders a flat translucent rectangle instead of blurring. */}
-        <View
-          style={[
-            styles.glass,
-            {
-              borderColor: isDark ? 'rgba(147,197,253,0.28)' : 'rgba(37,99,235,0.14)',
-              backgroundColor: isDark ? 'rgba(30,58,138,0.28)' : 'rgba(255,255,255,0.42)',
-            },
-          ]}>
-          <BlurView
-            intensity={70}
-            tint={isDark ? 'dark' : 'light'}
-            blurMethod={Platform.OS === 'android' ? 'dimezisBlurView' : undefined}
-            style={StyleSheet.absoluteFill}
-          />
-          {/* Rim highlight over the blur, so the panel edge stays crisp. */}
+      style={[styles.overlay, { backgroundColor: bgColor }, containerStyle]}>
+      <Reanimated.View style={[styles.centerBlock, heroStyle]}>
+        {Platform.OS === 'web' ? (
           <View
-            pointerEvents="none"
             style={[
-              StyleSheet.absoluteFill,
-              styles.glassRim,
-              { borderColor: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.65)' },
+              styles.webFallbackOrb,
+              {
+                shadowColor: '#1A79F5',
+                backgroundColor: '#1A79F5',
+              },
             ]}
           />
+        ) : (
+          <Canvas style={styles.canvas}>
+            {/* Subtle ambient studio shadow halo */}
+            <Group>
+              <Circle cx={CENTER} cy={CENTER} r={ORB_RADIUS} color="#1A79F5">
+                <Shadow dx={0} dy={10} blur={22} color={haloColor} />
+                <RadialGradient
+                  c={vec(CENTER - ORB_RADIUS * 0.34, CENTER - ORB_RADIUS * 0.42)}
+                  r={ORB_RADIUS * 1.38}
+                  colors={['#A5E0FF', '#4AA8FF', '#1A79F5', '#0B4FD1']}
+                  positions={[0, 0.28, 0.68, 1]}
+                />
+              </Circle>
 
-          <View style={styles.orbWrap}>
-            {orbSize > 0 ? (
-              <Animated.View style={orbStyle}>
-                {/* 01 唤醒: the orb opens its eyes as the app comes alive. */}
-                <MuseBall emotion="01" size={orbSize} interactive={false} />
-              </Animated.View>
-            ) : null}
-          </View>
+              {/* Soft optical specular catchlight */}
+              <Oval
+                x={CENTER - ORB_RADIUS * 0.56}
+                y={CENTER - ORB_RADIUS * 0.6}
+                width={ORB_RADIUS * 0.58}
+                height={ORB_RADIUS * 0.36}>
+                <RadialGradient
+                  c={vec(CENTER - ORB_RADIUS * 0.28, CENTER - ORB_RADIUS * 0.42)}
+                  r={ORB_RADIUS * 0.32}
+                  colors={['rgba(255,255,255,0.56)', 'rgba(255,255,255,0.14)', 'rgba(255,255,255,0)']}
+                  positions={[0, 0.55, 1]}
+                />
+              </Oval>
 
-          <MotiView
-            from={{ opacity: 0, translateY: 10 }}
-            animate={{ opacity: 1, translateY: 0 }}
-            transition={{ ...(MotionPresets.springSmooth as object), delay: 240 } as never}
-            style={styles.captionWrap}>
-            <Text style={[styles.caption, { color: isDark ? '#BFDBFE' : '#1E3A8A' }]}>
-              正在准备你的助理
-            </Text>
-          </MotiView>
+              {/* Crisp 1px optical rim */}
+              <Circle
+                cx={CENTER}
+                cy={CENTER}
+                r={ORB_RADIUS - 0.6}
+                style="stroke"
+                strokeWidth={1.1}
+                color={rimColor}
+              />
+
+              {/* Calm minimalist pill eyes */}
+              <RoundedRect
+                x={CENTER - eyeOffset - eyeW / 2}
+                y={CENTER - eyeH / 2}
+                width={eyeW}
+                height={eyeH}
+                r={eyeW / 2}
+                color="rgba(255, 255, 255, 0.96)"
+              />
+              <RoundedRect
+                x={CENTER + eyeOffset - eyeW / 2}
+                y={CENTER - eyeH / 2}
+                width={eyeW}
+                height={eyeH}
+                r={eyeW / 2}
+                color="rgba(255, 255, 255, 0.96)"
+              />
+            </Group>
+          </Canvas>
+        )}
+
+        <View style={styles.wordmarkBlock}>
+          <Text style={[styles.wordmark, { color: titleColor }]}>Muse</Text>
+          <Text style={[styles.subtitle, { color: subtitleColor }]}>你的个人智能助理</Text>
         </View>
-      </View>
-    </Animated.View>
+      </Reanimated.View>
+    </Reanimated.View>
   );
 }
 
 const styles = StyleSheet.create({
-  shell: { alignItems: 'center', justifyContent: 'center' },
-  wash: { position: 'absolute', width: 420, height: 420, borderRadius: 210 },
-  washTop: { top: -140, right: -120, opacity: 0.9 },
-  washBottom: { bottom: -160, left: -130, opacity: 0.75 },
-  center: { flex: 1, width: '100%', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
-  glass: {
-    width: '100%',
-    borderRadius: 36,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-    paddingVertical: 28,
+  overlay: {
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
-    gap: 10,
+    justifyContent: 'center',
+    zIndex: 999,
   },
-  glassRim: { borderRadius: 36, borderWidth: StyleSheet.hairlineWidth },
-  orbWrap: { alignItems: 'center', justifyContent: 'center' },
-  captionWrap: { alignItems: 'center', paddingBottom: 4 },
-  caption: { fontSize: 13.5, letterSpacing: 0.3, fontWeight: '500' },
+  centerBlock: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  canvas: {
+    width: CANVAS_SIZE,
+    height: CANVAS_SIZE,
+  },
+  webFallbackOrb: {
+    width: ORB_DIAMETER,
+    height: ORB_DIAMETER,
+    borderRadius: ORB_RADIUS,
+    marginVertical: (CANVAS_SIZE - ORB_DIAMETER) / 2,
+  },
+  wordmarkBlock: {
+    alignItems: 'center',
+    marginTop: 2,
+    gap: 4,
+  },
+  wordmark: {
+    fontSize: 28,
+    fontWeight: '600',
+    letterSpacing: -0.6,
+  },
+  subtitle: {
+    fontSize: 13.5,
+    fontWeight: '400',
+    letterSpacing: 0.4,
+  },
 });
