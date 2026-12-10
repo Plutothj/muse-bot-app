@@ -4,6 +4,7 @@ import { AppState, Platform } from 'react-native';
 
 import { extractL0, type L0Extraction } from '@/src/ai/local/l0Extractors';
 import { localAIEngine } from '@/src/ai/local/localAIEngine';
+import { rollupNotificationWindow } from '@/src/ai/local/localIntelligenceHub';
 import { redactPII } from '@/src/ai/local/piiRedaction';
 import { upsertLocalNotifications, type LocalNotificationRecord } from '@/src/db/localNotifications';
 import { envelope } from '@/src/services/context/ContextEngine';
@@ -144,26 +145,54 @@ export function useLocalNotificationL0(): void {
                 r.category === 'bill'),
           );
           if (shareable.length > 0) {
-            const events = shareable.slice(0, 3).map((r) => {
-              const payload = (r.payload ?? {}) as Partial<L0Extraction>;
-              return envelope(
-                'notice.extracted',
-                {
-                  category: r.category,
-                  importance: r.importance,
+            if (shareable.length >= 2) {
+              // A burst is one thing the user needs to know, not N rows: merge
+              // the window into one incremental summary (v2 spec 3.3). The raw
+              // text never leaves the phone; the engine redacts before returning.
+              const rollup = await rollupNotificationWindow(
+                shareable.map((r) => ({
                   app: r.app,
-                  title: r.title ? redactPII(r.title) : undefined,
-                  summary: redactPII(r.text).slice(0, 140),
-                  code: payload.code,
-                  amount: payload.amount,
-                  merchant: payload.merchant ? redactPII(payload.merchant) : undefined,
-                  flight: payload.flight,
-                  postedAt: r.postedAt,
-                },
-                {},
-              );
-            });
-            recordContextEvent(events);
+                  title: r.title ?? '',
+                  text: r.text,
+                  postedAt: Date.parse(r.postedAt) || Date.now(),
+                })),
+              ).catch(() => null);
+              if (rollup) {
+                recordContextEvent([
+                  envelope(
+                    'notice.rollup',
+                    {
+                      count: rollup.groupedCount,
+                      summary: rollup.summary,
+                      urgent: rollup.urgent,
+                      engine: rollup.engine,
+                    },
+                    {},
+                  ),
+                ]);
+              }
+            } else {
+              const events = shareable.map((r) => {
+                const payload = (r.payload ?? {}) as Partial<L0Extraction>;
+                return envelope(
+                  'notice.extracted',
+                  {
+                    category: r.category,
+                    importance: r.importance,
+                    app: r.app,
+                    title: r.title ? redactPII(r.title) : undefined,
+                    summary: redactPII(r.text).slice(0, 140),
+                    code: payload.code,
+                    amount: payload.amount,
+                    merchant: payload.merchant ? redactPII(payload.merchant) : undefined,
+                    flight: payload.flight,
+                    postedAt: r.postedAt,
+                  },
+                  {},
+                );
+              });
+              recordContextEvent(events);
+            }
           }
         }
 

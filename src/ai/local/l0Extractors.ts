@@ -10,7 +10,18 @@
  * fields the app can act on. Raw notification text stays on the phone.
  */
 
-export type L0Category = 'otp' | 'parcel' | 'bill' | 'flight' | 'promo' | 'chat' | 'other';
+export type L0Category =
+  | 'otp'
+  | 'parcel'
+  | 'bill'
+  | 'flight'
+  /** Rail / intercity travel, produced by the SMS digest extractor. */
+  | 'trip'
+  /** Hospital / appointment notices, produced by the SMS digest extractor. */
+  | 'appointment'
+  | 'promo'
+  | 'chat'
+  | 'other';
 export type L0Importance = 'high' | 'normal' | 'low';
 
 export type L0Extraction = {

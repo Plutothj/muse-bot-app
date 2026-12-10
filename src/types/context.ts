@@ -132,6 +132,7 @@ export type ContextEventType =
   | 'input.screenshot_shared'
   | 'input.clipboard_detected'
   | 'notice.extracted'
+  | 'notice.rollup'
   | 'nfc.tag_scanned'
   | 'heartbeat.periodic';
 

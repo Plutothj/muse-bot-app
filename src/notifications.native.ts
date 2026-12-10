@@ -47,9 +47,10 @@ export type BriefingTapEvent = {
 };
 
 // Configure foreground notification behavior once at module load.
-// While the app is active, InAppBanner renders foreground alerts cleanly so
-// system heads-ups don't cover our header; approvals & briefings stay in the
-// shade list (`shouldShowList: true`).
+// While the app is active, InAppBanner renders approvals and briefings, so the
+// system heads-up stays out of the way and they only join the shade list.
+// Proactive alerts are the exception: they fire the moment the user unlocks, so
+// suppressing them in the foreground meant they were never seen at all.
 try {
   Device.setNotificationHandler({
     handleNotification: async (notification) => {
@@ -57,11 +58,14 @@ try {
       const isForeground = AppState.currentState === 'active';
       const isApproval = data?.kind === 'approval';
       const isBriefing = data?.kind === 'briefing';
+      // Server pushes use `kind: 'proactive'`; locally scheduled notices use
+      // `proactive_notice`. Both must surface as a heads-up while foregrounded.
+      const isProactive = data?.kind === 'proactive_notice' || data?.kind === 'proactive';
       if (isForeground) {
         return {
-          shouldShowBanner: false,
-          shouldShowList: isApproval || isBriefing,
-          shouldPlaySound: isApproval,
+          shouldShowBanner: isProactive,
+          shouldShowList: isApproval || isBriefing || isProactive,
+          shouldPlaySound: isApproval || isProactive,
           shouldSetBadge: false,
         };
       }

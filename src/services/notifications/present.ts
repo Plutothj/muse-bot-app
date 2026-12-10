@@ -215,8 +215,9 @@ export async function presentMuseNotification(input: MuseNotificationInput): Pro
       content,
       trigger,
     });
-  } catch {
+  } catch (error) {
     // Notifications are additive: the in-chat bubble already landed.
+    console.warn('[notify] schedule failed', error);
   }
 }
 

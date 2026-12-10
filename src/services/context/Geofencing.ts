@@ -252,7 +252,7 @@ export async function geofenceAtCurrentLocation(input: {
     crs: Platform.OS === 'android' ? 'wgs84' : 'gcj02',
     radius: input.radius ?? 150,
     notifyOnEnter: true,
-    notifyOnExit: input.tag === 'home',
+    notifyOnExit: input.tag === 'home' || input.tag === 'office',
   });
   return {
     ok: true,
@@ -297,7 +297,7 @@ export async function syncGeofencesFromLearnedPlaces(): Promise<Geofence[]> {
         longitude: coords.lng,
         radius,
         notifyOnEnter: true,
-        notifyOnExit: tag === 'home',
+        notifyOnExit: tag === 'home' || tag === 'office',
       });
     }
     saveGeofences(next);

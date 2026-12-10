@@ -75,6 +75,12 @@ type NativeAgent = {
     speakerphone?: boolean,
   ) => Promise<Record<string, unknown>>;
   getTelephonyPermissionState?: () => Promise<{ sms: boolean; call: boolean }>;
+  /** Non-OTP inbox messages; OTP bodies are filtered inside Kotlin. */
+  readRecentSms?: (
+    limit?: number | null,
+    sinceMs?: number | null,
+  ) => Promise<{ ok: boolean; items: SmsInboxItem[]; message?: string }>;
+  hasReadSmsPermission?: () => Promise<boolean>;
   startForegroundService?: (title?: string, text?: string) => Promise<boolean>;
   stopForegroundService?: () => Promise<boolean>;
   isForegroundServiceRunning?: () => Promise<boolean>;
@@ -570,6 +576,47 @@ export async function getTelephonyPermissionState(): Promise<{ sms: boolean; cal
     return await agent.getTelephonyPermissionState();
   } catch {
     return { sms: false, call: false };
+  }
+}
+
+export type SmsInboxItem = {
+  id: string;
+  address: string;
+  body: string;
+  /** Epoch milliseconds. */
+  date: number;
+};
+
+export async function hasReadSmsPermission(): Promise<boolean> {
+  const agent = loadNativeAgent();
+  if (!agent?.hasReadSmsPermission) return false;
+  try {
+    return await agent.hasReadSmsPermission();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reads recent inbox messages. Verification-code bodies never come back from
+ * the native layer, so this result is already safe for local extraction.
+ */
+export async function readRecentSms(
+  limit = 30,
+  sinceMs = 0,
+): Promise<{ ok: boolean; items: SmsInboxItem[]; message?: string }> {
+  const agent = loadNativeAgent();
+  if (!agent?.readRecentSms) {
+    return { ok: false, items: [], message: '当前原生构建不支持短信读取（需重新构建 Dev Build）' };
+  }
+  try {
+    return await agent.readRecentSms(limit, sinceMs);
+  } catch (error) {
+    return {
+      ok: false,
+      items: [],
+      message: error instanceof Error ? error.message : '读取短信失败',
+    };
   }
 }
 

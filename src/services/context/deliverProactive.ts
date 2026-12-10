@@ -71,7 +71,15 @@ export async function deliverProactiveMessage({
   return true;
 }
 
-/** Shows a Liquid Glass foreground banner when active, or a channel-routed OS notification. */
+/**
+ * Posts the channel-routed OS notification for a proactive alert.
+ *
+ * No in-app banner here: the system heads-up is the single surface, so a
+ * foreground alert no longer renders twice (Liquid Glass banner + heads-up).
+ * The notification is never skipped while the app is active — proactive alerts
+ * usually fire right as the user unlocks, and an early return used to drop
+ * every one of them.
+ */
 export async function presentProactiveAlert(input: {
   title: string;
   body: string;
@@ -81,26 +89,6 @@ export async function presentProactiveAlert(input: {
 }): Promise<void> {
   const safeTitle = restorePII(input.title);
   const safeBody = restorePII(input.body);
-  if (AppState.currentState === 'active') {
-    showBanner({
-      title: safeTitle,
-      body: safeBody,
-      tone: 'info',
-      durationMs: 4500,
-      onPress: () => {
-        if (input.threadId) useMuseStore.getState().setActiveThread(input.threadId);
-        router.push('/' as never);
-      },
-      action: {
-        label: '查看',
-        onPress: () => {
-          if (input.threadId) useMuseStore.getState().setActiveThread(input.threadId);
-          router.push('/' as never);
-        },
-      },
-    });
-    return;
-  }
 
   await presentMuseNotification({
     type: 'proactive_notice',

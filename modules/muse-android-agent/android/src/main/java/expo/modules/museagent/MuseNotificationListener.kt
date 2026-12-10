@@ -142,6 +142,9 @@ class MuseNotificationListener : NotificationListenerService() {
   }
 
   override fun onNotificationPosted(sbn: StatusBarNotification) {
+    // Entry-level noise filter (v2 spec 3.3): Muse's own notice, ongoing
+    // services and One UI chrome never reach L0 or wake the local SLM.
+    if (MuseNotificationFilter.shouldIgnore(sbn, packageName)) return
     val notification = sbn.notification ?: return
     val key = sbn.key ?: return
     val title = notification.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""

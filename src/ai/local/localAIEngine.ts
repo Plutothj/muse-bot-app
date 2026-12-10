@@ -6,6 +6,7 @@ import { getModelSpec } from './modelCatalog';
 import { useLocalModelStore } from './modelManager';
 import { redactPII } from './piiRedaction';
 import { useLocalAITelemetry } from './runtimeTelemetry';
+import { enqueueSlmTask } from './slmTaskQueue';
 import {
   checkSlmGate,
   releaseLocalRuntime,
@@ -173,13 +174,18 @@ export const localAIEngine: LocalAIEngine = {
   async evaluateProactive(input) {
     const started = Date.now();
     try {
-      const result = await runLocalSlmCompletion({
-        systemPrompt: PROACTIVE_SYSTEM_PROMPT,
-        userPrompt: input,
-        maxTokens: 256,
-        timeoutMs: 8_000,
-        expectJson: true,
-        taskLabel: '主动关心判断',
+      const result = await enqueueSlmTask({
+        priority: 'P2',
+        label: '主动关心判断',
+        run: () =>
+          runLocalSlmCompletion({
+            systemPrompt: PROACTIVE_SYSTEM_PROMPT,
+            userPrompt: input,
+            maxTokens: 256,
+            timeoutMs: 8_000,
+            expectJson: true,
+            taskLabel: '主动关心判断',
+          }),
       });
       const proposal = parseProposal(result.text);
       logRun({ kind: 'proactive_reasoning', engine: 'slm', status: 'ok',
@@ -190,7 +196,7 @@ export const localAIEngine: LocalAIEngine = {
       logRun({ kind: 'proactive_reasoning', engine: 'error', status: 'fallback',
         elapsedMs: Date.now() - started, inputText: '已授权的本地事实摘要',
         outputValue: '交给云端重新判断', triggerSource: '感知/复评',
-        reason: error instanceof Error ? error.message : '解析失败' });
+        reason: error instanceof Error ? error.message : '主动判断失败' });
       throw error;
     }
   },
@@ -266,14 +272,19 @@ export const localAIEngine: LocalAIEngine = {
         const gate = await checkSlmGate();
         if (gate.ok) {
           try {
-            const res = await runLocalSlmCompletion({
-              systemPrompt:
-                '你是手机端通知结构化预处理助手。只输出一个严格 JSON 对象，字段：{"category":"otp|parcel|bill|flight|promo|chat|other","importance":"high|normal|low","promotional":boolean,"title":string,"code"?:string,"amount"?:string,"merchant"?:string,"flight"?:string,"address"?:string}。广告营销标记 promo+promotional=true；会议变更/预约/重要通知标 high 或 normal。',
-              userPrompt: input.slice(0, 500),
-              maxTokens: Math.min(effective.maxTokens, 160),
-              timeoutMs: effective.timeoutMs,
-              expectJson: true,
-              taskLabel: '通知提取',
+            const res = await enqueueSlmTask({
+              priority: 'P2',
+              label: '通知提取',
+              run: () =>
+                runLocalSlmCompletion({
+                  systemPrompt:
+                    '你是手机端通知结构化预处理助手。只输出一个严格 JSON 对象，字段：{"category":"otp|parcel|bill|flight|promo|chat|other","importance":"high|normal|low","promotional":boolean,"title":string,"code"?:string,"amount"?:string,"merchant"?:string,"flight"?:string,"address"?:string}。广告营销标记 promo+promotional=true；会议变更/预约/重要通知标 high 或 normal。',
+                  userPrompt: input.slice(0, 500),
+                  maxTokens: Math.min(effective.maxTokens, 160),
+                  timeoutMs: effective.timeoutMs,
+                  expectJson: true,
+                  taskLabel: '通知提取',
+                }),
             });
             const parsed = parseJsonLoose<Partial<L0Extraction>>(res.text);
             if (parsed && parsed.category) {
@@ -355,14 +366,19 @@ export const localAIEngine: LocalAIEngine = {
         const gate = await checkSlmGate();
         if (gate.ok) {
           try {
-            const res = await runLocalSlmCompletion({
-              systemPrompt:
-                '你是本地灵感速记整理员。把用户一句话整理为严格 JSON：{"title":"不超过16字标题","category":"daily|productivity|finance|health|shopping","dueHint":"可选截止时间词","tags":["标签1","标签2"]}。',
-              userPrompt: input.slice(0, 400),
-              maxTokens: 140,
-              timeoutMs: effective.timeoutMs,
-              expectJson: true,
-              taskLabel: '灵感归类',
+            const res = await enqueueSlmTask({
+              priority: 'P2',
+              label: '灵感归类',
+              run: () =>
+                runLocalSlmCompletion({
+                  systemPrompt:
+                    '你是本地灵感速记整理员。把用户一句话整理为严格 JSON：{"title":"不超过16字标题","category":"daily|productivity|finance|health|shopping","dueHint":"可选截止时间词","tags":["标签1","标签2"]}。',
+                  userPrompt: input.slice(0, 400),
+                  maxTokens: 140,
+                  timeoutMs: effective.timeoutMs,
+                  expectJson: true,
+                  taskLabel: '灵感归类',
+                }),
             });
             const parsed = parseJsonLoose<Partial<IdeaTriageResult>>(res.text);
             if (parsed?.title && parsed?.category) {
@@ -423,14 +439,19 @@ export const localAIEngine: LocalAIEngine = {
         const gate = await checkSlmGate();
         if (gate.ok) {
           try {
-            const res = await runLocalSlmCompletion({
-              systemPrompt:
-                '给这段对话起一个不超过8个中文字的极简标题。只输出JSON：{"title":"..."}，不要标点。',
-              userPrompt: input.slice(0, 400),
-              maxTokens: 48,
-              timeoutMs: Math.min(effective.timeoutMs, 5_000),
-              expectJson: true,
-              taskLabel: '对话命名',
+            const res = await enqueueSlmTask({
+              priority: 'P2',
+              label: '对话命名',
+              run: () =>
+                runLocalSlmCompletion({
+                  systemPrompt:
+                    '给这段对话起一个不超过8个中文字的极简标题。只输出JSON：{"title":"..."}，不要标点。',
+                  userPrompt: input.slice(0, 400),
+                  maxTokens: 48,
+                  timeoutMs: Math.min(effective.timeoutMs, 5_000),
+                  expectJson: true,
+                  taskLabel: '对话命名',
+                }),
             });
             const parsed = parseJsonLoose<{ title?: string }>(res.text);
             const title = parsed?.title?.trim().slice(0, 10);
@@ -485,14 +506,19 @@ export const localAIEngine: LocalAIEngine = {
       const gate = await checkSlmGate();
       if (effective.preferLocal && preprocessPrefs.enableSmartReply && gate.ok) {
         try {
-          const res = await runLocalSlmCompletion({
-            systemPrompt:
-              '针对收到的消息生成2到3条极简自然的中文口语回复草稿（每条不超过14字）。只输出JSON：{"replies":["...","..."]}',
-            userPrompt: input.slice(0, 300),
-            maxTokens: 100,
-            timeoutMs: Math.min(effective.timeoutMs, 5_000),
-            expectJson: true,
-            taskLabel: '快捷回复',
+          const res = await enqueueSlmTask({
+            priority: 'P2',
+            label: '快捷回复',
+            run: () =>
+              runLocalSlmCompletion({
+                systemPrompt:
+                  '针对收到的消息生成2到3条极简自然的中文口语回复草稿（每条不超过14字）。只输出JSON：{"replies":["...","..."]}',
+                userPrompt: input.slice(0, 300),
+                maxTokens: 100,
+                timeoutMs: Math.min(effective.timeoutMs, 5_000),
+                expectJson: true,
+                taskLabel: '快捷回复',
+              }),
           });
           const parsed = parseJsonLoose<{ replies?: unknown[] }>(res.text);
           if (Array.isArray(parsed?.replies) && parsed.replies.length > 0) {
@@ -557,14 +583,19 @@ export const localAIEngine: LocalAIEngine = {
         throw new LocalTaskUnsupportedError(kind, gate.reason);
       }
       try {
-        const res = await runLocalSlmCompletion({
-          systemPrompt:
-            '你是 Muse 手机端本地离线助手（纯本机运行，数据不上传云端）。请用简洁温和的中文直接回答用户问题，不超过120字。',
-          userPrompt: input.slice(0, 800),
-          maxTokens: Math.min(effective.maxTokens, 220),
-          timeoutMs: effective.timeoutMs,
-          expectJson: false,
-          taskLabel: '离线问答',
+        const res = await enqueueSlmTask({
+          priority: 'P0',
+          label: '离线问答',
+          run: () =>
+            runLocalSlmCompletion({
+              systemPrompt:
+                '你是 Muse 手机端本地离线助手（纯本机运行，数据不上传云端）。请用简洁温和的中文直接回答用户问题，不超过120字。',
+              userPrompt: input.slice(0, 800),
+              maxTokens: Math.min(effective.maxTokens, 220),
+              timeoutMs: effective.timeoutMs,
+              expectJson: false,
+              taskLabel: '离线问答',
+            }),
         });
         logRun({
           kind,

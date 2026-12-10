@@ -13,6 +13,7 @@ import {
   useSpecPalette,
 } from '@/src/components/ui/spec';
 import { restorePII } from '@/src/ai/local/piiRedaction';
+import { indexCapturedIdea } from '@/src/services/context/ideaCapture';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { Typography } from '@/src/theme/tokens';
 import type { IdeaCard } from '@/src/types/muse';
@@ -77,7 +78,7 @@ export default function IdeasScreen() {
     const text = draft.trim();
     if (!text) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    addIdea({
+    const idea: IdeaCard = {
       id: `idea-${Date.now()}`,
       title: text,
       description: '',
@@ -85,7 +86,10 @@ export default function IdeasScreen() {
       contextHint: '手动记录',
       promptToRun: text,
       createdAt: new Date().toISOString(),
-    });
+    };
+    addIdea(idea);
+    // Local index + weave run in the background; capture stays instant.
+    indexCapturedIdea(idea);
     setDraft('');
   }
 

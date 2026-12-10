@@ -7,7 +7,14 @@ import {
 
 import { transcribeAudio } from '@/src/api/upload';
 import { APP_PACKAGE } from '@/src/constants/app';
+import type { ComposerSuggestionItem } from '@/src/ai/local/composerSuggestionsEngine';
+import { cleanupVoiceAndRoute } from '@/src/ai/local/localIntelligenceHub';
+import { useComposerSuggestions } from '@/src/hooks/useComposerSuggestions';
+import { indexCapturedIdea } from '@/src/services/context/ideaCapture';
+import { setNativeTimer } from '@/src/services/device/nativeAgent';
+import { showToast } from '@/src/services/toast';
 import { DictationWaveform, useDictationVolume } from './DictationWaveform';
+import { SuggestionStrip } from './SuggestionStrip';
 import {
   AudioLines,
   ArrowUp,
@@ -263,6 +270,19 @@ export function MultiFunctionalComposer({
         : 'idle';
 
   /**
+   * On-device suggestion strip (v2 spec 2.1). Idle state gets context-grounded
+   * prompts; right after a cloud reply it switches to one-tap follow-ups. The
+   * hook yields immediately while typing / dictating / streaming.
+   */
+  const suggestions = useComposerSuggestions({
+    threadId,
+    inputValue: value,
+    isAgentStreaming,
+    isDictating: ui.dictating,
+    clipboardHint,
+  });
+
+  /**
    * Hold-to-talk keeps the mic mounted while recording.
    *
    * `mode` drives the text field vs. waveform swap, but the mic button itself
@@ -389,6 +409,54 @@ export function MultiFunctionalComposer({
   }
 
   /**
+   * Release-time local pass (v2 spec 2.2).
+   *
+   * Strips spoken fillers and, when the utterance is a pure-local command
+   * ("记个灵感：…", "20 分钟后提醒我关火"), executes it on the spot instead of
+   * sending it to the cloud. Everything else lands in the input as cleaned text.
+   */
+  async function commitDictation(transcript: string) {
+    const raw = transcript.trim();
+    if (!raw) return;
+
+    const routed = await cleanupVoiceAndRoute(raw).catch(() => null);
+    const text = routed?.cleanedText?.trim() || raw;
+
+    if (routed?.fastAction === 'save_idea') {
+      const title = (routed.extractedTitle || text).slice(0, 60);
+      const idea = {
+        id: `idea-${Date.now()}`,
+        title,
+        description: '',
+        category: 'productivity' as const,
+        contextHint: '语音速记',
+        promptToRun: title,
+        createdAt: new Date().toISOString(),
+      };
+      useMuseStore.getState().addIdea(idea);
+      indexCapturedIdea(idea);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      showToast('已记入灵感');
+      return;
+    }
+
+    if (routed?.fastAction === 'set_reminder' && routed.delayMinutes) {
+      const label = (routed.extractedTitle || text).slice(0, 40);
+      const result = await setNativeTimer(routed.delayMinutes * 60, label).catch(() => null);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      showToast(
+        result?.ok === false
+          ? (result.message ?? '设置提醒失败')
+          : `已设置 ${routed.delayMinutes} 分钟后的提醒`,
+        result?.ok === false ? 'error' : 'done',
+      );
+      return;
+    }
+
+    onChangeText(`${value}${text}`);
+  }
+
+  /**
    * Release: settle the live transcript, or fall back to the backend.
    *
    * The recognizer's own result is preferred — it is instant and needs no
@@ -415,8 +483,8 @@ export function MultiFunctionalComposer({
     const live = partialRef.current.trim();
     if (live) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      onChangeText(`${value}${live}`);
       setPartial('');
+      await commitDictation(live);
       return;
     }
 
@@ -440,7 +508,7 @@ export function MultiFunctionalComposer({
         return;
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      onChangeText(`${value}${said}`);
+      await commitDictation(said);
     } catch (error) {
       setDictationError(
         error instanceof Error ? `语音识别失败：${error.message}` : '语音识别失败',
@@ -461,6 +529,26 @@ export function MultiFunctionalComposer({
       attachments,
       quoteMessageId: quoteReply?.messageId,
       mentionedIds: mentioned.map((item) => item.id),
+    });
+  }
+
+  /**
+   * Contextual pills fill the input so the user can edit before sending;
+   * follow-up pills are meant to fire immediately.
+   */
+  function selectSuggestion(item: ComposerSuggestionItem) {
+    suggestions.dismiss();
+    if (!item.sendImmediately) {
+      onChangeText(item.prompt);
+      inputRef.current?.focus();
+      return;
+    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    onSend({
+      text: item.prompt,
+      attachments,
+      quoteMessageId: quoteReply?.messageId,
+      mentionedIds: mentioned.map((entry) => entry.id),
     });
   }
 
@@ -717,6 +805,13 @@ export function MultiFunctionalComposer({
           </Text>
         </Pressable>
       ) : null}
+
+      <SuggestionStrip
+        items={suggestions.items}
+        mode={suggestions.mode}
+        onSelect={selectSuggestion}
+        onDismiss={suggestions.dismiss}
+      />
 
       {/* Floating frosted capsule.
           On Android, expo-blur only blurs when `blurMethod` is set — the

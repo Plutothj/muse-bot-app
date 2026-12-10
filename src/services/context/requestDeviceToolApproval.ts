@@ -1,4 +1,5 @@
 import { restorePIIValue } from '@/src/ai/local/piiRedaction';
+import { summarizeApprovalRisk } from '@/src/ai/local/composerSuggestionsEngine';
 import type { DeviceToolCallRequest } from '@/src/types/deviceTools';
 import type { ApprovalPayload } from '@/src/types/muse';
 import { useMuseStore } from '@/src/store/useMuseStore';
@@ -105,14 +106,44 @@ export async function requestDeviceToolApproval(
     .messages.find((message) => message.approval?.approvalId === approvalId);
   if (existing) return approvalId;
 
+  /**
+   * Local plain-language risk pass (v2 spec 4.1).
+   *
+   * Runs before the card renders so the user reads one sentence instead of a
+   * tool name plus a JSON blob. The same pass is an independent injection
+   * screen: it never sees the cloud's web/mail context, and an OTP-shaped
+   * payload is escalated to high risk (one-shot approval only).
+   */
+  const risk = await summarizeApprovalRisk({
+    serviceName: presentation.serviceName,
+    title: presentation.title,
+    riskLevel: presentation.riskLevel,
+    detailLines: presentation.details.map((detail) => `${detail.label}：${detail.value}`),
+  }).catch(() => null);
+
+  const effectiveRisk: ApprovalPayload['riskLevel'] = risk?.localBlockRecommended
+    ? 'high'
+    : presentation.riskLevel;
+  // The L0 fallback just restates the title, so only surface a row when the
+  // model actually translated the risk or the rule engine flagged something.
+  const riskDetails =
+    risk && (risk.engine === 'slm' || risk.riskFlags.length > 0)
+      ? [
+          { label: '风险提示', value: risk.plainSummary },
+          ...(risk.riskFlags.length > 0
+            ? [{ label: '需注意', value: risk.riskFlags.join('、') }]
+            : []),
+        ]
+      : [];
+
   const approval: ApprovalPayload = {
     approvalId,
     actionType: presentation.actionType,
     serviceName: presentation.serviceName,
     title: presentation.title,
-    riskLevel: presentation.riskLevel,
-    details: presentation.details,
-    allowedScopes: presentation.riskLevel === 'high' ? ['once'] : ['once', 'task', 'always'],
+    riskLevel: effectiveRisk,
+    details: [...riskDetails, ...presentation.details],
+    allowedScopes: effectiveRisk === 'high' ? ['once'] : ['once', 'task', 'always'],
     selectedScope: 'once',
     status: 'pending',
   };

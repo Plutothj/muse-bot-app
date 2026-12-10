@@ -43,11 +43,54 @@ import {
 } from '@/src/services/device/liveSensors';
 import { scheduleLocalReminder, speakBriefing } from '@/src/services/device/deviceActions';
 import { promptPermission } from '@/src/services/context/permissionPrompts';
+import {
+  compressAccessibilityTree,
+  type RawUiNode,
+} from '@/src/ai/local/localIntelligenceHub';
 import { collectDevicePermissionSummary } from '@/src/services/permissions/orchestrator';
 import { restorePIIValue } from '@/src/ai/local/piiRedaction';
 import { saveChecklist, toggleChecklistItem } from '@/src/db/checklists';
 
 let phoneUseSessionActive = false;
+
+/**
+ * Maps the native compressed tree (`{id,type,text,bounds,clickable,...}`) into
+ * the local compressor's shape and keeps only the actionable targets.
+ *
+ * The raw tree is what carries unrelated on-screen text (other people's chat
+ * messages, account details), so it never leaves the phone; the cloud plans
+ * against `targets` only (v2 spec 4.2).
+ */
+function compressScreenForCloud(screen: {
+  packageName: string;
+  screenHash: string;
+  nodes: unknown[];
+}): Record<string, unknown> {
+  const raw: RawUiNode[] = screen.nodes.map((node, index) => {
+    const record = (node ?? {}) as Record<string, unknown>;
+    return {
+      id: String(record.id ?? `node-${index}`),
+      role: String(record.type ?? 'view'),
+      text: typeof record.text === 'string' ? record.text : undefined,
+      clickable: record.clickable === true,
+      editable: record.editable === true,
+      bounds:
+        Array.isArray(record.bounds) && record.bounds.length === 4
+          ? (record.bounds as [number, number, number, number])
+          : undefined,
+    };
+  });
+  const compressed = compressAccessibilityTree(raw);
+  return {
+    packageName: screen.packageName,
+    screenHash: screen.screenHash,
+    targets: compressed.targets,
+    // Short redacted text nodes (amounts, statuses) keep read-the-screen tasks
+    // working without shipping the whole tree.
+    readableTexts: compressed.readableTexts,
+    ...(compressed.localMicroAction ? { localMicroAction: compressed.localMicroAction } : {}),
+  };
+}
 
 export function isPhoneUseSessionActive(): boolean {
   return phoneUseSessionActive;
@@ -570,10 +613,12 @@ export async function dispatchDeviceTool(
           message: '当前界面无法读取（可能是系统设置/安全敏感页面受保护，或窗口尚未就绪）。',
         };
       }
+      const compressedTree = compressScreenForCloud(tree);
+      const targetCount = Array.isArray(compressedTree.targets) ? compressedTree.targets.length : 0;
       return {
         ok: true,
-        message: `当前前台应用 ${tree.packageName}（共 ${tree.nodes.length} 个可交互/可读节点）`,
-        data: tree as unknown as Record<string, unknown>,
+        message: `当前前台应用 ${tree.packageName}（${tree.nodes.length} 个节点，本地压缩为 ${targetCount} 个可操作目标）`,
+        data: compressedTree,
       };
     }
     case 'device.android_phone_use': {
@@ -620,13 +665,17 @@ export async function dispatchDeviceTool(
         return {
           ok: false,
           message: result.error ?? `执行中断（已完成 ${result.steps} 步）`,
-          ...(result.afterScreen ? { data: { afterScreen: result.afterScreen } } : {}),
+          ...(result.afterScreen
+            ? { data: { afterScreen: compressScreenForCloud(result.afterScreen) } }
+            : {}),
         };
       }
       return {
         ok: true,
         message: `已完成 ${result.steps} 步无障碍操作`,
-        ...(result.afterScreen ? { data: { afterScreen: result.afterScreen } } : {}),
+        ...(result.afterScreen
+          ? { data: { afterScreen: compressScreenForCloud(result.afterScreen) } }
+          : {}),
       };
     }
     case 'device.android_permission_status': {

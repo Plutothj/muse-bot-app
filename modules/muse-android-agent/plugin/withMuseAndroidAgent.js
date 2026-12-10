@@ -38,6 +38,10 @@ const PERMISSIONS = [
   // that opens the system composer/dialer instead.
   'android.permission.SEND_SMS',
   'android.permission.CALL_PHONE',
+  // Read-only inbox access for local extraction (parcel codes, bills, travel).
+  // OTP / login / payment-code messages are dropped inside Kotlin and never
+  // reach JS or the cloud; see SmsReaderHelper.kt.
+  'android.permission.READ_SMS',
   // Wake word: microphone foreground service + always-on listening.
   'android.permission.FOREGROUND_SERVICE_MICROPHONE',
   'android.permission.WAKE_LOCK',
@@ -206,12 +210,14 @@ const withMuseAndroidAgent = (config) =>
       {
         name: 'expo.modules.museagent.MuseQuickTileService',
         label: '问 Muse',
-        icon: '@mipmap/ic_launcher',
+        // QS tiles alpha-mask their icon; the launcher icon rendered as a blank
+        // white disc. This monochrome orb keeps the eyes visible.
+        icon: '@drawable/ic_muse_tile',
       },
       {
         name: 'expo.modules.museagent.MuseCaptureTileService',
         label: '识屏记一笔',
-        icon: '@mipmap/ic_launcher',
+        icon: '@drawable/ic_muse_tile',
       },
     ];
     for (const tile of tiles) {

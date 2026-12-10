@@ -368,6 +368,28 @@ class MuseAgentModule : Module() {
     }
 
     /**
+     * Recent non-OTP SMS for the local extraction pipeline.
+     *
+     * `sinceMs` lets the foreground poller read only what arrived since the last
+     * tick. OTP / login / payment-code bodies are filtered in Kotlin and never
+     * reach JS; see SmsReaderHelper.
+     */
+    AsyncFunction("readRecentSms") { limit: Int?, sinceMs: Double? ->
+      val context = appContext.reactContext
+        ?: return@AsyncFunction mapOf(
+          "ok" to false,
+          "items" to emptyList<Any>(),
+          "message" to "原生上下文不可用",
+        )
+      SmsReaderHelper.readRecent(context, limit ?: 30, sinceMs?.toLong() ?: 0L)
+    }
+
+    AsyncFunction("hasReadSmsPermission") {
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      SmsReaderHelper.hasPermission(context)
+    }
+
+    /**
      * Whether Muse is exempt from battery optimisation.
      *
      * The settings screen had no way to read this, so even after the user

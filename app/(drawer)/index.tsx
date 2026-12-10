@@ -2,10 +2,11 @@ import { BlurTargetView } from 'expo-blur';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
+import * as Network from 'expo-network';
 import { Redirect, router, useNavigation } from 'expo-router';
 import { AnimatePresence, MotiView } from 'moti';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { Alert, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { KeyboardAwareLegendList, useKeyboardChatComposerInset } from '@legendapp/list/keyboard';
 import type { LegendListRef } from '@legendapp/list/react-native';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
@@ -14,6 +15,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ActivitySheet } from '@/src/components/ActivitySheet';
 import { MessageActionProvider } from '@/src/components/chat/MessageActionSheet';
 import { useSheetBus } from '@/src/components/sheets/sheetBus';
+import { alertDialog, confirmDialog } from '@/src/components/sheets/ConfirmSheet';
+import { handleOfflineMessage, OfflineTaskQueue } from '@/src/ai/local/offlineBrainAndRecap';
+import {
+  formatRedactedMemoryContext,
+  recallLocalMemories,
+} from '@/src/ai/local/localMemoryIndex';
 import { getBestAvailablePosition, hasForegroundLocationGrant, isLocationServicesOn } from '@/src/services/device/liveSensors';
 import { openLocationSourceSettings } from '@/src/services/permissions/orchestrator';
 import {
@@ -118,15 +125,21 @@ async function pickLocation(
     return [];
   }
   if (!(await isLocationServicesOn())) {
-    Alert.alert('系统定位开关已关闭', '请先打开手机「位置信息」总开关后重试。', [
-      { text: '取消', style: 'cancel' },
-      { text: '去打开', onPress: () => void openLocationSourceSettings() },
-    ]);
+    void confirmDialog({
+      title: '系统定位开关已关闭',
+      message: '请先打开手机「位置信息」总开关后重试。',
+      confirmLabel: '去打开',
+    }).then((open) => {
+      if (open) void openLocationSourceSettings();
+    });
     return [];
   }
   const position = await getBestAvailablePosition({ forceFresh: true });
   if (!position) {
-    Alert.alert('暂时取不到位置', '请在「设置 → 情境感知」检查定位状态，或到窗边重试。');
+    void alertDialog({
+      title: '暂时取不到位置',
+      message: '请在「设置 → 情境感知」检查定位状态，或到窗边重试。',
+    });
     return [];
   }
   const { latitude, longitude } = position.coords;
@@ -152,6 +165,22 @@ async function pickFiles(): Promise<ComposerAttachment[]> {
     name: asset.name,
     uploadProgress: 100,
   }));
+}
+
+/**
+ * Best-effort connectivity probe.
+ *
+ * `isInternetReachable` is often `undefined` on Android, so only an explicit
+ * `false` counts as offline. Any probe failure assumes online: the normal send
+ * path surfaces real network errors better than a false offline reply would.
+ */
+async function isDeviceOnline(): Promise<boolean> {
+  try {
+    const net = await Network.getNetworkStateAsync();
+    return net.isConnected !== false && net.isInternetReachable !== false;
+  } catch {
+    return true;
+  }
 }
 
 export default function ChatScreen() {
@@ -210,6 +239,44 @@ export default function ChatScreen() {
 
   const { messages, sendMessage, status: chatStatus, error, clearError, stop } = useMuseChat(activeThreadId);
   const isStreaming = chatStatus === 'streaming' || chatStatus === 'submitted';
+
+  // Kept in a ref so the reconnect listener never re-subscribes on every stream
+  // frame (the AI SDK returns a new sendMessage identity each render).
+  const sendMessageRef = useRef(sendMessage);
+  sendMessageRef.current = sendMessage;
+
+  /**
+   * Replays tasks collected while offline (v2 spec 5.4) as soon as the device
+   * is back online. `OfflineTaskQueue.flush` removes each task after a
+   * successful send, so overlapping network events cannot double-submit.
+   */
+  useEffect(() => {
+    let disposed = false;
+
+    const flushOfflineQueue = async () => {
+      if (disposed || OfflineTaskQueue.list().length === 0) return;
+      if (!(await isDeviceOnline())) return;
+      const sent = await OfflineTaskQueue.flush(async (task) => {
+        await sendMessageRef.current({
+          id: `offline-${task.id}`,
+          role: 'user',
+          parts: [{ type: 'text', text: task.userPrompt }],
+        });
+      });
+      if (!disposed && sent > 0) showToast(`已提交 ${sent} 条离线任务`);
+    };
+
+    void flushOfflineQueue();
+    const subscription = Network.addNetworkStateListener((state) => {
+      if (state.isConnected && state.isInternetReachable !== false) {
+        void flushOfflineQueue();
+      }
+    });
+    return () => {
+      disposed = true;
+      subscription.remove();
+    };
+  }, []);
   const agentStatus = useMuseStore((s) => s.status);
   const feed = useMuseStore((s) => s.feed);
   const goals = useMuseStore((s) => s.goals);
@@ -511,6 +578,10 @@ export default function ChatScreen() {
     const textRouteIds = new Set(textRoute.map((file) => file.id));
     const uploadFiles = files.filter((file) => !textRouteIds.has(file.id));
 
+    // Offline brain (v2 spec 5.4) only takes plain text; attachments still need
+    // the normal upload path so their failure stays visible.
+    const offlineMode = files.length === 0 && Boolean(value) && !(await isDeviceOnline());
+
     const uploads = Promise.all(
       uploadFiles.map((file) =>
         uploadAttachment({
@@ -537,6 +608,27 @@ export default function ChatScreen() {
       attachmentUris: files.filter((file) => file.kind === 'image').map((file) => file.uri),
     });
     requestAnimationFrame(() => scrollToBottom(true));
+
+    // Offline: answer from the on-device brain and queue anything that needs the
+    // cloud, instead of letting the stream request fail.
+    if (offlineMode) {
+      const offline = await handleOfflineMessage(value).catch(() => null);
+      addMessage({
+        id: `agent-offline-${Date.now()}`,
+        threadId: activeThreadId,
+        role: 'agent',
+        kind: 'text',
+        content: offline?.replyText ?? '当前处于离线模式，网络恢复后我再帮你处理。',
+        createdAt: new Date().toISOString(),
+      });
+      requestAnimationFrame(() => scrollToBottom(true));
+      showToast(
+        offline?.queuedTask ? '已存入离线待执行队列' : '离线模式：已由本机大脑回复',
+        'info',
+      );
+      sendLockRef.current = false;
+      return;
+    }
 
     const ocrBlock = textRoute
       .map((file) => `[本地识别：${file.name}]\n${file.ocrText?.trim() ?? ''}`)
@@ -586,6 +678,20 @@ export default function ChatScreen() {
       const finalBase = base || (imageParts.length > 0 ? '请查看我发送的图片并回复。' : '');
       const text = quotedLine ? `${quotedLine}\n${finalBase}` : finalBase;
 
+      // Silent on-device recall (v2 spec 5.1): only PII-redacted snippets ride
+      // along with the prompt, so the cloud "remembers" without a full-context
+      // upload. Recall failures never block the send.
+      let memoryBlock = '';
+      if (value.trim().length >= 2) {
+        const recalled = await recallLocalMemories(value, { topK: 3, minScore: 0.56 }).catch(
+          () => [],
+        );
+        memoryBlock = formatRedactedMemoryContext(recalled);
+      }
+      const outboundText = memoryBlock
+        ? `${text}\n\n【本机相关记忆（已脱敏）】\n${memoryBlock}`
+        : text;
+
       supersedePendingChoiceCards(activeThreadId);
 
       // Release the re-entry lock as soon as the stream request is dispatched;
@@ -594,7 +700,7 @@ export default function ChatScreen() {
       const sendPromise = sendMessage({
         id: clientMessageId,
         role: 'user',
-        parts: [{ type: 'text', text }, ...imageParts],
+        parts: [{ type: 'text', text: outboundText }, ...imageParts],
       });
       sendLockRef.current = false;
       await sendPromise;

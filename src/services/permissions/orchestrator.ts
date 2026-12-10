@@ -1015,9 +1015,13 @@ export async function requestPermission(
       }
 
       case 'comms': {
+        // READ_SMS rides along in the same OS dialog (same permission group):
+        // it powers local parcel/bill/travel extraction. A denial here does not
+        // fail the card — sending/calling still works, SMS sensing just stays off.
         const res = await PermissionsAndroid.requestMultiple([
           PermissionsAndroid.PERMISSIONS.SEND_SMS,
           PermissionsAndroid.PERMISSIONS.CALL_PHONE,
+          PermissionsAndroid.PERMISSIONS.READ_SMS,
         ]);
         const after = await inspectPermission(key);
         const ok = isPermissionUsable(after.status);

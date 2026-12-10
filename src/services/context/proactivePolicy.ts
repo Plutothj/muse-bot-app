@@ -6,11 +6,11 @@ import type { ProactivityLevel } from '@/src/types/context';
  * Tolerant parser for the local SLM's proposal JSON.
  *
  * Qwen3 0.6B does not reliably follow a strict schema: it writes unused fields
- * as `null`, adds an extra explanation key, uses `urgency: "low"`, or wraps the
- * object in prose. A `strictObject` + plain `.optional()` rejects all of that,
- * so every on-device judgement fell through to the cloud. The schema keeps the
- * business guards (evidence, defer window, title/body) but normalises the
- * common shape noise first.
+ * as `null`, adds an extra explanation key, uses `urgency: "low"`, reports
+ * confidence as a percentage, or omits the defer window. Shape noise is
+ * normalised here and never rejects the turn; the real safety gate is
+ * `gateProposal()` (valid evidence, confidence floor, mute, cooldown, quiet
+ * hours), which stays strict.
  */
 const optionalTrimmed = (max: number) =>
   z.preprocess(
@@ -18,50 +18,77 @@ const optionalTrimmed = (max: number) =>
     z.string().min(1).max(max).optional(),
   );
 
-const proposalSchema = z
-  .object({
-    action: z.preprocess(
-      (v) => (typeof v === 'string' ? v.trim().toLowerCase() : v),
-      z.enum(['silent', 'defer', 'feed', 'notify']).catch('silent'),
-    ),
-    reason: z.preprocess(
-      (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 160) : '暂无需要打扰的理由'),
-      z.string().min(1).max(160),
-    ),
-    topic: z.preprocess(
-      (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 64) : 'general'),
-      z.string().min(1).max(64),
-    ),
-    title: optionalTrimmed(40),
-    body: optionalTrimmed(240),
-    confidence: z.preprocess(
-      (v) => {
-        const n = typeof v === 'number' ? v : Number(v);
-        return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0.5;
-      },
-      z.number().min(0).max(1),
-    ),
-    evidenceIds: z.preprocess(
-      (v) => (Array.isArray(v) ? v.map(String).filter(Boolean).slice(0, 6) : typeof v === 'string' && v ? [v] : []),
-      z.array(z.string().min(1).max(160)).max(6),
-    ),
-    urgency: z.preprocess(
-      // `low` (and anything unknown) is normal: 0.6B reuses the L0 vocabulary.
-      (v) => (typeof v === 'string' && v.trim().toLowerCase() === 'high' ? 'high' : 'normal'),
-      z.enum(['normal', 'high']),
-    ),
-    reviewAfterMinutes: z.preprocess(
-      (v) => {
-        if (v === null || v === undefined || v === '') return undefined;
-        const n = Math.round(Number(v));
-        return Number.isFinite(n) ? Math.min(120, Math.max(5, n)) : undefined;
-      },
-      z.number().int().min(5).max(120).optional(),
-    ),
-  })
-  .refine((value) => value.action === 'silent' || value.evidenceIds.length > 0, '缺少 evidenceIds')
-  .refine((value) => value.action !== 'defer' || value.reviewAfterMinutes !== undefined, 'defer 缺少 reviewAfterMinutes')
-  .refine((value) => !['notify', 'feed'].includes(value.action) || Boolean(value.title && value.body), '缺少 title/body');
+const proposalShape = z.object({
+  action: z.preprocess(
+    (v) => (typeof v === 'string' ? v.trim().toLowerCase() : v),
+    z.enum(['silent', 'defer', 'feed', 'notify']).catch('silent'),
+  ),
+  reason: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 160) : '暂无需要打扰的理由'),
+    z.string().min(1).max(160),
+  ),
+  topic: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 64) : 'general'),
+    z.string().min(1).max(64),
+  ),
+  title: optionalTrimmed(40),
+  body: optionalTrimmed(240),
+  confidence: z.preprocess(
+    (v) => {
+      const n = typeof v === 'number' ? v : Number(v);
+      if (!Number.isFinite(n)) return 0.5;
+      // 0.6B sometimes answers in percent ("85"), which used to clamp to 1.
+      // Values just above 1 (1.2) are treated as an out-of-range fraction and
+      // clamped, not as 1.2%, so a confident proposal is never silenced.
+      const scaled = n >= 2 && n <= 100 ? n / 100 : n;
+      return Math.min(1, Math.max(0, scaled));
+    },
+    z.number().min(0).max(1),
+  ),
+  evidenceIds: z.preprocess(
+    (v) => (Array.isArray(v) ? v.map(String).filter(Boolean).slice(0, 6) : typeof v === 'string' && v ? [v] : []),
+    z.array(z.string().min(1).max(160)).max(6),
+  ),
+  urgency: z.preprocess(
+    // `low` (and anything unknown) is normal: 0.6B reuses the L0 vocabulary.
+    (v) => (typeof v === 'string' && v.trim().toLowerCase() === 'high' ? 'high' : 'normal'),
+    z.enum(['normal', 'high']),
+  ),
+  reviewAfterMinutes: z.preprocess(
+    (v) => {
+      if (v === null || v === undefined || v === '') return undefined;
+      const n = Math.round(Number(v));
+      return Number.isFinite(n) ? Math.min(120, Math.max(5, n)) : undefined;
+    },
+    z.number().int().min(5).max(120).optional(),
+  ),
+});
+
+/**
+ * Normalises the raw object before validation so a missing/blank field can
+ * never kill an otherwise usable judgement:
+ *  - `null` / `undefined` keys are dropped (`.optional()` only accepts absent);
+ *  - `defer` without a window gets the 15-minute default;
+ *  - `notify` / `feed` without a title/body borrows the reason text.
+ */
+const proposalSchema = z.preprocess((input) => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
+  const record: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+  for (const key of Object.keys(record)) {
+    if (record[key] === null || record[key] === undefined) delete record[key];
+  }
+
+  const action = typeof record.action === 'string' ? record.action.trim().toLowerCase() : '';
+  if (action === 'defer' && record.reviewAfterMinutes == null) {
+    record.reviewAfterMinutes = 15;
+  }
+  if (action === 'notify' || action === 'feed') {
+    const reason = typeof record.reason === 'string' ? record.reason.trim() : '';
+    if (record.title == null && reason) record.title = reason.slice(0, 15);
+    if (record.body == null && reason) record.body = reason.slice(0, 60);
+  }
+  return record;
+}, proposalShape);
 
 export type ProactiveProposal = z.infer<typeof proposalSchema>;
 export type DeliveryRecord = Readonly<{ id: string; topic: string; at: number; interrupt: boolean }>;

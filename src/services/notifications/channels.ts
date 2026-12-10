@@ -18,7 +18,9 @@ export const CHANNELS = {
   approval: 'muse_approval',
   liveTask: 'muse_live_task',
   chat: 'muse_chat',
-  proactive: 'muse_proactive',
+  // v2: Android freezes a channel's importance at creation, so the old
+  // `muse_proactive` (DEFAULT) could never become a heads-up channel in place.
+  proactive: 'muse_proactive_v2',
   daemon: 'muse_daemon',
 } as const;
 
@@ -48,7 +50,9 @@ export const CHANNEL_META: Record<
   proactive: {
     name: '主动提醒与简报',
     description: '上下文提醒、早晚简报、可撤销操作回执',
-    importance: Notifications.AndroidImportance.DEFAULT,
+    // HIGH is what produces a heads-up banner + vibration; DEFAULT only lands
+    // silently in the status bar on One UI.
+    importance: Notifications.AndroidImportance.HIGH,
   },
   daemon: {
     name: '后台待命',
@@ -92,6 +96,16 @@ export async function ensureNotificationChannels(
       await Notifications.deleteNotificationChannelAsync(
         channelIdFor(key, other),
       ).catch(() => undefined);
+    }
+
+    // The pre-v2 proactive ids are frozen at DEFAULT importance. Drop them so
+    // Android's channel settings do not show a dead duplicate.
+    if (key === 'proactive') {
+      for (const legacy of ['system', 'custom', 'silent'] as SoundMode[]) {
+        await Notifications.deleteNotificationChannelAsync(
+          `muse_proactive_${legacy}`,
+        ).catch(() => undefined);
+      }
     }
 
     await Notifications.setNotificationChannelAsync(id, {
