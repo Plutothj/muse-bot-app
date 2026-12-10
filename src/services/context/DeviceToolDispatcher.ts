@@ -1,6 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import * as Linking from 'expo-linking';
 import * as Calendar from 'expo-calendar';
+import * as Clipboard from 'expo-clipboard';
 
 import { useContextStore } from '@/src/store/useContextStore';
 import type { DeviceToolCallRequest } from '@/src/types/deviceTools';
@@ -588,9 +589,35 @@ export async function dispatchDeviceTool(
       };
     }
 
+    // --- Clipboard (foreground only) ---
+    case 'device.read_clipboard': {
+      // Android 10+ only blocks clipboard reads for apps that are NOT in the
+      // foreground, so an explicit question in chat is exactly the allowed case.
+      // Credential-shaped content is never forwarded to the cloud.
+      const hasString = await Clipboard.hasStringAsync().catch(() => false);
+      const text = hasString ? (await Clipboard.getStringAsync().catch(() => '')).trim() : '';
+      if (!text) {
+        return { ok: true, message: '剪贴板当前是空的', data: { text: '', length: 0 } };
+      }
+      if (
+        /(验证码|校验码|动态码|一次性密码|登录码|OTP|verification\s*code|password|密码)/i.test(text)
+      ) {
+        return {
+          ok: false,
+          message: '剪贴板内容看起来是验证码或密码，出于安全考虑不在云端读取，请手动粘贴到输入框',
+          data: { blocked: true },
+        };
+      }
+      const preview = text.slice(0, 400);
+      return {
+        ok: true,
+        message: `剪贴板有 ${text.length} 个字符`,
+        data: { text: preview, length: text.length, truncated: text.length > preview.length },
+      };
+    }
+
     // --- L3: accessibility phone-use automation ---
-    case 'device.read_ui_tree': {
-      const a11y = await getAccessibilityState();
+    case 'device.read_ui_tree': {      const a11y = await getAccessibilityState();
       if (!a11y.serviceConnected) {
         if (!a11y.settingsEnabled) {
           promptPermission({

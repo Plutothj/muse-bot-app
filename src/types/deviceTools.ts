@@ -31,10 +31,11 @@ export type DeviceToolName =
   // L2: notification reply / usage stats
   | 'device.reply_notification'
   | 'device.get_usage_summary'
-  // Local data reads: call log, launcher apps, screenshot OCR.
+  // Local data reads: call log, launcher apps, screenshot OCR, clipboard.
   | 'device.read_call_log'
   | 'device.list_installed_apps'
   | 'device.read_recent_screenshot'
+  | 'device.read_clipboard'
   // L3: accessibility automation
   | 'device.read_ui_tree'
   | 'device.android_phone_use'
