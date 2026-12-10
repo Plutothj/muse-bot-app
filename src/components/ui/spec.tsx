@@ -65,6 +65,7 @@ export function PageHeader({ left = 'menu', title, right, bordered, hideBackToCh
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
   const sheets = useSheetBus();
+  const [backPressed, setBackPressed] = useState(false);
 
   const onLeft = useCallback(() => {
     if (typeof left === 'function') {
@@ -94,19 +95,14 @@ export function PageHeader({ left = 'menu', title, right, bordered, hideBackToCh
       accessibilityRole="button"
       accessibilityLabel="返回对话"
       onPress={goHomeChat}
-      style={({ pressed }) => [
-        {
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 4,
-          paddingHorizontal: 10,
-          paddingVertical: 6,
-          borderRadius: 999,
-          backgroundColor: pressed ? palette.bgSubtle : palette.accentSoft,
-        },
+      onPressIn={() => setBackPressed(true)}
+      onPressOut={() => setBackPressed(false)}
+      style={[
+        styles.backToChatChip,
+        { backgroundColor: backPressed ? palette.bgSubtle : palette.accentSoft },
       ]}>
       <MessageCircle size={13.5} color={palette.accentPrimary} strokeWidth={2.2} />
-      <Text style={{ fontSize: 12.5, fontWeight: '600', color: palette.accentPrimary }}>
+      <Text numberOfLines={1} style={{ fontSize: 12.5, fontWeight: '600', color: palette.accentPrimary }}>
         返回对话
       </Text>
     </Pressable>
@@ -127,7 +123,7 @@ export function PageHeader({ left = 'menu', title, right, bordered, hideBackToCh
           <IconButton onPress={onLeft} accessibilityLabel="打开导航" testID="drawer-open-btn">
             <Menu size={20} color={palette.textPrimary} strokeWidth={2} />
           </IconButton>
-        ) : (
+        ) : backToChatChip ?? (
           <IconButton onPress={onLeft} accessibilityLabel="返回" testID="header-back-btn">
             <ChevronLeft size={20} color={palette.textPrimary} strokeWidth={2} />
           </IconButton>
@@ -140,7 +136,6 @@ export function PageHeader({ left = 'menu', title, right, bordered, hideBackToCh
       </View>
 
       <View style={styles.headerRight}>
-        {backToChatChip}
         {right === undefined ? (
           <>
             <IconButton
@@ -829,6 +824,14 @@ const styles = StyleSheet.create({
   },
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  backToChatChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
   iconButton: {
     width: 36,
     height: 36,

@@ -54,7 +54,7 @@ export function MemoryArchiveTools({ rawMode, onToggleRaw, onChanged }: { rawMod
           {activeFile ? <><FieldInput multiline accessibilityLabel={`编辑 ${activeFile.name}`} value={draft ?? activeFile.content} onChangeText={setDraft} editable={!save.isPending} style={{ minHeight: 300, textAlignVertical: 'top', fontFamily: 'monospace' }} /><PrimaryButton label={save.isPending ? '保存中…' : '保存 Markdown'} disabled={draft === null || save.isPending} onPress={() => save.mutate()} /></> : !files.isLoading && !files.error ? <Text style={[Typography.caption, { color: palette.textSecondary }]}>目前没有可编辑的镜像文件。</Text> : null}
         </>
       ) : null}
-      <TextButton label={rawMode ? '返回记忆星球与列表' : '查看原始 Markdown'} tone="muted" onPress={() => { setDraft(null); onToggleRaw(); }} disabled={save.isPending} />
+      <TextButton label={rawMode ? '返回记忆星球' : '查看原始 Markdown'} tone="muted" onPress={() => { setDraft(null); onToggleRaw(); }} disabled={save.isPending} />
       <TextButton label={importMemory.isPending ? '导入中…' : '导入其他 AI 的记忆文件'} tone="muted" disabled={importMemory.isPending} onPress={() => void pickFile()} />
       <SecondaryButton label={reset.isPending ? '清空中…' : '清空全部长期记忆'} disabled={reset.isPending} labelStyle={{ color: palette.statusDanger }} onPress={() => Alert.alert('清空全部长期记忆？', '个人画像、偏好、重要日期与情景记忆会被删除，且无法恢复。', [{ text: '取消', style: 'cancel' }, { text: '确认清空', style: 'destructive', onPress: () => reset.mutate() }])} />
     </View>

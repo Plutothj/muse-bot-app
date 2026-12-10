@@ -60,6 +60,7 @@ function Action({ label, onPress, disabled = false, primary = false, testID }: {
   label: string; onPress: () => void; disabled?: boolean; primary?: boolean; testID?: string;
 }) {
   const palette = useSpecPalette();
+  const [pressed, setPressed] = useState(false);
   return (
     <Pressable
       testID={testID}
@@ -67,7 +68,9 @@ function Action({ label, onPress, disabled = false, primary = false, testID }: {
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={() => { selectionHaptic(); onPress(); }}
-      style={({ pressed }) => [styles.action, {
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
+      style={[styles.action, {
         backgroundColor: primary ? palette.accentPrimary : palette.bgSubtle,
         opacity: disabled ? 0.45 : pressed ? 0.8 : 1,
       }]}>
@@ -80,6 +83,7 @@ function Checkbox({ label, checked, onChange, disabled = false, hint, testID }: 
   label: string; checked: boolean; onChange: () => void; disabled?: boolean; hint?: string; testID?: string;
 }) {
   const palette = useSpecPalette();
+  const [pressed, setPressed] = useState(false);
   return (
     <Pressable
       testID={testID}
@@ -89,7 +93,9 @@ function Checkbox({ label, checked, onChange, disabled = false, hint, testID }: 
       accessibilityState={{ checked, disabled }}
       disabled={disabled}
       onPress={() => { selectionHaptic(); onChange(); }}
-      style={({ pressed }) => [styles.checkboxRow, { opacity: disabled ? 0.45 : pressed ? 0.75 : 1 }]}>
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
+      style={[styles.checkboxRow, { opacity: disabled ? 0.45 : pressed ? 0.75 : 1 }]}>
       <View style={[styles.checkbox, { borderColor: checked ? palette.accentPrimary : palette.borderStrong, backgroundColor: checked ? palette.accentPrimary : palette.bgCanvas }]}>
         {checked ? <Check size={17} color={palette.bubbleUserText} accessible={false} /> : null}
       </View>

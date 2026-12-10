@@ -25,6 +25,7 @@ import { MuseText } from '@/src/components/ui/MuseText';
 import { EMOTION_CUES, resolveOrbEmotion } from '@/src/services/agentStatus';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useMuseStore } from '@/src/store/useMuseStore';
+import { loadOnboarding, orbColorFor } from '@/src/store/useOnboardingStore';
 import { Colors, Palette, Radius, Spacing, Typography } from '@/src/theme/tokens';
 import { Hairline, HeaderMetrics } from '@/src/theme/surfaces';
 import type { AgentRunState } from '@/src/types/muse';
@@ -84,12 +85,15 @@ function IconButton({
   palette: Palette;
   onPress?: () => void;
 }) {
+  const [pressed, setPressed] = useState(false);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
-      style={({ pressed }) => [
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
+      style={[
         styles.iconButton,
         { backgroundColor: pressed ? palette.bgSurfaceElevated : 'transparent' },
       ]}>
@@ -134,6 +138,8 @@ export function MuseHeader({
   );
   /** 00 睡眠: the agent has been idle, untouched, for a long stretch. */
   const [idleSleep, setIdleSleep] = useState(false);
+  const [backChipPressed, setBackChipPressed] = useState(false);
+  const [modelChipPressed, setModelChipPressed] = useState(false);
   /** Bumped by any explicit wake so the sleep timer restarts from zero. */
   const [idleEpoch, setIdleEpoch] = useState(0);
   const wake = () => {
@@ -205,7 +211,14 @@ export function MuseHeader({
   //
   // `interactive={false}`: the surrounding Pressable is the documented entry to
   // Activity & Permissions. The orb's own responder used to swallow that tap.
-  const avatar = <MuseBall emotion={emotion} size={46} interactive={false} />;
+  const avatar = (
+    <MuseBall
+      emotion={emotion}
+      size={46}
+      interactive={false}
+      color={orbColorFor(loadOnboarding().orbId)}
+    />
+  );
 
   return (
     <BlurView
@@ -280,7 +293,7 @@ export function MuseHeader({
               variant="chrome"
               style={[styles.name, { color: palette.textPrimary }]}
               numberOfLines={1}>
-              {title ?? 'Muse'}
+              {title ?? (loadOnboarding().name.trim() || 'Muse')}
             </MuseText>
             <View style={styles.statusRow}>
               <StatusDot palette={palette} state={status.state} />
@@ -321,15 +334,12 @@ export function MuseHeader({
               if (onBackToChatPress) onBackToChatPress();
               else useMuseStore.getState().setActiveThread('main');
             }}
-            style={({ pressed }) => [
+            onPressIn={() => setBackChipPressed(true)}
+            onPressOut={() => setBackChipPressed(false)}
+            style={[
+              styles.modelChip,
               {
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 2,
-                paddingHorizontal: 8,
-                paddingVertical: 5,
-                borderRadius: 999,
-                backgroundColor: pressed ? palette.bgSurfaceElevated : palette.accentSoft,
+                backgroundColor: backChipPressed ? palette.bgSurfaceElevated : palette.accentSoft,
               },
             ]}>
             <ChevronLeft size={14} color={palette.accentPrimary} strokeWidth={2.2} />
@@ -345,11 +355,13 @@ export function MuseHeader({
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
             sheets.openModelPicker({ threadId: activeThreadId });
           }}
-          style={({ pressed }) => [
+          onPressIn={() => setModelChipPressed(true)}
+          onPressOut={() => setModelChipPressed(false)}
+          style={[
             styles.modelChip,
             {
               maxWidth: backToChat ? 88 : 114,
-              backgroundColor: pressed
+              backgroundColor: modelChipPressed
                 ? palette.bgSurfaceElevated
                 : effectiveModel.isThreadOverride
                   ? palette.accentSoft

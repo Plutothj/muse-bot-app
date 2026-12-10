@@ -6,8 +6,8 @@ import {
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { Brain, Check, Eye, Plus, Sparkles } from 'lucide-react-native';
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { Pressable, Switch, Text, View } from 'react-native';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
+import { Pressable, Switch, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import {
   fetchCloudModels,
@@ -35,6 +35,29 @@ export type ModelPickerHandle = {
   open: (options?: { threadId?: string }) => void;
   dismiss: () => void;
 };
+
+/**
+ * Pressable with static styles: the callback form of `style` drops the layout
+ * on this RN build, which collapsed rows into a vertical stack.
+ */
+function PickerRow({ children, onPress, disabled, style }: {
+  children: ReactNode;
+  onPress: () => void;
+  disabled?: boolean;
+  style: StyleProp<ViewStyle>;
+}) {
+  const [pressed, setPressed] = useState(false);
+  return (
+    <Pressable
+      disabled={disabled}
+      onPress={onPress}
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
+      style={[style, pressed && !disabled ? { opacity: 0.72 } : null]}>
+      {children}
+    </Pressable>
+  );
+}
 
 const THINKING_ITEMS: ReadonlyArray<{ key: ThinkingLevel; label: string }> = [
   { key: 'off', label: THINKING_LABELS.off },
@@ -201,23 +224,21 @@ export const ModelPickerSheet = forwardRef<ModelPickerHandle>(function ModelPick
               borderColor: palette.borderSubtle,
               overflow: 'hidden',
             }}>
-            <Pressable
+            <PickerRow
               onPress={() => commitPreference({ mode: 'auto', modelId: null })}
-              style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 12,
-                paddingHorizontal: 14,
-                paddingVertical: 13,
-                backgroundColor:
-                  activePref.mode === 'auto'
-                    ? palette.accentSoft
-                    : pressed
-                      ? palette.bgSubtle
-                      : 'transparent',
-                borderBottomWidth: cloudModels.length > 0 ? hairline : 0,
-                borderBottomColor: palette.borderSubtle,
-              })}>
+              style={[
+                {
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 12,
+                  paddingHorizontal: 14,
+                  paddingVertical: 13,
+                  backgroundColor:
+                    activePref.mode === 'auto' ? palette.accentSoft : 'transparent',
+                  borderBottomWidth: cloudModels.length > 0 ? hairline : 0,
+                  borderBottomColor: palette.borderSubtle,
+                },
+              ]}>
               <View style={{ flex: 1, gap: 2 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                   <Sparkles size={14} color={palette.accentPrimary} />
@@ -243,32 +264,30 @@ export const ModelPickerSheet = forwardRef<ModelPickerHandle>(function ModelPick
               {activePref.mode === 'auto' ? (
                 <Check size={17} color={palette.accentPrimary} strokeWidth={2.5} />
               ) : null}
-            </Pressable>
+            </PickerRow>
 
             {cloudModels.map((model, index) => {
               const selected = activePref.mode === 'manual' && activePref.modelId === model.id;
               return (
-                <Pressable
+                <PickerRow
                   key={model.id}
                   disabled={saving}
                   onPress={() => {
                     if (!model.available) { setAddOpen(true); return; }
                     void commitPreference({ mode: 'manual', modelId: model.id });
                   }}
-                  style={({ pressed }) => ({
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 12,
-                    paddingHorizontal: 14,
-                    paddingVertical: 12,
-                    backgroundColor: selected
-                      ? palette.accentSoft
-                      : pressed
-                        ? palette.bgSubtle
-                        : 'transparent',
-                    borderBottomWidth: index === cloudModels.length - 1 ? 0 : hairline,
-                    borderBottomColor: palette.borderSubtle,
-                  })}>
+                  style={[
+                    {
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 12,
+                      paddingHorizontal: 14,
+                      paddingVertical: 12,
+                      backgroundColor: selected ? palette.accentSoft : 'transparent',
+                      borderBottomWidth: index === cloudModels.length - 1 ? 0 : hairline,
+                      borderBottomColor: palette.borderSubtle,
+                    },
+                  ]}>
                   <View style={{ flex: 1, gap: 3 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <Text style={{ fontSize: 14.5, fontWeight: '600', color: palette.textPrimary }}>
@@ -315,7 +334,7 @@ export const ModelPickerSheet = forwardRef<ModelPickerHandle>(function ModelPick
                   {selected ? (
                     <Check size={17} color={palette.accentPrimary} strokeWidth={2.5} />
                   ) : null}
-                </Pressable>
+                </PickerRow>
               );
             })}
           </View>

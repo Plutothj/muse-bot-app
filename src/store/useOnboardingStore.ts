@@ -22,6 +22,11 @@ export const ORB_PRESETS: OrbPreset[] = [
 
 export const NAME_SUGGESTIONS = ['Muse', 'Jarvis', 'Nova', 'Echo'];
 
+/** Resolves the persisted orb preset to its single brand hue. */
+export function orbColorFor(orbId: string): string {
+  return ORB_PRESETS.find((preset) => preset.id === orbId)?.color ?? ORB_PRESETS[0].color;
+}
+
 export const TONE_OPTIONS: Array<{ id: ToneProfile; label: string; preview: string }> = [
   {
     id: 'concise',

@@ -9,7 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MuseBall } from '@/src/components/museBall/MuseBall';
 import { IconButton, PrimaryButton, hairline, useSpecPalette } from '@/src/components/ui/spec';
 import { displayNameOf, useMemoryFacts } from '@/src/hooks/useDisplayName';
-import { loadOnboarding } from '@/src/store/useOnboardingStore';
+import { loadOnboarding, orbColorFor } from '@/src/store/useOnboardingStore';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import { Radius } from '@/src/theme/tokens';
 
@@ -140,9 +140,16 @@ export function CustomDrawerContent(props: any) {
         {/* Identity */}
         <View style={styles.identityRow}>
           <View style={styles.identityLeft}>
-            <MuseBall emotion="02" size={26} interactive={false} />
+            <MuseBall
+              emotion="02"
+              size={26}
+              interactive={false}
+              color={orbColorFor(loadOnboarding().orbId)}
+            />
             <View style={{ minWidth: 0 }}>
-              <Text style={{ fontSize: 16, fontWeight: '700', color: palette.textPrimary }}>Muse</Text>
+              <Text style={{ fontSize: 16, fontWeight: '700', color: palette.textPrimary }}>
+                {loadOnboarding().name.trim() || 'Muse'}
+              </Text>
               <View style={styles.statusRow}>
                 <View
                   style={[
