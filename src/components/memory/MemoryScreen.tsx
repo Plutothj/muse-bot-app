@@ -2,10 +2,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AccessibilityInfo, Alert, Pressable, Text, View, useWindowDimensions } from 'react-native';
+import { AccessibilityInfo, Pressable, Text, View, useWindowDimensions } from 'react-native';
 
 import { ApiError } from '@/src/api/http';
 import { memoryApi } from '@/src/api/memory';
+import { alertDialog, confirmDialog } from '@/src/components/sheets/ConfirmSheet';
 import { CalendarImportSheet } from '@/src/components/memory/CalendarImportSheet';
 import { MemoryArchiveTools } from '@/src/components/memory/MemoryArchiveTools';
 import { MemoryContextPanel } from '@/src/components/memory/MemoryContextPanel';
@@ -64,7 +65,7 @@ export default function MemoryScreen() {
   const groups = [...new Set(pageNodes.map(groupName))];
   const failure = profile.error ?? facts.error;
 
-  const removeEpisode = useMutation({ mutationFn: memoryApi.deleteEpisode, onSuccess: () => { void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); invalidate(); }, onError: (error) => Alert.alert('忘掉失败', error instanceof Error ? error.message : '请重试') });
+  const removeEpisode = useMutation({ mutationFn: memoryApi.deleteEpisode, onSuccess: () => { void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); invalidate(); }, onError: (error) => void alertDialog({ title: '忘掉失败', message: error instanceof Error ? error.message : '请重试' }) });
 
   async function importDates(items: CalendarMemoryDraft[]) {
     let saved = 0;
@@ -111,7 +112,7 @@ export default function MemoryScreen() {
           <MemoryProfilePanel profile={profile.data} onSelect={select} onOpenArchive={() => setRawMode(true)} />
           <MemoryContextPanel />
           <MemorySourcesPanel />
-          {episodes.data?.length ? <View style={{ gap: 10 }}><SectionHeading>近期情景 · 近 30 天</SectionHeading>{episodes.data.map((episode) => <View key={episode.id} style={{ paddingVertical: 10, gap: 6, borderBottomWidth: hairline, borderBottomColor: palette.borderSubtle }}><Text style={[Typography.caption, { color: palette.textSecondary }]}>{new Date(episode.occurredAt).toLocaleDateString()}</Text><Text style={[Typography.bodyChat, { color: palette.textPrimary }]}>{episode.summary}</Text><TextButton label="忘掉这段情景" tone="muted" disabled={removeEpisode.isPending} onPress={() => Alert.alert('忘掉这段情景？', 'Muse 将不再使用这条情景记忆。', [{ text: '取消', style: 'cancel' }, { text: '忘掉', style: 'destructive', onPress: () => removeEpisode.mutate(episode.id) }])} /></View>)}</View> : null}
+          {episodes.data?.length ? <View style={{ gap: 10 }}><SectionHeading>近期情景 · 近 30 天</SectionHeading>{episodes.data.map((episode) => <View key={episode.id} style={{ paddingVertical: 10, gap: 6, borderBottomWidth: hairline, borderBottomColor: palette.borderSubtle }}><Text style={[Typography.caption, { color: palette.textSecondary }]}>{new Date(episode.occurredAt).toLocaleDateString()}</Text><Text style={[Typography.bodyChat, { color: palette.textPrimary }]}>{episode.summary}</Text><TextButton label="忘掉这段情景" tone="muted" disabled={removeEpisode.isPending} onPress={() => void confirmDialog({ title: '忘掉这段情景？', message: 'Muse 将不再使用这条情景记忆。', confirmLabel: '忘掉', destructive: true }).then((confirmed) => { if (confirmed) removeEpisode.mutate(episode.id); })} /></View>)}</View> : null}
           {episodes.error ? <Text style={[Typography.caption, { color: palette.statusWarning }]}>近期情景读取失败，可重试同步记忆。</Text> : null}
         </>
       ) : null}

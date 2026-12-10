@@ -12,12 +12,13 @@ import { router } from 'expo-router';
 import { Activity, ChevronLeft, Mic, MicOff, Square, X } from 'lucide-react-native';
 import { MotiView } from 'moti';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { IconButton, Segmented, useSpecPalette } from '@/src/components/ui/spec';
 import { MuseBall } from '@/src/components/museBall/MuseBall';
 import { useSheetBus } from '@/src/components/sheets/sheetBus';
+import { alertDialog } from '@/src/components/sheets/ConfirmSheet';
 import { fetchWithAuth } from '@/src/api/http';
 import { transcribeAudio } from '@/src/api/upload';
 import { useMuseChat } from '@/src/services/useMuseChat';
@@ -179,7 +180,10 @@ export default function VoiceScreen() {
         await sendMessage({ text: said });
       } catch (error) {
         setPhase('error');
-        Alert.alert('语音识别失败', error instanceof Error ? error.message : '请重试');
+        void alertDialog({
+          title: '语音识别失败',
+          message: error instanceof Error ? error.message : '请重试',
+        });
       }
       return;
     }
@@ -202,7 +206,10 @@ export default function VoiceScreen() {
       recorder.record();
     } catch (error) {
       setPhase('error');
-      Alert.alert('无法开始录音', error instanceof Error ? error.message : '请重试');
+      void alertDialog({
+        title: '无法开始录音',
+        message: error instanceof Error ? error.message : '请重试',
+      });
     }
   }, [recorder, sendMessage, sheets]);
 

@@ -2,10 +2,11 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef } from 'react';
-import { Alert, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
 import { queryKeys, refreshWorkflowSurfaces, useWorkflowsQuery } from '@/src/api/queries';
+import { confirmDialog } from '@/src/components/sheets/ConfirmSheet';
 import { useSheetBus } from '@/src/components/sheets/sheetBus';
 import {
   SpecPage,
@@ -184,10 +185,14 @@ export default function WorkflowsScreen() {
   }
 
   function confirmDelete(workflow: WorkflowRecord) {
-    Alert.alert(`删除「${workflow.name}」？`, '删除后将停止定时运行且无法恢复。', [
-      { text: '取消', style: 'cancel' },
-      { text: '确认删除', style: 'destructive', onPress: () => remove.mutate(workflow.id) },
-    ]);
+    void confirmDialog({
+      title: `删除「${workflow.name}」？`,
+      message: '删除后将停止定时运行且无法恢复。',
+      confirmLabel: '确认删除',
+      destructive: true,
+    }).then((confirmed) => {
+      if (confirmed) remove.mutate(workflow.id);
+    });
   }
 
   return (

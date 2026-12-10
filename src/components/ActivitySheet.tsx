@@ -7,11 +7,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { forwardRef, useEffect, useState } from 'react';
-import { Alert, Pressable, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 
 import { apiFetch, isAuthError } from '@/src/api/http';
 import { queryKeys, refreshWorkflowSurfaces, useWorkflowsQuery } from '@/src/api/queries';
 import { restorePII } from '@/src/ai/local/piiRedaction';
+import { alertDialog } from '@/src/components/sheets/ConfirmSheet';
 import { syncPendingApprovalsFromServer } from '@/src/services/context/resolveCloudApproval';
 import { showToast } from '@/src/services/toast';
 import { useMuseStore } from '@/src/store/useMuseStore';
@@ -103,7 +104,7 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
       void client.invalidateQueries({ queryKey: ['standing-permissions'] });
     },
     onError: (error) => {
-      Alert.alert('无法撤销', error instanceof Error ? error.message : '请稍后再试');
+      void alertDialog({ title: '无法撤销', message: error instanceof Error ? error.message : '请稍后再试' });
     },
   });
 
@@ -129,7 +130,7 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
       void client.invalidateQueries({ queryKey: ['active-runs'] });
     },
     onError: (error) => {
-      Alert.alert('无法终止', error instanceof Error ? error.message : '请稍后再试');
+      void alertDialog({ title: '无法终止', message: error instanceof Error ? error.message : '请稍后再试' });
     },
   });
 
@@ -157,7 +158,7 @@ export const ActivitySheet = forwardRef<BottomSheetModal>(function ActivitySheet
     },
     onError: (error) => {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Alert.alert('无法撤销', error instanceof Error ? error.message : '请稍后再试');
+      void alertDialog({ title: '无法撤销', message: error instanceof Error ? error.message : '请稍后再试' });
     },
   });
 

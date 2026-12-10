@@ -4,11 +4,12 @@ import { router, useLocalSearchParams } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import { History, Share2 } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 
 import { useColorScheme } from '@/components/useColorScheme';
 import { restorePII } from '@/src/ai/local/piiRedaction';
+import { alertDialog } from '@/src/components/sheets/ConfirmSheet';
 import {
   FieldInput,
   IconButton,
@@ -181,7 +182,10 @@ export default function ArtifactViewerScreen() {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (error) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Alert.alert('修改失败', error instanceof Error ? error.message : '请稍后重试');
+      void alertDialog({
+        title: '修改失败',
+        message: error instanceof Error ? error.message : '请稍后重试',
+      });
     } finally {
       setSaving(false);
     }
@@ -197,7 +201,10 @@ export default function ArtifactViewerScreen() {
       setVersions((current) => current.slice(1));
       setDetail({ ...detail, htmlContent: previous, updatedAt: new Date().toISOString() });
     } catch (error) {
-      Alert.alert('回退失败', error instanceof Error ? error.message : '请稍后重试');
+      void alertDialog({
+        title: '回退失败',
+        message: error instanceof Error ? error.message : '请稍后重试',
+      });
     } finally {
       setSaving(false);
     }
@@ -210,7 +217,7 @@ export default function ArtifactViewerScreen() {
 
     try {
       if (!(await Sharing.isAvailableAsync())) {
-        Alert.alert('无法分享', '当前设备不支持系统分享');
+        void alertDialog({ title: '无法分享', message: '当前设备不支持系统分享' });
         return;
       }
       const safeName = title.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40) || 'artifact';
@@ -222,7 +229,10 @@ export default function ArtifactViewerScreen() {
         UTI: 'public.html',
       });
     } catch (error) {
-      Alert.alert('导出失败', error instanceof Error ? error.message : '请稍后重试');
+      void alertDialog({
+        title: '导出失败',
+        message: error instanceof Error ? error.message : '请稍后重试',
+      });
     }
   }
 

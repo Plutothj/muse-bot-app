@@ -12,11 +12,13 @@ import {
   PermissionWizardSheet,
   type PermissionWizardHandle,
 } from '@/src/components/permissions/PermissionWizardSheet';
+import { ConfirmSheetHost } from '@/src/components/sheets/ConfirmSheet';
 import { SheetBusContext, type SheetBus } from '@/src/components/sheets/sheetBus';
 
 /**
  * Mounts global sheets once above the router: Activity, SideChat,
- * Pre-Permission Primer, and the Step-by-Step Permission Wizard.
+ * Pre-Permission Primer, the Step-by-Step Permission Wizard, and the shared
+ * confirm/alert sheet that replaced Android's native dialogs.
  */
 export function GlobalSheetsProvider({ children }: { children: React.ReactNode }) {
   const activityRef = useRef<BottomSheetModal>(null);
@@ -44,6 +46,7 @@ export function GlobalSheetsProvider({ children }: { children: React.ReactNode }
       <ModelPickerSheet ref={modelPickerRef} />
       <PermissionPrimerSheet ref={primerRef} />
       <PermissionWizardSheet ref={wizardRef} />
+      <ConfirmSheetHost />
     </SheetBusContext.Provider>
   );
 }

@@ -2,10 +2,11 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
-import { Alert, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
 import { memoryApi } from '@/src/api/memory';
+import { alertDialog, confirmDialog } from '@/src/components/sheets/ConfirmSheet';
 import { FieldInput, PrimaryButton, SecondaryButton, SectionHeading, TextButton, Typography, useSpecPalette } from '@/src/components/ui/spec';
 
 export function MemoryArchiveTools({ rawMode, onToggleRaw, onChanged }: { rawMode: boolean; onToggleRaw: () => void; onChanged: () => void }) {
@@ -14,7 +15,8 @@ export function MemoryArchiveTools({ rawMode, onToggleRaw, onChanged }: { rawMod
   const [draft, setDraft] = useState<string | null>(null);
   const files = useQuery({ queryKey: ['memory-files'], queryFn: memoryApi.files, enabled: rawMode, retry: 1 });
   const activeFile = files.data?.[fileIndex] ?? files.data?.[0];
-  const showError = (title: string, failure: unknown) => Alert.alert(title, failure instanceof Error ? failure.message : '请稍后重试');
+  const showError = (title: string, failure: unknown) =>
+    void alertDialog({ title, message: failure instanceof Error ? failure.message : '请稍后重试' });
   const save = useMutation({
     mutationFn: () => memoryApi.saveFile(activeFile!.name, draft!),
     onSuccess: () => { setDraft(null); onChanged(); void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); },
@@ -22,7 +24,7 @@ export function MemoryArchiveTools({ rawMode, onToggleRaw, onChanged }: { rawMod
   });
   const reset = useMutation({
     mutationFn: memoryApi.reset,
-    onSuccess: () => { setDraft(null); onChanged(); void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning); Alert.alert('已清空长期记忆', '个人画像、长期记忆和情景记忆已清空。'); },
+    onSuccess: () => { setDraft(null); onChanged(); void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning); void alertDialog({ title: '已清空长期记忆', message: '个人画像、长期记忆和情景记忆已清空。' }); },
     onError: (failure) => showError('清空失败', failure),
   });
   const importMemory = useMutation({
@@ -32,7 +34,7 @@ export function MemoryArchiveTools({ rawMode, onToggleRaw, onChanged }: { rawMod
     onSuccess: (result) => {
       onChanged();
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      Alert.alert('导入完成', `新增或更新 ${result.written ?? 0} 条记忆。${result.skipped?.length ? `\n跳过：${result.skipped.join('、')}` : ''}`);
+      void alertDialog({ title: '导入完成', message: `新增或更新 ${result.written ?? 0} 条记忆。${result.skipped?.length ? `\n跳过：${result.skipped.join('、')}` : ''}` });
     },
     onError: (failure) => showError('导入失败', failure),
   });
@@ -56,7 +58,7 @@ export function MemoryArchiveTools({ rawMode, onToggleRaw, onChanged }: { rawMod
       ) : null}
       <TextButton label={rawMode ? '返回记忆星球' : '查看原始 Markdown'} tone="muted" onPress={() => { setDraft(null); onToggleRaw(); }} disabled={save.isPending} />
       <TextButton label={importMemory.isPending ? '导入中…' : '导入其他 AI 的记忆文件'} tone="muted" disabled={importMemory.isPending} onPress={() => void pickFile()} />
-      <SecondaryButton label={reset.isPending ? '清空中…' : '清空全部长期记忆'} disabled={reset.isPending} labelStyle={{ color: palette.statusDanger }} onPress={() => Alert.alert('清空全部长期记忆？', '个人画像、偏好、重要日期与情景记忆会被删除，且无法恢复。', [{ text: '取消', style: 'cancel' }, { text: '确认清空', style: 'destructive', onPress: () => reset.mutate() }])} />
+      <SecondaryButton label={reset.isPending ? '清空中…' : '清空全部长期记忆'} disabled={reset.isPending} labelStyle={{ color: palette.statusDanger }} onPress={() => void confirmDialog({ title: '清空全部长期记忆？', message: '个人画像、偏好、重要日期与情景记忆会被删除，且无法恢复。', confirmLabel: '确认清空', destructive: true }).then((confirmed) => { if (confirmed) reset.mutate(); })} />
     </View>
   );
 }

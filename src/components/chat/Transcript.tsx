@@ -23,7 +23,6 @@ import {
 import { AnimatePresence, MotiView } from 'moti';
 import { memo, useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
   Platform,
   Pressable,
   StyleSheet,
@@ -82,6 +81,17 @@ const USER_WIDTH = '74%' as const;
 const DIVIDER_GAP_MS = 5 * 60 * 1000;
 /** Consecutive bubbles from the same side within 2 minutes merge into one group. */
 const BUBBLE_GROUP_GAP_MS = 2 * 60 * 1000;
+
+/**
+ * The composer appends the recalled local-memory block to the outbound text so
+ * the cloud can see it (v2 spec 5.1). It must never render in the bubble, so it
+ * is stripped while the transcript is built — the stored/server text is left
+ * untouched, and copy/quote actions also stay clean.
+ */
+const LOCAL_MEMORY_BLOCK_RE = /\n\n【本机相关记忆（已脱敏）】[\s\S]*$/;
+function stripLocalMemoryBlock(text: string): string {
+  return text.replace(LOCAL_MEMORY_BLOCK_RE, '');
+}
 
 export type TranscriptItem =
   | { kind: 'divider'; id: string; time: Date }
@@ -204,7 +214,7 @@ export function buildTranscript(
         items.push({
           kind: 'user',
           id: message.id,
-          text: (message.content ?? '').trim(),
+          text: stripLocalMemoryBlock(message.content ?? '').trim(),
           createdAt,
           attachmentNames: message.attachmentNames,
           attachmentUris: message.attachmentUris,
@@ -398,7 +408,7 @@ export function buildTranscript(
     if (persistedIds.has(message.id)) continue;
 
     if (message.role === 'user') {
-      items.push({ kind: 'user', id: message.id, text, createdAt });
+      items.push({ kind: 'user', id: message.id, text: stripLocalMemoryBlock(text), createdAt });
       continue;
     }
 

@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, Text, TextInput, View } from 'react-native';
+import { Pressable, Text, TextInput, View } from 'react-native';
 
 import {
   localAIEngine,
@@ -31,6 +31,7 @@ import {
   type LocalRuntimeStatus,
 } from '@/src/ai/local/runtimeTelemetry';
 import { isLlamaNativeLinked } from '@/src/ai/local/slmRuntime';
+import { confirmDialog } from '@/src/components/sheets/ConfirmSheet';
 import {
   ListRow,
   ProgressBar,
@@ -208,24 +209,19 @@ export default function LocalAIScreen() {
   }
 
   function confirmDelete(spec: LocalModelSpec) {
-    Alert.alert(
-      `删除 ${spec.shortName}？`,
-      `将从手机释放约 ${spec.sizeLabel} 空间，之后可随时重新下载。`,
-      [
-        { text: '取消', style: 'cancel' },
-        {
-          text: '删除',
-          style: 'destructive',
-          onPress: () => {
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-            void deleteModel(spec.id).then(() => {
-              showToast(`已删除 ${spec.shortName}`);
-              return refreshAll();
-            });
-          },
-        },
-      ],
-    );
+    void confirmDialog({
+      title: `删除 ${spec.shortName}？`,
+      message: `将从手机释放约 ${spec.sizeLabel} 空间，之后可随时重新下载。`,
+      confirmLabel: '删除',
+      destructive: true,
+    }).then((confirmed) => {
+      if (!confirmed) return;
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      void deleteModel(spec.id).then(() => {
+        showToast(`已删除 ${spec.shortName}`);
+        return refreshAll();
+      });
+    });
   }
 
   async function runLocalTest() {

@@ -2,10 +2,11 @@ import { BottomSheetBackdrop, BottomSheetModal, BottomSheetScrollView } from '@g
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { memoryApi, type MemoryCategory, type MemoryFact } from '@/src/api/memory';
+import { confirmDialog } from '@/src/components/sheets/ConfirmSheet';
 import { ImportantDateFields, MemoryChoices, MemorySheetInput } from '@/src/components/memory/ImportantDateFields';
 import { FieldLabel, PrimaryButton, SecondaryButton, TextButton, Typography, sheetBackground, useSpecPalette } from '@/src/components/ui/spec';
 import { MEMORY_CATEGORIES, importantDateError, memoryCategoryLabel, newImportantDate, readMemoryDate, type MemoryNode } from '@/src/services/memoryGraphModel';
@@ -103,7 +104,7 @@ export function MemoryDetailSheet({ node, onClose, onChanged }: { node: MemoryNo
         </View>
         {error ? <Text accessibilityRole="alert" accessibilityLiveRegion="assertive" style={[Typography.caption, { color: palette.statusDanger }]}>{error}</Text> : null}
         {node.editable && !isPlace ? <PrimaryButton testID="memory-detail-save" label={pending ? '保存中…' : isNew ? '保存到长期记忆' : hasConflict && !node.profile ? '确认这条内容并保存' : '保存修改'} disabled={pending || profileUnchanged} onPress={() => void change()} /> : null}
-        {!isNew && node.editable && !isPlace ? <TextButton label={hasConflict ? '忘掉这项画像及同名事实' : '忘掉这条记忆'} tone="danger" disabled={pending} onPress={() => Alert.alert(hasConflict ? '一并忘掉画像和同名事实？' : '忘掉这条记忆？', hasConflict ? '两条不同内容都会被忘掉，Muse 会停止使用这一项记忆。' : '删除后 Muse 会停止使用这条记忆。', [{ text: '取消', style: 'cancel' }, { text: '忘掉', style: 'destructive', onPress: () => void change(true) }])} /> : null}
+        {!isNew && node.editable && !isPlace ? <TextButton label={hasConflict ? '忘掉这项画像及同名事实' : '忘掉这条记忆'} tone="danger" disabled={pending} onPress={() => void confirmDialog({ title: hasConflict ? '一并忘掉画像和同名事实？' : '忘掉这条记忆？', message: hasConflict ? '两条不同内容都会被忘掉，Muse 会停止使用这一项记忆。' : '删除后 Muse 会停止使用这条记忆。', confirmLabel: '忘掉', destructive: true }).then((confirmed) => { if (confirmed) void change(true); })} /> : null}
         <TextButton label="关闭" tone="muted" disabled={pending} onPress={() => sheet.current?.dismiss()} />
       </BottomSheetScrollView>
     </BottomSheetModal>

@@ -1,7 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, AppState, Platform, Pressable, Text, View } from 'react-native';
+import { AppState, Platform, Pressable, Text, View } from 'react-native';
 
 import {
   fetchBrainRuns,
@@ -12,6 +12,7 @@ import {
 import { restorePII } from '@/src/ai/local/piiRedaction';
 
 import { useSheetBus } from '@/src/components/sheets/sheetBus';
+import { alertDialog, confirmDialog } from '@/src/components/sheets/ConfirmSheet';
 import {
   ListRow,
   Segmented,
@@ -128,10 +129,10 @@ export default function SensingScreen() {
       showToast(`大脑决策：${res.run?.action ?? res.outcome}`);
       void refreshBrainConsole();
     } catch (error) {
-      Alert.alert(
-        '唤醒大脑失败',
-        error instanceof Error ? error.message : '请确认云端服务已启动且网络畅通',
-      );
+      void alertDialog({
+        title: '唤醒大脑失败',
+        message: error instanceof Error ? error.message : '请确认云端服务已启动且网络畅通',
+      });
     } finally {
       setProbeBusy(false);
     }
@@ -231,10 +232,13 @@ export default function SensingScreen() {
       return;
     }
     if (check.meta?.servicesEnabled === false) {
-      Alert.alert('系统定位总开关未开启', '请先打开手机系统的「位置信息」总开关。', [
-        { text: '取消', style: 'cancel' },
-        { text: '去打开', onPress: () => void openLocationSourceSettings() },
-      ]);
+      void confirmDialog({
+        title: '系统定位总开关未开启',
+        message: '请先打开手机系统的「位置信息」总开关。',
+        confirmLabel: '去打开',
+      }).then((open) => {
+        if (open) void openLocationSourceSettings();
+      });
       return;
     }
     setLocTesting(true);
@@ -254,14 +258,16 @@ export default function SensingScreen() {
   async function probeNearby(keywords: string) {
     const current = snapshot.location;
     if (current?.lat === undefined || current?.lng === undefined) {
-      Alert.alert('没有坐标', '先点「同步设备快照」获取当前位置');
+      void alertDialog({ title: '没有坐标', message: '先点「同步设备快照」获取当前位置' });
       return;
     }
     setAmapBusy(keywords);
     try {
       const results = await searchNearby({ lat: current.lat, lng: current.lng, keywords, radius: 3000, limit: 5 });
       setNearby(results);
-      if (results.length === 0) Alert.alert('没有结果', '附近没找到匹配地点，或高德 Key 未配置');
+      if (results.length === 0) {
+        void alertDialog({ title: '没有结果', message: '附近没找到匹配地点，或高德 Key 未配置' });
+      }
     } finally {
       setAmapBusy(null);
     }
@@ -271,7 +277,7 @@ export default function SensingScreen() {
     setAmapBusy('weather');
     try {
       const text = await localWeather({ city: snapshot.location?.city });
-      Alert.alert('本地天气', text ?? '拿不到天气：检查高德 Key 或城市');
+      void alertDialog({ title: '本地天气', message: text ?? '拿不到天气：检查高德 Key 或城市' });
     } finally {
       setAmapBusy(null);
     }
@@ -286,7 +292,7 @@ export default function SensingScreen() {
     try {
       const tag = await readNextTag();
       if (!tag) {
-        Alert.alert('没有读到标签', '请把手机背面贴近标签后重试');
+        void alertDialog({ title: '没有读到标签', message: '请把手机背面贴近标签后重试' });
         return;
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -661,7 +667,10 @@ export default function SensingScreen() {
           title="同步电量 / 网络 / 位置 / 日历"
           onPress={async () => {
             const result = await syncDeviceSnapshot();
-            Alert.alert(result.ok ? '设备状态已同步' : '无法同步', result.message);
+            void alertDialog({
+              title: result.ok ? '设备状态已同步' : '无法同步',
+              message: result.message,
+            });
           }}
           right={<Text style={[Typography.caption, { color: palette.accentPrimary }]}>同步</Text>}
         />
@@ -669,7 +678,10 @@ export default function SensingScreen() {
           title="检测剪贴板单号"
           onPress={async () => {
             const match = await readClipboardSignal();
-            Alert.alert('剪贴板检测', match ? `识别到单号：${match}` : '未匹配到航班号或快递单号');
+            void alertDialog({
+              title: '剪贴板检测',
+              message: match ? `识别到单号：${match}` : '未匹配到航班号或快递单号',
+            });
           }}
           right={<Text style={[Typography.caption, { color: palette.accentPrimary }]}>检测</Text>}
         />
@@ -680,7 +692,7 @@ export default function SensingScreen() {
             const result = await simulateDeviceToolCall('device.speak_briefing', {
               text: '今天 3 场会议，2 个包裹在途。',
             });
-            Alert.alert('设备工具调用', result.message);
+            void alertDialog({ title: '设备工具调用', message: result.message });
           }}
           right={<Text style={[Typography.caption, { color: palette.accentPrimary }]}>运行</Text>}
         />
@@ -757,12 +769,12 @@ export default function SensingScreen() {
                     onPress={() => {
                       const decision = simulateScenario(scenario);
                       void deliverProactiveMessage({ decision, source: scenario.group }).then((delivered) => {
-                        Alert.alert(
-                          delivered ? decision.title ?? '主动提醒' : '静默处理',
-                          delivered
+                        void alertDialog({
+                          title: delivered ? decision.title ?? '主动提醒' : '静默处理',
+                          message: delivered
                             ? `${decision.body ?? ''}\n\n已插入对话流 · Tier ${decision.tier}`
                             : `未触达：${decision.reason ?? 'Tier 0'}`,
-                        );
+                        });
                       });
                     }}
                   />
@@ -788,7 +800,7 @@ export default function SensingScreen() {
                 requiresUserConfirm: false,
                 expiresAt: new Date(Date.now() + 60_000).toISOString(),
               });
-              Alert.alert('日历读取', result.message);
+              void alertDialog({ title: '日历读取', message: result.message });
             },
           },
           {
@@ -807,7 +819,7 @@ export default function SensingScreen() {
                 requiresUserConfirm: false,
                 expiresAt: new Date(Date.now() + 60_000).toISOString(),
               });
-              Alert.alert('创建日程（含双提醒）', result.message);
+              void alertDialog({ title: '创建日程（含双提醒）', message: result.message });
             },
           },
           {
@@ -820,18 +832,19 @@ export default function SensingScreen() {
                 requiresUserConfirm: false,
                 expiresAt: new Date(Date.now() + 60_000).toISOString(),
               });
-              Alert.alert('系统闹钟', result.message);
+              void alertDialog({ title: '系统闹钟', message: result.message });
             },
           },
           {
             title: '检查短信 / 拨号权限',
             run: async () => {
               const state = await getTelephonyPermissionState();
-              Alert.alert(
-                '短信与拨号权限',
-                `短信（SEND_SMS）：${state.sms ? '已授予' : '未授予 → 将改为打开短信界面预填'}\n` +
+              void alertDialog({
+                title: '短信与拨号权限',
+                message:
+                  `短信（SEND_SMS）：${state.sms ? '已授予' : '未授予 → 将改为打开短信界面预填'}\n` +
                   `拨号（CALL_PHONE）：${state.call ? '已授予' : '未授予 → 将改为打开拨号盘预填'}`,
-              );
+              });
             },
           },
           {
@@ -844,7 +857,7 @@ export default function SensingScreen() {
                 requiresUserConfirm: false,
                 expiresAt: new Date(Date.now() + 60_000).toISOString(),
               });
-              Alert.alert('使用时长', result.message);
+              void alertDialog({ title: '使用时长', message: result.message });
             },
           },
           {
@@ -852,17 +865,17 @@ export default function SensingScreen() {
             run: async () => {
               const tree = await readUiTree();
               if (!tree) {
-                Alert.alert('无法读取 UI 树', '请先在 Android 权限页开启无障碍服务');
+                void alertDialog({ title: '无法读取 UI 树', message: '请先在 Android 权限页开启无障碍服务' });
                 return;
               }
               const summary = (tree.nodes as Array<{ type?: string; text?: string }>)
                 .slice(0, 8)
                 .map((node) => `${node.type ?? '?'}: ${node.text ?? ''}`)
                 .join('\n');
-              Alert.alert(
-                `UI 树 · ${tree.packageName}`,
-                `${tree.nodes.length} 个可交互节点 · hash ${tree.screenHash}\n\n${summary}`,
-              );
+              void alertDialog({
+                title: `UI 树 · ${tree.packageName}`,
+                message: `${tree.nodes.length} 个可交互节点 · hash ${tree.screenHash}\n\n${summary}`,
+              });
             },
           },
           {
@@ -875,7 +888,7 @@ export default function SensingScreen() {
                 requiresUserConfirm: false,
                 expiresAt: new Date(Date.now() + 60_000).toISOString(),
               });
-              Alert.alert('原生权限状态', result.message);
+              void alertDialog({ title: '原生权限状态', message: result.message });
             },
           },
         ].map((item, index, list) => (

@@ -4,9 +4,10 @@ import * as Haptics from 'expo-haptics';
 import * as Sharing from 'expo-sharing';
 import { useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 
 import { apiFetch, API_BASE_URL } from '@/src/api/http';
+import { alertDialog, confirmDialog } from '@/src/components/sheets/ConfirmSheet';
 import {
   FieldInput,
   ListRow,
@@ -100,7 +101,10 @@ function ConnectorsPanel() {
     },
     onError: (error, _input, context) => {
       if (context?.previous) client.setQueryData(['connectors'], context.previous);
-      Alert.alert('保存失败', error instanceof Error ? error.message : '请稍后再试');
+      void alertDialog({
+        title: '保存失败',
+        message: error instanceof Error ? error.message : '请稍后再试',
+      });
     },
     onSuccess: (result) => {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -232,7 +236,7 @@ function ServerPanel() {
                   deviceChannel.reconnect();
                   Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
                 } catch {
-                  Alert.alert('清除失败', '无法更新安全存储，请稍后重试。');
+                  void alertDialog({ title: '清除失败', message: '无法更新安全存储，请稍后重试。' });
                 }
               }}
             />
@@ -273,10 +277,13 @@ function ServerPanel() {
                 Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
                 setSaved(true);
                 setToken('');
-                Alert.alert('已连接', '访问令牌已验证并安全保存，可返回聊天重试。');
+                void alertDialog({ title: '已连接', message: '访问令牌已验证并安全保存，可返回聊天重试。' });
               } catch (error) {
                 Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-                Alert.alert('未能保存', error instanceof Error ? error.message : '请检查服务地址和访问令牌后重试。');
+                void alertDialog({
+                  title: '未能保存',
+                  message: error instanceof Error ? error.message : '请检查服务地址和访问令牌后重试。',
+                });
               } finally {
                 setSaving(false);
               }
@@ -320,10 +327,13 @@ function DiagnosticsPanel() {
       if (await Sharing.isAvailableAsync()) {
         await Sharing.shareAsync(file.uri, { mimeType: 'application/json', dialogTitle: '导出诊断日志' });
       } else {
-        Alert.alert('已保存', file.uri);
+        void alertDialog({ title: '已保存', message: file.uri });
       }
     } catch (error) {
-      Alert.alert('导出失败', error instanceof Error ? error.message : '请稍后再试');
+      void alertDialog({
+        title: '导出失败',
+        message: error instanceof Error ? error.message : '请稍后再试',
+      });
     } finally {
       setBusy(false);
     }
@@ -345,17 +355,16 @@ function DiagnosticsPanel() {
             label="清空"
             tone="danger"
             onPress={() =>
-              Alert.alert('清空诊断日志？', '只删除本机记录，不影响云端。', [
-                { text: '取消', style: 'cancel' },
-                {
-                  text: '清空',
-                  style: 'destructive',
-                  onPress: () => {
-                    diagnostics.clear();
-                    refresh();
-                  },
-                },
-              ])
+              void confirmDialog({
+                title: '清空诊断日志？',
+                message: '只删除本机记录，不影响云端。',
+                confirmLabel: '清空',
+                destructive: true,
+              }).then((confirmed) => {
+                if (!confirmed) return;
+                diagnostics.clear();
+                refresh();
+              })
             }
           />
         </View>

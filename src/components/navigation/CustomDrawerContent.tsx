@@ -3,10 +3,11 @@ import * as Haptics from 'expo-haptics';
 import { router, usePathname } from 'expo-router';
 import { X } from 'lucide-react-native';
 import { useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { MuseBall } from '@/src/components/museBall/MuseBall';
+import { actionDialog } from '@/src/components/sheets/ConfirmSheet';
 import { IconButton, PrimaryButton, hairline, useSpecPalette } from '@/src/components/ui/spec';
 import { displayNameOf, useMemoryFacts } from '@/src/hooks/useDisplayName';
 import { loadOnboarding, orbColorFor } from '@/src/store/useOnboardingStore';
@@ -106,15 +107,15 @@ export function CustomDrawerContent(props: any) {
   function showThreadMenu(id: string, title: string) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     const pinned = sideChats.find((chat) => chat.id === id)?.pinned ?? false;
-    Alert.alert(title, '管理这条对话', [
-      {
-        text: '重命名',
-        onPress: () => setRenaming({ id, draft: title }),
-      },
-      { text: pinned ? '取消置顶' : '置顶', onPress: () => pinSideChat(id, !pinned) },
-      { text: '删除', style: 'destructive', onPress: () => removeSideChat(id) },
-      { text: '取消', style: 'cancel' },
-    ]);
+    void actionDialog({
+      title,
+      message: '管理这条对话',
+      actions: [
+        { label: '重命名', onPress: () => setRenaming({ id, draft: title }) },
+        { label: pinned ? '取消置顶' : '置顶', onPress: () => pinSideChat(id, !pinned) },
+        { label: '删除', tone: 'danger', onPress: () => removeSideChat(id) },
+      ],
+    });
   }
 
   function commitRename() {

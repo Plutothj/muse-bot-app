@@ -1,7 +1,9 @@
 import * as Haptics from 'expo-haptics';
 import { Brain, Eye, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Pressable, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
+
+import { confirmDialog } from '@/src/components/sheets/ConfirmSheet';
 
 import {
   deleteCloudModel,
@@ -89,24 +91,19 @@ export default function CloudModelsSettingsScreen() {
   }
 
   function confirmDelete(model: CloudModelEntry) {
-    Alert.alert(
-      model.isPreset ? `隐藏预设「${model.label}」？` : `删除模型「${model.label}」？`,
-      model.isPreset
+    void confirmDialog({
+      title: model.isPreset ? `隐藏预设「${model.label}」？` : `删除模型「${model.label}」？`,
+      message: model.isPreset
         ? '隐藏后不再显示在切换列表中，你随时可以重新添加同一个模型 ID 恢复。'
         : '删除后不可恢复，若当前正使用该模型将自动切回智能路由（Auto）。',
-      [
-        { text: '取消', style: 'cancel' },
-        {
-          text: model.isPreset ? '隐藏' : '删除',
-          style: 'destructive',
-          onPress: () => {
-            void deleteCloudModel(model.id)
-              .then(() => showToast(model.isPreset ? '已隐藏' : '已删除'))
-              .catch((error) => showToast(error instanceof Error ? error.message : '操作失败'));
-          },
-        },
-      ],
-    );
+      confirmLabel: model.isPreset ? '隐藏' : '删除',
+      destructive: true,
+    }).then((confirmed) => {
+      if (!confirmed) return;
+      void deleteCloudModel(model.id)
+        .then(() => showToast(model.isPreset ? '已隐藏' : '已删除'))
+        .catch((error) => showToast(error instanceof Error ? error.message : '操作失败'));
+    });
   }
 
   const activeEntry =
