@@ -34,6 +34,7 @@ import { useShareIntake } from '@/src/services/share/useShareIntake';
 import { useLocalNotificationL0 } from '@/src/services/notifications/useLocalNotificationL0';
 import { useLocalSmsIngest } from '@/src/services/notifications/useLocalSmsIngest';
 import { useClipboardSense } from '@/src/services/context/useClipboardSense';
+import { useScreenshotSense } from '@/src/services/context/useScreenshotSense';
 import { startStepAccumulator } from '@/src/services/context/MotionTracker';
 import { syncGeofencesFromLearnedPlaces } from '@/src/services/context/Geofencing';
 import { startLocationRefresh, refreshLocationIfMoved } from '@/src/services/context/locationRefresher';
@@ -332,6 +333,8 @@ function AppShell({ colorScheme }: { colorScheme: 'light' | 'dark' }) {
   useLocalSmsIngest();
   // Foreground clipboard sensing: structured facts only, for proactive reasoning.
   useClipboardSense();
+  // Foreground screenshot sensing: local OCR + digest, honours the 识屏 tile.
+  useScreenshotSense();
   // Foreground step accumulation. Android cannot report steps retroactively,
   // so the daily total is built from these deltas.
   useEffect(() => startStepAccumulator(), []);

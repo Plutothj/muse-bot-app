@@ -111,6 +111,16 @@ export interface LiveContextSnapshot {
     }>;
     topApps?: Array<{ app: string; minutes: number }>;
     recentShares?: Array<{ kind: string; label: string; summary: string; at: string }>;
+    /**
+     * Fused local user state (v2 spec 3.2). Raw usage/health traces stay on the
+     * phone; the cloud only sees this enum plus a short reason.
+     */
+    userState?: {
+      state: 'deep_focus' | 'commuting' | 'mild_fatigue' | 'late_night_scrolling' | 'social_busy' | 'idle';
+      reason: string;
+      interruptible: boolean;
+      updatedAt: string;
+    };
     updatedAt?: string;
   };
 }

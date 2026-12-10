@@ -438,6 +438,23 @@ export async function syncDeviceSnapshot(
     try {
       const localSignals = await collectLocalAtomicSignals();
       if (localSignals) patch.localSignals = localSignals;
+
+      // Local multi-sensor fusion (v2 spec 3.2): only the resulting state enum
+      // and a short reason leave the phone, never the raw app/health traces.
+      const { fuseUserState } = await import('@/src/ai/local/localIntelligenceHub');
+      const fused = await fuseUserState({
+        snapshot: mergeSnapshot(state.snapshot, patch),
+        unreadNotifications5m: localSignals?.recentNotices?.length ?? 0,
+      });
+      patch.localSignals = {
+        ...(patch.localSignals ?? {}),
+        userState: {
+          state: fused.state,
+          reason: fused.reason,
+          interruptible: fused.interruptible,
+          updatedAt: new Date(fused.updatedAt).toISOString(),
+        },
+      };
     } catch {
       // Non-fatal.
     }
