@@ -85,11 +85,33 @@ function describe(
       return { title: '电量预警', body: '电量低于 18%，附近没有充电器，建议现在充电。' };
     case 'input.screenshot_shared':
       return { title: '截屏已识别', body: '已本地识别分享内容，随时可在对话中继续处理。' };
-    case 'input.clipboard_detected':
+    case 'input.clipboard_detected': {
+      const kind = String(event.payload.kind ?? '');
+      const match = String(event.payload.match ?? '');
+      const amount = String(event.payload.amount ?? '');
+      if (kind === 'parcel') {
+        return {
+          title: '识别到取件码',
+          body: `剪贴板里是取件码 ${match}，要开始盯取件动态吗？`,
+        };
+      }
+      if (kind === 'flight') {
+        return { title: '识别到航班号', body: `剪贴板里是航班 ${match}，要帮你查动态吗？` };
+      }
+      if (kind === 'bill') {
+        return {
+          title: '识别到一笔账单',
+          body: `剪贴板里像是一笔 ¥${amount} 的支出，要记一笔吗？`,
+        };
+      }
+      if (kind === 'url') {
+        return { title: '识别到链接', body: `剪贴板里是 ${match} 的链接，要我看看吗？` };
+      }
       return {
         title: '识别到单号',
-        body: `剪贴板里是 ${String(event.payload.match ?? '一个单号')}，要开始盯动态吗？`,
+        body: `剪贴板里是 ${match || '一个单号'}，要开始盯动态吗？`,
       };
+    }
     case 'nfc.tag_scanned':
       return { title: '晚安流程', body: '已切换晚安模式：核对闹钟、生成明日简报。' };
     default:
