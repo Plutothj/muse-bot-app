@@ -189,7 +189,8 @@ export const localAIEngine: LocalAIEngine = {
     } catch (error) {
       logRun({ kind: 'proactive_reasoning', engine: 'error', status: 'fallback',
         elapsedMs: Date.now() - started, inputText: '已授权的本地事实摘要',
-        outputValue: '交给云端重新判断', triggerSource: '感知/复评' });
+        outputValue: '交给云端重新判断', triggerSource: '感知/复评',
+        reason: error instanceof Error ? error.message : '解析失败' });
       throw error;
     }
   },

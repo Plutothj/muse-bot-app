@@ -2,19 +2,66 @@ import { z } from 'zod';
 
 import type { ProactivityLevel } from '@/src/types/context';
 
-const proposalSchema = z.strictObject({
-  action: z.enum(['silent', 'defer', 'feed', 'notify']),
-  reason: z.string().trim().min(1).max(160),
-  topic: z.string().trim().min(1).max(64),
-  title: z.string().trim().max(40).optional(),
-  body: z.string().trim().max(240).optional(),
-  confidence: z.number().min(0).max(1),
-  evidenceIds: z.array(z.string().min(1).max(160)).max(6),
-  urgency: z.enum(['normal', 'high']),
-  reviewAfterMinutes: z.number().int().min(5).max(120).optional(),
-}).refine((value) => value.action === 'silent' || value.evidenceIds.length > 0)
-  .refine((value) => value.action !== 'defer' || value.reviewAfterMinutes !== undefined)
-  .refine((value) => !['notify', 'feed'].includes(value.action) || Boolean(value.title && value.body));
+/**
+ * Tolerant parser for the local SLM's proposal JSON.
+ *
+ * Qwen3 0.6B does not reliably follow a strict schema: it writes unused fields
+ * as `null`, adds an extra explanation key, uses `urgency: "low"`, or wraps the
+ * object in prose. A `strictObject` + plain `.optional()` rejects all of that,
+ * so every on-device judgement fell through to the cloud. The schema keeps the
+ * business guards (evidence, defer window, title/body) but normalises the
+ * common shape noise first.
+ */
+const optionalTrimmed = (max: number) =>
+  z.preprocess(
+    (v) => (v === null || v === '' ? undefined : typeof v === 'string' ? v.trim().slice(0, max) : undefined),
+    z.string().min(1).max(max).optional(),
+  );
+
+const proposalSchema = z
+  .object({
+    action: z.preprocess(
+      (v) => (typeof v === 'string' ? v.trim().toLowerCase() : v),
+      z.enum(['silent', 'defer', 'feed', 'notify']).catch('silent'),
+    ),
+    reason: z.preprocess(
+      (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 160) : '暂无需要打扰的理由'),
+      z.string().min(1).max(160),
+    ),
+    topic: z.preprocess(
+      (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 64) : 'general'),
+      z.string().min(1).max(64),
+    ),
+    title: optionalTrimmed(40),
+    body: optionalTrimmed(240),
+    confidence: z.preprocess(
+      (v) => {
+        const n = typeof v === 'number' ? v : Number(v);
+        return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0.5;
+      },
+      z.number().min(0).max(1),
+    ),
+    evidenceIds: z.preprocess(
+      (v) => (Array.isArray(v) ? v.map(String).filter(Boolean).slice(0, 6) : typeof v === 'string' && v ? [v] : []),
+      z.array(z.string().min(1).max(160)).max(6),
+    ),
+    urgency: z.preprocess(
+      // `low` (and anything unknown) is normal: 0.6B reuses the L0 vocabulary.
+      (v) => (typeof v === 'string' && v.trim().toLowerCase() === 'high' ? 'high' : 'normal'),
+      z.enum(['normal', 'high']),
+    ),
+    reviewAfterMinutes: z.preprocess(
+      (v) => {
+        if (v === null || v === undefined || v === '') return undefined;
+        const n = Math.round(Number(v));
+        return Number.isFinite(n) ? Math.min(120, Math.max(5, n)) : undefined;
+      },
+      z.number().int().min(5).max(120).optional(),
+    ),
+  })
+  .refine((value) => value.action === 'silent' || value.evidenceIds.length > 0, '缺少 evidenceIds')
+  .refine((value) => value.action !== 'defer' || value.reviewAfterMinutes !== undefined, 'defer 缺少 reviewAfterMinutes')
+  .refine((value) => !['notify', 'feed'].includes(value.action) || Boolean(value.title && value.body), '缺少 title/body');
 
 export type ProactiveProposal = z.infer<typeof proposalSchema>;
 export type DeliveryRecord = Readonly<{ id: string; topic: string; at: number; interrupt: boolean }>;
@@ -32,9 +79,21 @@ export function normalizeTopic(topic: string): string {
 }
 
 export function parseProposal(raw: string): ProactiveProposal {
-  const parsed: unknown = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+  const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start < 0 || end <= start) throw new Error(`未找到 JSON：${cleaned.slice(0, 60)}`);
+
+  const parsed: unknown = JSON.parse(cleaned.slice(start, end + 1));
   const result = proposalSchema.safeParse(parsed);
-  if (!result.success || !normalizeTopic(result.data.topic)) throw new Error('主动判断结构无效');
+  if (!result.success || !normalizeTopic(result.data.topic)) {
+    const detail = !result.success
+      ? result.error.issues
+          .map((issue) => (issue.path.length ? `${issue.path.join('.')}:${issue.message}` : issue.message))
+          .join('; ')
+      : 'topic 为空';
+    throw new Error(`主动判断结构无效(${detail})`);
+  }
   return { ...result.data, topic: normalizeTopic(result.data.topic) };
 }
 
