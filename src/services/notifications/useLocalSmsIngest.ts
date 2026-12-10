@@ -25,7 +25,13 @@ import { hasReadSmsPermission, readRecentSms } from '@/src/services/device/nativ
  * Kotlin before the bridge returns.
  */
 
-const POLL_MS = 5 * 60_000;
+/**
+ * One inbox check per hour while foregrounded. SMS is not a live feed: the
+ * first tick after launch still catches up on the last 7 days, and a new
+ * message is picked up on the next launch/foreground anyway. 5 minutes was
+ * pure battery burn for a query whose content barely changes.
+ */
+const POLL_MS = 60 * 60_000;
 const LOOKBACK_MS = 7 * 24 * 3_600_000;
 /** Model calls per tick; the rest still get the deterministic L0 digest. */
 const MAX_SLM_DIGESTS = 3;
