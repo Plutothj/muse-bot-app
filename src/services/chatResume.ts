@@ -1,6 +1,7 @@
 import { AppState, type AppStateStatus } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
+import { extractToolProgressMessages } from '@/src/services/syncLiveDataParts';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import type { ChatMessage } from '@/src/types/muse';
 
@@ -61,6 +62,8 @@ function textFromChunks(chunks: ResumeChunk[]): string {
     .join('');
 }
 
+const inFlightResumes = new Map<string, Promise<string | null>>();
+
 /**
  * Fetches and merges one message.
  *
@@ -71,45 +74,68 @@ function textFromChunks(chunks: ResumeChunk[]): string {
  */
 export async function resumeMessage(messageId: string): Promise<string | null> {
   if (!messageId) return null;
-  try {
-    const payload = await apiFetch<ResumeResponse>(
-      `/v1/messages/${encodeURIComponent(messageId)}/resume?afterSeq=0`,
-      { timeoutMs: 10_000 },
-    );
-    if (!payload?.message) return null;
+  const inflight = inFlightResumes.get(messageId);
+  if (inflight) return inflight;
 
-    const { message, chunks, done } = payload;
-    const persistedText = textFromParts(message.parts ?? []);
-    // Prefer the finalized parts; fall back to replayed chunks while streaming.
-    const content = done ? persistedText : persistedText + textFromChunks(chunks);
-    if (!content.trim()) return null;
+  const task = (async () => {
+    try {
+      const payload = await apiFetch<ResumeResponse>(
+        `/v1/messages/${encodeURIComponent(messageId)}/resume?afterSeq=0`,
+        { timeoutMs: 10_000 },
+      );
+      if (!payload?.message) return null;
 
-    const store = useMuseStore.getState();
-    const existing = store.messages.find((entry) => entry.id === message.id);
-    if (existing && existing.content === content) return null;
+      const { message, chunks, done } = payload;
+      const createdAt =
+        (useMuseStore.getState().messages.find((entry) => entry.id === message.id)?.createdAt as
+          | string
+          | undefined) ?? new Date().toISOString();
 
-    const next: ChatMessage = {
-      id: message.id,
-      threadId: message.threadId,
-      role: 'agent',
-      kind: 'text',
-      content,
-      createdAt:
-        (existing?.createdAt as string | undefined) ?? new Date().toISOString(),
-    } as ChatMessage;
+      const toolMessages = extractToolProgressMessages(
+        [...(message.parts ?? []), ...(!done ? chunks : [])],
+        {
+          threadId: message.threadId,
+          parentMessageId: message.id,
+          createdAt,
+          preserveRunning: !done,
+        },
+      );
+      const store = useMuseStore.getState();
+      for (const toolMsg of toolMessages) {
+        store.addMessage(toolMsg);
+      }
 
-    if (existing) {
-      useMuseStore.setState((state) => ({
-        messages: state.messages.map((entry) => (entry.id === message.id ? next : entry)),
-      }));
-    } else {
+      const persistedText = textFromParts(message.parts ?? []);
+      // Prefer the finalized parts; fall back to replayed chunks while streaming.
+      const content = done ? persistedText : persistedText + textFromChunks(chunks);
+      if (!content.trim()) return toolMessages.length > 0 ? message.id : null;
+
+      const existing = store.messages.find((entry) => entry.id === message.id);
+      if (existing && existing.content === content) {
+        return toolMessages.length > 0 ? message.id : null;
+      }
+
+      const next: ChatMessage = {
+        id: message.id,
+        threadId: message.threadId,
+        role: 'agent',
+        kind: 'text',
+        content,
+        createdAt,
+      } as ChatMessage;
+
       store.addMessage(next);
+      return message.id;
+    } catch (error) {
+      console.warn('[resume] message resume failed', error);
+      return null;
+    } finally {
+      inFlightResumes.delete(messageId);
     }
-    return message.id;
-  } catch (error) {
-    console.warn('[resume] message resume failed', error);
-    return null;
-  }
+  })();
+
+  inFlightResumes.set(messageId, task);
+  return task;
 }
 
 /**

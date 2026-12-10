@@ -25,6 +25,18 @@ export const CATEGORY_APPROVAL_QUICK = 'APPROVAL_CATEGORY';
 export const CATEGORY_APPROVAL_HIGH_RISK = 'APPROVAL_HIGH_RISK';
 export const CATEGORY_PROACTIVE = 'PROACTIVE_CATEGORY';
 
+/**
+ * Explicit Android group key for user-facing notifications.
+ *
+ * When two ungrouped notifications share one package, Android's GroupHelper
+ * auto-bundles them under a synthetic summary whose small icon falls back to
+ * `applicationInfo.icon` (the adaptive launcher square -> solid black box).
+ * Setting `threadIdentifier` makes expo-notifications post its own summary
+ * copying `childNotification.smallIcon` (`@drawable/notification_icon`).
+ */
+const ANDROID_NOTIFICATION_GROUP = 'muse-alerts';
+const ANDROID_DAEMON_GROUP = 'muse-daemon';
+
 type BaseInput = {
   title: string;
   body: string;
@@ -132,6 +144,13 @@ export async function presentMuseNotification(input: MuseNotificationInput): Pro
       title: safeTitle,
       body: safeBody,
       data: { ...(input.data ?? {}), kind: input.type },
+      ...(Platform.OS === 'android'
+        ? {
+            threadIdentifier:
+              input.type === 'daemon' ? ANDROID_DAEMON_GROUP : ANDROID_NOTIFICATION_GROUP,
+            color: '#4582DD',
+          }
+        : {}),
     };
 
     if (input.type === 'approval_request') {

@@ -158,9 +158,13 @@ export function buildTranscript(
   const items: PreDividerItem[] = [];
 
   // Agent replies are persisted with the same id as their live counterpart.
-  const persistedIds = new Set(history.map((message) => message.id));
+  const seenHistoryIds = new Set<string>();
+  const persistedIds = new Set<string>();
 
   for (const message of history) {
+    if (seenHistoryIds.has(message.id)) continue;
+    seenHistoryIds.add(message.id);
+    persistedIds.add(message.id);
     const createdAt = new Date(message.createdAt);
     switch (message.kind) {
       case 'text':
@@ -249,7 +253,63 @@ export function buildTranscript(
 
   for (const message of live) {
     const createdAt = new Date();
-    const text = (message.parts ?? [])
+    const parts = (message.parts ?? []) as Array<{
+      type?: string;
+      id?: string;
+      text?: string;
+      data?: Record<string, unknown>;
+    }>;
+
+    // Render live data-tool-progress parts immediately before the assistant text
+    // so tool pills show up on the very first SSE frame without waiting for effects.
+    if (message.role === 'assistant') {
+      const liveToolMap = new Map<
+        string,
+        { id: string; label: string; status: 'running' | 'done' | 'error' }
+      >();
+      const liveToolOrder: string[] = [];
+      for (let idx = 0; idx < parts.length; idx += 1) {
+        const part = parts[idx];
+        if (part?.type !== 'data-tool-progress') continue;
+        const data = (part.data ?? {}) as Record<string, unknown>;
+        const toolName = String(data.toolName ?? data.tool ?? data.name ?? data.label ?? 'tool');
+        const callId = String(data.toolCallId || part.id || `${message.id}:${toolName}:${idx}`);
+        const label = humanizeToolLabel(String(data.label ?? toolName));
+        const rawStatus =
+          data.status === 'running' ? 'running' : data.status === 'error' ? 'error' : 'done';
+        const status = rawStatus === 'running' && !isStreaming ? ('done' as const) : rawStatus;
+        if (!liveToolMap.has(callId)) {
+          liveToolOrder.push(callId);
+          liveToolMap.set(callId, { id: callId, label, status });
+        } else {
+          const prev = liveToolMap.get(callId)!;
+          liveToolMap.set(callId, {
+            id: callId,
+            label: label || prev.label,
+            status: rawStatus === 'running' && prev.status !== 'running' ? prev.status : status,
+          });
+        }
+      }
+      for (const callId of liveToolOrder) {
+        const toolMsgId = `tool-${callId}`;
+        if (persistedIds.has(toolMsgId)) continue;
+        persistedIds.add(toolMsgId);
+        const step = liveToolMap.get(callId)!;
+        const syntheticToolMessage: ChatMessage = {
+          id: toolMsgId,
+          threadId: 'main',
+          role: 'agent',
+          kind: 'tool_progress',
+          content: step.label,
+          parentMessageId: message.id,
+          createdAt: createdAt.toISOString(),
+          toolSteps: [step],
+        };
+        items.push({ kind: 'tool', id: toolMsgId, message: syntheticToolMessage, createdAt });
+      }
+    }
+
+    const text = parts
       .filter((part) => part.type === 'text' && 'text' in part)
       .map((part) => (part as { text: string }).text)
       .join('');
@@ -717,6 +777,10 @@ function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatCol
   // A long retry run (the agent can log dozens of attempts) must not push the
   // reply off screen just because the user tapped the pill once.
   const [showAllSteps, setShowAllSteps] = useState(false);
+  useEffect(() => {
+    setExpanded(false);
+    setShowAllSteps(false);
+  }, [message.id]);
   const steps = message.toolSteps ?? [];
   const running = steps.some((step) => step.status === 'running');
   const failedSteps = steps.filter((step) => step.status === 'error').length;
@@ -1336,6 +1400,92 @@ function ProactiveBubble({
   );
 }
 
+function toolStepsEqual(
+  a: ChatMessage['toolSteps'],
+  b: ChatMessage['toolSteps'],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i].id !== b[i].id ||
+      a[i].status !== b[i].status ||
+      a[i].label !== b[i].label ||
+      a[i].durationMs !== b[i].durationMs
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areTranscriptRowPropsEqual(
+  prev: { item: TranscriptItem; palette: FlatColorScheme; actions?: TranscriptActions },
+  next: { item: TranscriptItem; palette: FlatColorScheme; actions?: TranscriptActions },
+): boolean {
+  if (prev.palette !== next.palette || prev.actions !== next.actions) return false;
+  const a = prev.item;
+  const b = next.item;
+  if (a.kind !== b.kind || a.id !== b.id) return false;
+  switch (a.kind) {
+    case 'divider':
+      return b.kind === 'divider' && a.time.getTime() === b.time.getTime();
+    case 'user':
+      return (
+        b.kind === 'user' &&
+        a.text === b.text &&
+        a.deliveryState === b.deliveryState &&
+        a.isFirstInGroup === b.isFirstInGroup &&
+        a.isLastInGroup === b.isLastInGroup &&
+        (a.attachmentNames?.length ?? 0) === (b.attachmentNames?.length ?? 0) &&
+        (a.attachmentUris?.length ?? 0) === (b.attachmentUris?.length ?? 0)
+      );
+    case 'agent-text':
+      return (
+        b.kind === 'agent-text' &&
+        a.text === b.text &&
+        a.streaming === b.streaming &&
+        a.isFirstInGroup === b.isFirstInGroup &&
+        a.isLastInGroup === b.isLastInGroup
+      );
+    case 'tool':
+      return (
+        b.kind === 'tool' &&
+        a.message.content === b.message.content &&
+        toolStepsEqual(a.message.toolSteps, b.message.toolSteps)
+      );
+    case 'proactive':
+      return (
+        b.kind === 'proactive' &&
+        a.text === b.text &&
+        a.source === b.source &&
+        a.dedupTopic === b.dedupTopic &&
+        a.isFirstInGroup === b.isFirstInGroup &&
+        a.isLastInGroup === b.isLastInGroup
+      );
+    case 'approval':
+      return b.kind === 'approval' && a.approval === b.approval;
+    case 'choice':
+      return b.kind === 'choice' && a.choice === b.choice;
+    case 'input':
+      return b.kind === 'input' && a.input === b.input;
+    case 'takeover':
+      return b.kind === 'takeover' && a.takeover === b.takeover;
+    case 'permission':
+      return b.kind === 'permission' && a.permission === b.permission;
+    case 'plan':
+      return b.kind === 'plan' && a.plan === b.plan;
+    case 'workflow':
+      return b.kind === 'workflow' && a.workflow === b.workflow;
+    case 'artifact':
+      return b.kind === 'artifact' && a.artifact === b.artifact;
+    case 'browser':
+      return b.kind === 'browser' && a.live === b.live;
+    case 'a2ui':
+      return b.kind === 'a2ui' && a.surfaceId === b.surfaceId;
+  }
+}
+
 export const TranscriptRow = memo(function TranscriptRow({
   item,
   palette,
@@ -1464,7 +1614,7 @@ export const TranscriptRow = memo(function TranscriptRow({
       ) : null}
     </AgentRow>
   );
-});
+}, areTranscriptRowPropsEqual);
 
 const styles = StyleSheet.create({
   agentRow: { marginBottom: 6, paddingHorizontal: 20, alignItems: 'flex-start' },

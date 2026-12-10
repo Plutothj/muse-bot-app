@@ -10,6 +10,7 @@ import {
   refreshAgentStatus,
 } from '@/src/services/agentStatus';
 import { syncLiveDataParts } from '@/src/services/syncLiveDataParts';
+import { finishPhoneUseSessionIfActive } from '@/src/services/context/DeviceToolDispatcher';
 import { useMuseStore } from '@/src/store/useMuseStore';
 
 /**
@@ -115,6 +116,7 @@ export function useMuseChat(threadId: string = 'main', instanceId?: string) {
       : failed
         ? EMOTION_CUES.taskFailed
         : (tag ?? EMOTION_CUES.taskDone);
+    void finishPhoneUseSessionIfActive(!aborted);
     useMuseStore
       .getState()
       .pulseEmotion(cue, aborted ? 1800 : failed ? 3000 : 2200);
@@ -131,6 +133,7 @@ export function useMuseChat(threadId: string = 'main', instanceId?: string) {
   const stop = useCallback(() => {
     abortedRef.current = true;
     useMuseStore.setState({ activeTool: null });
+    void finishPhoneUseSessionIfActive(false);
     chat.stop();
   }, [chat]);
 

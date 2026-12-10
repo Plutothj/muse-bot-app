@@ -35,6 +35,7 @@ type NativeAgent = {
     afterScreen?: { packageName: string; screenHash: string; nodes: unknown[] } | null;
   }>;
   stopPhoneUse?: () => Promise<void>;
+  endPhoneUseSession?: (returnToApp?: boolean) => Promise<void>;
   setAlarm?: (hour: number, minute: number, label?: string | null, skipUi?: boolean) => Promise<NativeAlarmResult>;
   setTimer?: (durationSec: number, label?: string | null, skipUi?: boolean) => Promise<NativeAlarmResult>;
   getNextAlarm?: () => Promise<NextNativeAlarm>;
@@ -387,6 +388,11 @@ export async function openNativeAlarmClock(): Promise<{ ok: boolean; message?: s
 export async function stopPhoneUse(): Promise<void> {
   const agent = loadNativeAgent();
   await agent?.stopPhoneUse?.();
+}
+
+export async function endPhoneUseSession(returnToApp = false): Promise<void> {
+  const agent = loadNativeAgent();
+  await agent?.endPhoneUseSession?.(returnToApp);
 }
 
 /**

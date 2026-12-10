@@ -42,6 +42,9 @@ export async function scheduleLocalReminder(input: {
         body: input.body,
         data: { kind: 'reminder' },
         sound: true,
+        ...(Platform.OS === 'android'
+          ? { threadIdentifier: 'muse-alerts', color: '#4582DD' }
+          : {}),
       },
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.DATE,

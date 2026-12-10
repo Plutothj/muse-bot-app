@@ -3,8 +3,10 @@ package expo.modules.museagent
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -14,15 +16,14 @@ import android.widget.TextView
 /**
  * Floating "Muse is driving" pill with a one-tap emergency stop.
  *
- * Uses TYPE_ACCESSIBILITY_OVERLAY: the accessibility service may draw this
- * without the separate "draw over other apps" grant, which is exactly why the
- * spec mandates it over a SYSTEM_ALERT_WINDOW overlay.
+ * Uses TYPE_ACCESSIBILITY_OVERLAY first (no separate overlay grant needed),
+ * falling back to TYPE_APPLICATION_OVERLAY if granted and needed.
  */
 class FloatingControlBar(private val context: Context) {
 
   companion object {
     private const val HEIGHT_DP = 40
-    private const val MARGIN_TOP_DP = 12
+    private const val EXTRA_MARGIN_TOP_DP = 8
     private const val BG_COLOR = 0xE61A1D24.toInt()
     private const val STOP_COLOR = 0xFFEF4444.toInt()
     private const val LABEL_COLOR = Color.WHITE
@@ -35,6 +36,9 @@ class FloatingControlBar(private val context: Context) {
 
   private var label: TextView? = null
   private var params: WindowManager.LayoutParams? = null
+  private var pendingLabel: String? = null
+  @Volatile
+  private var stopCallback: (() -> Unit)? = null
 
   private fun runOnMain(block: () -> Unit) {
     if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -44,9 +48,19 @@ class FloatingControlBar(private val context: Context) {
     }
   }
 
+  private fun topMarginPx(density: Float): Int {
+    val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+    val statusBarHeight = if (resId > 0) context.resources.getDimensionPixelSize(resId) else (28 * density).toInt()
+    return statusBarHeight + (EXTRA_MARGIN_TOP_DP * density).toInt()
+  }
+
   fun show(onStop: () -> Unit) {
+    stopCallback = onStop
     runOnMain {
-      if (view != null) return@runOnMain
+      if (view != null) {
+        pendingLabel?.let { label?.text = it }
+        return@runOnMain
+      }
       val wm = windowManager ?: return@runOnMain
 
       val density = context.resources.displayMetrics.density
@@ -72,9 +86,10 @@ class FloatingControlBar(private val context: Context) {
       }
 
       label = TextView(context).apply {
-        text = "Muse 正在操作"
+        text = pendingLabel ?: "Muse 正在操作"
         setTextColor(LABEL_COLOR)
         textSize = 12f
+        setPadding(0, 0, dp(10), 0)
       }
 
       val stop = TextView(context).apply {
@@ -86,16 +101,15 @@ class FloatingControlBar(private val context: Context) {
           cornerRadius = dp(16).toFloat()
           setColor(STOP_COLOR)
         }
-        setOnClickListener { onStop() }
+        setOnClickListener { stopCallback?.invoke() }
       }
 
       bar.addView(dot)
       bar.addView(
         label,
         LinearLayout.LayoutParams(
-          0,
           LinearLayout.LayoutParams.WRAP_CONTENT,
-          1f
+          LinearLayout.LayoutParams.WRAP_CONTENT,
         )
       )
       bar.addView(stop)
@@ -105,18 +119,39 @@ class FloatingControlBar(private val context: Context) {
         dp(HEIGHT_DP),
         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+          WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
           WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
         android.graphics.PixelFormat.TRANSLUCENT
       ).apply {
         gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        y = dp(MARGIN_TOP_DP)
+        y = topMarginPx(density)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+          layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
       }
 
-      try {
+      val attached = try {
         wm.addView(bar, lp)
+        true
+      } catch (_: Throwable) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(context)) {
+          try {
+            lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            wm.addView(bar, lp)
+            true
+          } catch (_: Throwable) {
+            false
+          }
+        } else {
+          false
+        }
+      }
+
+      if (attached) {
         view = bar
         params = lp
-      } catch (_: Throwable) {
+        pendingLabel?.let { label?.text = it }
+      } else {
         view = null
         label = null
         params = null
@@ -124,8 +159,9 @@ class FloatingControlBar(private val context: Context) {
     }
   }
 
-  /** Updates the step counter shown in the pill, e.g. "正在操作 美团 · 3/8 步". */
+  /** Updates the step counter shown in the pill, e.g. "Muse 正在操作 · 第 3 步". */
   fun update(text: String) {
+    pendingLabel = text
     runOnMain {
       val wm = windowManager ?: return@runOnMain
       val current = view ?: return@runOnMain
@@ -139,6 +175,8 @@ class FloatingControlBar(private val context: Context) {
   }
 
   fun hide() {
+    pendingLabel = null
+    stopCallback = null
     runOnMain {
       val wm = windowManager ?: return@runOnMain
       val current = view ?: return@runOnMain

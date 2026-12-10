@@ -131,6 +131,10 @@ class MuseAgentModule : Module() {
       MuseAccessibilityService.stopSession()
     }
 
+    AsyncFunction("endPhoneUseSession") { returnToApp: Boolean? ->
+      MuseAccessibilityService.endSession(returnToApp ?: false)
+    }
+
     /**
      * Keeps the process alive so the device WebSocket survives backgrounding.
      * Without it Android reclaims the process and pushed approvals only arrive

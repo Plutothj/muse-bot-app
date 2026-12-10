@@ -96,7 +96,6 @@ class DeviceChannel {
       this.setState('open');
       this.startHeartbeat();
       this.flushPendingToolResults();
-      this.flushPendingToolResults();
       // The socket is the only realtime path for approvals and proactive
       // messages. Android reclaims a backgrounded process holding one, so the
       // connection is paired with a foreground service for the whole time it is

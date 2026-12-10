@@ -197,6 +197,7 @@ export function MultiFunctionalComposer({
     Array<{ id: string; label: string; prompt: string }>
   >([]);
   const inputRef = useRef<any>(null);
+  const lastSubmitAtRef = useRef(0);
 
   /**
    * A choice card's "都不是 / 直接输入" tap cannot reach this ref, so it bumps a
@@ -245,6 +246,7 @@ export function MultiFunctionalComposer({
 
   const hasText = value.trim().length > 0;
   const hasAttachments = attachments.length > 0;
+  const hasUploadingAttachment = attachments.some((item) => item.uploadProgress < 100);
 
   // Level lives in a SharedValue, not state: metering updates ~16x/s and
   // re-rendering the composer that often made typing lag while dictating.
@@ -449,7 +451,10 @@ export function MultiFunctionalComposer({
   }
 
   function submit() {
-    if (!hasText && !hasAttachments) return;
+    if ((!hasText && !hasAttachments) || hasUploadingAttachment) return;
+    const now = Date.now();
+    if (now - lastSubmitAtRef.current < 500) return;
+    lastSubmitAtRef.current = now;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     onSend({
       text: value,
@@ -854,8 +859,12 @@ export function MultiFunctionalComposer({
               transition={MotionPresets.springSnappy}>
               <Pressable
                 testID="composer-send"
+                disabled={hasUploadingAttachment}
                 onPress={submit}
-                style={[styles.actionButton, { backgroundColor: palette.primary }]}>
+                style={[
+                  styles.actionButton,
+                  { backgroundColor: palette.primary, opacity: hasUploadingAttachment ? 0.5 : 1 },
+                ]}>
                 <ArrowUp size={18} color="#FFFFFF" strokeWidth={2.4} />
               </Pressable>
             </MotiView>

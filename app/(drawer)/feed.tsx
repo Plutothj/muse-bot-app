@@ -1,7 +1,8 @@
 import * as Haptics from 'expo-haptics';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StatusBar, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { MarkdownBody } from '@/src/components/chat/MarkdownBody';
 import {
@@ -76,6 +77,10 @@ function plainText(value: string): string {
 export default function FeedScreen() {
   const palette = useSpecPalette();
   const flatPalette = useFlatPalette();
+  const insets = useSafeAreaInsets();
+  const modalTopInset =
+    Platform.OS === 'android' ? Math.max(insets.top, StatusBar.currentHeight ?? 24) : insets.top;
+  const modalBottomInset = Math.max(insets.bottom, 16);
   const feed = useMuseStore((s) => s.feed);
   const { error, isLoading, refetch } = useFeedQuery();
   const markFeedRead = useMuseStore((s) => s.markFeedRead);
@@ -235,6 +240,7 @@ export default function FeedScreen() {
         visible={Boolean(selectedEdition)}
         animationType="slide"
         presentationStyle="pageSheet"
+        statusBarTranslucent
         onRequestClose={() => setSelectedEdition(null)}>
         {selectedEdition ? (
           <View style={{ flex: 1, backgroundColor: palette.bgCanvas }}>
@@ -244,7 +250,7 @@ export default function FeedScreen() {
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 paddingHorizontal: 20,
-                paddingTop: 18,
+                paddingTop: modalTopInset + 14,
                 paddingBottom: 14,
                 borderBottomWidth: hairline,
                 borderBottomColor: palette.borderSubtle,
@@ -282,7 +288,7 @@ export default function FeedScreen() {
               style={{
                 paddingHorizontal: 20,
                 paddingTop: 12,
-                paddingBottom: 28,
+                paddingBottom: modalBottomInset + 12,
                 borderTopWidth: hairline,
                 borderTopColor: palette.borderSubtle,
                 backgroundColor: palette.bgCanvas,

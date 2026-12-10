@@ -1,4 +1,5 @@
 import { collapseOvertakenChoiceCards } from '@/src/services/choiceCards';
+import { extractEmotionTag } from '@/src/services/agentStatus';
 import {
   persistMessage,
   persistMessages,
@@ -225,16 +226,52 @@ export const useMuseStore = create<MuseState>()(
       setActiveThread: (activeThreadId) => set({ activeThreadId }),
       mergeMessages: (threadId, incoming) => {
         if (incoming.length === 0) return;
+        // Deduplicate incoming by id first (keeping the latest occurrence).
+        const incomingById = new Map<string, ChatMessage>();
+        for (const msg of incoming) {
+          incomingById.set(msg.id, msg);
+        }
+        const dedupedIncoming = [...incomingById.values()];
         // The backend now uses one id source for both the SSE message and the
         // history row, so a plain id merge is enough. Legacy duplicates are
         // removed by the one-time SQLite migration in `db/messages.ts`.
-        persistMessages(incoming);
+        persistMessages(dedupedIncoming);
         set((state) => {
-          const known = new Set(state.messages.map((message) => message.id));
-          const additions = incoming.filter((message) => !known.has(message.id));
-          if (additions.length === 0) return state;
+          // Self-heal any already-duplicated rows in memory by id.
+          const dedupedState: ChatMessage[] = [];
+          const seenIds = new Set<string>();
+          for (const existing of state.messages) {
+            if (seenIds.has(existing.id)) continue;
+            seenIds.add(existing.id);
+            dedupedState.push(existing);
+          }
+
+          const known = new Set(dedupedState.map((message) => message.id));
+          const additions = dedupedIncoming.filter((message) => {
+            if (known.has(message.id)) return false;
+            if (message.role === 'agent' && message.kind === 'text') {
+              const incomingText = extractEmotionTag(message.content ?? '').cleaned.trim();
+              const incomingAt = Date.parse(message.createdAt);
+              if (incomingText) {
+                const hasMirror = dedupedState.some((existing) => {
+                  if (existing.threadId !== message.threadId) return false;
+                  if (existing.role !== 'agent' || existing.kind !== 'text') return false;
+                  const existingText = extractEmotionTag(existing.content ?? '').cleaned.trim();
+                  if (existingText !== incomingText) return false;
+                  const existingAt = Date.parse(existing.createdAt);
+                  if (Number.isFinite(incomingAt) && Number.isFinite(existingAt)) {
+                    return Math.abs(existingAt - incomingAt) < 30_000;
+                  }
+                  return true;
+                });
+                if (hasMirror) return false;
+              }
+            }
+            return true;
+          });
+          if (additions.length === 0 && dedupedState.length === state.messages.length) return state;
           // Keep the transcript chronological: server rows may predate local ones.
-          const merged = [...state.messages, ...additions].sort(
+          const merged = [...dedupedState, ...additions].sort(
             (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
           );
           // Backfill can arrive after a card was answered: collapse anything the
@@ -243,13 +280,67 @@ export const useMuseStore = create<MuseState>()(
         });
       },
       addMessage: (message) => {
-        // SQLite is the durable copy; the array stays for rendering.
-        persistMessage(message);
+        let persistedCopy: ChatMessage | null = message;
         set((state) => {
+          const existingIndex = state.messages.findIndex((item) => item.id === message.id);
+          let nextMessages: ChatMessage[];
+
+          if (existingIndex >= 0) {
+            const existing = state.messages[existingIndex];
+            const merged: ChatMessage = {
+              ...existing,
+              ...message,
+              createdAt: existing.createdAt || message.createdAt,
+            };
+            persistedCopy = merged;
+            nextMessages = state.messages.map((item, idx) => (idx === existingIndex ? merged : item));
+          } else if (message.role === 'agent' && message.kind === 'text') {
+            const incomingText = extractEmotionTag(message.content ?? '').cleaned.trim();
+            const incomingAt = Date.parse(message.createdAt);
+            const mirrorIndex = incomingText
+              ? state.messages.findIndex((existing) => {
+                  if (existing.threadId !== message.threadId) return false;
+                  if (existing.role !== 'agent' || existing.kind !== 'text') return false;
+                  const existingText = extractEmotionTag(existing.content ?? '').cleaned.trim();
+                  if (existingText !== incomingText) return false;
+                  const existingAt = Date.parse(existing.createdAt);
+                  if (Number.isFinite(incomingAt) && Number.isFinite(existingAt)) {
+                    return Math.abs(existingAt - incomingAt) < 30_000;
+                  }
+                  return true;
+                })
+              : -1;
+
+            if (mirrorIndex >= 0) {
+              const existing = state.messages[mirrorIndex];
+              const incomingIsServerId = message.id.startsWith('msg-');
+              const existingIsServerId = existing.id.startsWith('msg-');
+              if (incomingIsServerId && !existingIsServerId) {
+                const replaced: ChatMessage = {
+                  ...existing,
+                  ...message,
+                  createdAt: existing.createdAt || message.createdAt,
+                };
+                removePersistedMessage(existing.id);
+                persistedCopy = replaced;
+                nextMessages = state.messages.map((item, idx) =>
+                  idx === mirrorIndex ? replaced : item,
+                );
+              } else {
+                persistedCopy = null;
+                return state;
+              }
+            } else {
+              nextMessages = [...state.messages, message];
+            }
+          } else {
+            nextMessages = [...state.messages, message];
+          }
+
           // Sorted insertion, not append: tool-progress rows and cards can
           // arrive after the reply they preceded (the stream flushes late), and
           // appending put "调用手机能力" below the answer it belongs to.
-          const messages = [...state.messages, message].sort(
+          const messages = [...nextMessages].sort(
             (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
           );
           // Keep side-chat previews in sync so the drawer list stays useful.
@@ -263,6 +354,8 @@ export const useMuseStore = create<MuseState>()(
                 );
           return { messages, sideChats };
         });
+        // SQLite is the durable copy; the array stays for rendering.
+        if (persistedCopy) persistMessage(persistedCopy);
       },
       removeMessage: (id) => {
         removePersistedMessage(id);

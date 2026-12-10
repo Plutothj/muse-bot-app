@@ -80,11 +80,8 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
   switch (part.type) {
     case 'data-tool-progress': {
       const data = asRecord(part.data);
-      const toolCallId = String(data.toolCallId ?? part.id ?? '');
-      // The human label is a good fallback for the orb: the server does not
-      // always include the raw tool name in the progress event, and the label
-      // ("搜索网页", "读取日程") is still enough to pick a face.
       const toolName = String(data.toolName ?? data.tool ?? data.name ?? data.label ?? 'tool');
+      const toolCallId = String(data.toolCallId || part.id || `${messageId}:${toolName}`);
       // Replay / old persisted events can carry the raw function name as the
       // label. Normalise here so the pill, its merge key and SQLite all store
       // the same Chinese text.
@@ -462,6 +459,73 @@ export function syncLiveDataParts(messages: UIMessage[], threadId: string): void
       applyDataPart({ type: part.type, id: part.id, data: part.data }, threadId, message.id);
     }
   }
+}
+
+/**
+ * Extracts folded `tool_progress` ChatMessages from persisted or live `parts`.
+ *
+ * Used by both `/v1/messages` backfill and `/v1/messages/:id/resume` so tool
+ * pills never vanish after backgrounding or app restarts.
+ */
+export function extractToolProgressMessages(
+  parts: unknown[],
+  opts: {
+    threadId: string;
+    parentMessageId: string;
+    createdAt: string;
+    preserveRunning?: boolean;
+  },
+): ChatMessage[] {
+  const byCallId = new Map<
+    string,
+    { id: string; label: string; status: 'running' | 'done' | 'error' }
+  >();
+  const order: string[] = [];
+
+  for (let idx = 0; idx < parts.length; idx += 1) {
+    const raw = parts[idx];
+    if (!raw || typeof raw !== 'object') continue;
+    const part = raw as { type?: unknown; id?: unknown; data?: unknown };
+    if (part.type !== 'data-tool-progress') continue;
+    const data = asRecord(part.data);
+    const toolName = String(data.toolName ?? data.tool ?? data.name ?? data.label ?? 'tool');
+    const toolCallId = String(
+      data.toolCallId || part.id || `${opts.parentMessageId}:${toolName}:${idx}`,
+    );
+    const label = humanizeToolLabel(String(data.label ?? toolName));
+    const rawStatus =
+      data.status === 'running' ? 'running' : data.status === 'error' ? 'error' : 'done';
+    const status =
+      rawStatus === 'running' && !opts.preserveRunning ? ('done' as const) : rawStatus;
+
+    if (!byCallId.has(toolCallId)) {
+      order.push(toolCallId);
+      byCallId.set(toolCallId, { id: toolCallId, label, status });
+    } else {
+      const prev = byCallId.get(toolCallId)!;
+      byCallId.set(toolCallId, {
+        id: toolCallId,
+        label: label || prev.label,
+        status: rawStatus === 'running' && prev.status !== 'running' ? prev.status : status,
+      });
+    }
+  }
+
+  const baseMs = Date.parse(opts.createdAt);
+  const validBase = Number.isFinite(baseMs) ? baseMs : Date.now();
+  return order.map((callId, idx) => {
+    const entry = byCallId.get(callId)!;
+    return {
+      id: `tool-${callId}`,
+      threadId: opts.threadId,
+      role: 'agent',
+      kind: 'tool_progress',
+      content: entry.label,
+      parentMessageId: opts.parentMessageId,
+      createdAt: new Date(Math.max(0, validBase - Math.max(order.length, 10) + idx)).toISOString(),
+      toolSteps: [entry],
+    };
+  });
 }
 
 /** Clears the dedupe set (used when a thread is reset). */

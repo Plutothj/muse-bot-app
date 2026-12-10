@@ -255,7 +255,7 @@ export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <ShareIntentProvider>
-      <KeyboardProvider>
+      <KeyboardProvider statusBarTranslucent navigationBarTranslucent preserveEdgeToEdge>
         <QueryClientProvider client={queryClient}>
           <AppShell colorScheme={colorScheme} />
           {/* Sits above every screen so it covers the tree while boot work

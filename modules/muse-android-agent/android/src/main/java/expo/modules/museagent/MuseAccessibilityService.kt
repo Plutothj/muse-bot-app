@@ -9,6 +9,8 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -26,7 +28,21 @@ class MuseAccessibilityService : AccessibilityService() {
     private var instance: MuseAccessibilityService? = null
     private var floatingBar: FloatingControlBar? = null
     private const val MAX_STEPS = 15
+    private const val SESSION_IDLE_TIMEOUT_MS = 45_000L
     private val sessionActive = AtomicBoolean(false)
+    private val userStoppedSession = AtomicBoolean(false)
+    private var totalSessionSteps = 0
+    private val idleHandler = Handler(Looper.getMainLooper())
+    private val idleHideRunnable = Runnable { endSession(returnToApp = false) }
+
+    private fun refreshIdleTimer() {
+      idleHandler.removeCallbacks(idleHideRunnable)
+      idleHandler.postDelayed(idleHideRunnable, SESSION_IDLE_TIMEOUT_MS)
+    }
+
+    private fun cancelIdleTimer() {
+      idleHandler.removeCallbacks(idleHideRunnable)
+    }
 
     private fun isSettingsEnabled(context: Context?): Boolean {
       if (context == null) return false
@@ -76,6 +92,13 @@ class MuseAccessibilityService : AccessibilityService() {
       val service = instance ?: return null
       val root = service.rootInActiveWindow ?: return null
       if (!NativeSafetyGuard.isPackageAllowed(root.packageName?.toString())) return null
+
+      if (floatingBar?.isShowing() == true) {
+        refreshIdleTimer()
+        if (!sessionActive.get()) {
+          floatingBar?.update("Muse 正在观察界面…")
+        }
+      }
 
       val nodes = UiTreeCompressor.compress(root)
       return mapOf(
@@ -137,18 +160,32 @@ class MuseAccessibilityService : AccessibilityService() {
         return mapOf("ok" to false, "steps" to 0, "reason" to "超出最大步数 $MAX_STEPS")
       }
 
+      if (userStoppedSession.compareAndSet(true, false)) {
+        return mapOf(
+          "ok" to false,
+          "steps" to 0,
+          "reason" to "用户已点击急停，已停止自动操作，请向用户汇报当前状态",
+        )
+      }
+
       sessionActive.set(true)
       var steps = 0
       var lastHash: String? = null
       var consecutiveStalls = 0
+      var terminalAction: String? = null
 
-      // Use the AccessibilityService itself as window context so TYPE_ACCESSIBILITY_OVERLAY
-      // attaches cleanly without BadTokenException.
-      showFloatingBar(service, "Muse 正在操作")
+      // Keep the floating capsule alive across consecutive cloud-driven tool calls
+      // instead of hiding/re-adding it at the end of every 1-step batch.
+      cancelIdleTimer()
+      showFloatingBar(service, "Muse 正在操作 · 第 ${totalSessionSteps + 1} 步")
+      refreshIdleTimer()
 
       try {
         for (action in actions) {
-          if (!sessionActive.get()) break
+          if (!sessionActive.get()) {
+            terminalAction = "user_stopped"
+            break
+          }
 
           val kind = action["action"] as? String ?: ""
           val isInteractiveUiAction = kind == "click_node" || kind == "tap" || kind == "type_text" || kind == "swipe"
@@ -206,7 +243,9 @@ class MuseAccessibilityService : AccessibilityService() {
               // Launching via AccessibilityService bypasses Android 10+ BAL restrictions.
               service.startActivity(intent)
               steps += 1
-              floatingBar?.update("Muse 正在操作 · $steps/${actions.size} 步")
+              totalSessionSteps += 1
+              floatingBar?.update("Muse 正在操作 · 第 $totalSessionSteps 步")
+              refreshIdleTimer()
               Thread.sleep(1500)
               continue
             }
@@ -284,27 +323,46 @@ class MuseAccessibilityService : AccessibilityService() {
               }
             }
             "wait" -> Thread.sleep((action["durationMs"] as? Number)?.toLong() ?: 800)
-            "request_human_takeover" -> return mapOf(
-              "ok" to true,
-              "steps" to steps,
-              "reason" to "已交还用户",
-              "afterScreen" to readCompressedTree(service),
-            )
-            "done" -> return mapOf(
-              "ok" to true,
-              "steps" to steps,
-              "afterScreen" to readCompressedTree(service),
-            )
+            "request_human_takeover" -> {
+              terminalAction = "request_human_takeover"
+              return mapOf(
+                "ok" to true,
+                "steps" to steps,
+                "reason" to "已交还用户",
+                "afterScreen" to readCompressedTree(service),
+              )
+            }
+            "done" -> {
+              terminalAction = "done"
+              return mapOf(
+                "ok" to true,
+                "steps" to steps,
+                "afterScreen" to readCompressedTree(service),
+              )
+            }
             else -> return mapOf("ok" to false, "steps" to steps, "reason" to "未知动作类型：$kind")
           }
           steps += 1
-          floatingBar?.update("Muse 正在操作 · $steps/${actions.size} 步")
+          totalSessionSteps += 1
+          floatingBar?.update("Muse 正在操作 · 第 $totalSessionSteps 步")
+          refreshIdleTimer()
           // Debounce: let the screen settle before the next observation.
           Thread.sleep(750)
         }
       } finally {
         sessionActive.set(false)
-        hideFloatingBar()
+        when {
+          terminalAction == "done" -> endSession(returnToApp = true)
+          terminalAction == "request_human_takeover" ||
+            terminalAction == "user_stopped" ||
+            userStoppedSession.get() -> endSession(returnToApp = false)
+          else -> {
+            // Intermediate tool call completed; keep the capsule visible while the
+            // cloud model inspects afterScreen and decides the next step.
+            floatingBar?.update("Muse 思考下一步…（已执行 $totalSessionSteps 步）")
+            refreshIdleTimer()
+          }
+        }
       }
 
       return mapOf(
@@ -314,9 +372,36 @@ class MuseAccessibilityService : AccessibilityService() {
       )
     }
 
-    fun stopSession() {
+    fun bringMuseToForeground(context: Context?): Boolean {
+      val service = instance
+      val ctx = service ?: context ?: return false
+      return try {
+        val intent = ctx.packageManager?.getLaunchIntentForPackage(ctx.packageName) ?: return false
+        intent.addFlags(
+          Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+            Intent.FLAG_ACTIVITY_SINGLE_TOP,
+        )
+        ctx.startActivity(intent)
+        true
+      } catch (_: Throwable) {
+        false
+      }
+    }
+
+    fun endSession(returnToApp: Boolean = false) {
+      cancelIdleTimer()
       sessionActive.set(false)
+      totalSessionSteps = 0
       hideFloatingBar()
+      if (returnToApp) {
+        bringMuseToForeground(instance)
+      }
+    }
+
+    fun stopSession() {
+      userStoppedSession.set(true)
+      endSession(returnToApp = false)
     }
 
     private fun showFloatingBar(context: Context?, label: String) {
@@ -324,13 +409,13 @@ class MuseAccessibilityService : AccessibilityService() {
       val bar = floatingBar ?: FloatingControlBar(ctx).also { floatingBar = it }
       // Emergency stop: abort the queue immediately and drop execution rights.
       bar.show {
-        sessionActive.set(false)
-        hideFloatingBar()
+        stopSession()
       }
       bar.update(label)
     }
 
     private fun hideFloatingBar() {
+      cancelIdleTimer()
       floatingBar?.hide()
       floatingBar = null
     }
@@ -360,12 +445,16 @@ class MuseAccessibilityService : AccessibilityService() {
   }
 
   override fun onInterrupt() {
+    cancelIdleTimer()
     sessionActive.set(false)
+    totalSessionSteps = 0
     hideFloatingBar()
   }
 
   override fun onDestroy() {
     instance = null
+    cancelIdleTimer()
+    totalSessionSteps = 0
     hideFloatingBar()
     super.onDestroy()
   }

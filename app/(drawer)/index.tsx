@@ -4,10 +4,11 @@ import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Redirect, router, useNavigation } from 'expo-router';
 import { AnimatePresence, MotiView } from 'moti';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useKeyboardHandler, useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
-import Animated, { runOnJS, useAnimatedStyle } from 'react-native-reanimated';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { Alert, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAwareLegendList, useKeyboardChatComposerInset } from '@legendapp/list/keyboard';
+import type { LegendListRef } from '@legendapp/list/react-native';
+import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ActivitySheet } from '@/src/components/ActivitySheet';
@@ -40,6 +41,7 @@ import { localAIEngine } from '@/src/ai/local/localAIEngine';
 import { useLocalModelStore } from '@/src/ai/local/modelManager';
 import { showToast } from '@/src/services/toast';
 import { useMuseChat } from '@/src/services/useMuseChat';
+import { extractToolProgressMessages } from '@/src/services/syncLiveDataParts';
 import { supersedePendingChoiceCards } from '@/src/services/choiceCards';
 import { abortCurrentRun } from '@/src/api/runControl';
 import { enqueueOutbox, removeOutbox } from '@/src/db/outbox';
@@ -188,10 +190,19 @@ export default function ChatScreen() {
     if (!item?.ocrText || !item.ocrRoute) return null;
     return { chars: item.ocrText.length, mode: item.ocrRoute };
   }, [attachments]);
-  const listRef = useRef<FlatList<TranscriptItem> | null>(null);
+  const listRef = useRef<LegendListRef | null>(null);
+  const webListRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const composerWrapRef = useRef<ComponentRef<typeof View> | null>(null);
   const isAtBottomRef = useRef(true);
-  const lastLengthRef = useRef('');
   const activityRef = useRef<any>(null);
+  const sendLockRef = useRef(false);
+  const lastSentRef = useRef<{ fingerprint: string; at: number } | null>(null);
+  const bottomInset = Math.max(insets.bottom, ComposerMetrics.bottomGap);
+  const { contentInsetEndAdjustment, onComposerLayout } = useKeyboardChatComposerInset(
+    listRef,
+    composerWrapRef,
+    bottomInset + 76,
+  );
 
   const { messages, sendMessage, status: chatStatus, error, clearError, stop } = useMuseChat(activeThreadId);
   const isStreaming = chatStatus === 'streaming' || chatStatus === 'submitted';
@@ -258,6 +269,12 @@ export default function ChatScreen() {
       if (!extractEmotionTag(text).cleaned.trim()) continue;
 
       persistedAssistantIds.current.add(message.id);
+      const alreadyStored = useMuseStore
+        .getState()
+        .messages.some(
+          (item) => item.id === message.id && (item.content ?? '').trim() === text.trim(),
+        );
+      if (alreadyStored) continue;
       addMessage({
         id: message.id,
         threadId: activeThreadId,
@@ -307,6 +324,15 @@ export default function ChatScreen() {
           return url.startsWith('/') ? `${API_BASE_URL}${url}` : url;
         });
       const role = row.role === 'user' ? 'user' : row.role === 'assistant' ? 'agent' : 'system';
+      if (role === 'agent') {
+        mapped.push(
+          ...extractToolProgressMessages(parts, {
+            threadId: activeThreadId,
+            parentMessageId: row.id,
+            createdAt: row.createdAt,
+          }),
+        );
+      }
       const cleaned = role === 'agent' ? extractEmotionTag(text).cleaned.trim() : text.trim();
       if (!cleaned && fileUris.length === 0) continue;
       mapped.push({
@@ -355,18 +381,27 @@ export default function ChatScreen() {
   const activeSideChat = sideChats.find((chat) => chat.id === activeThreadId);
   const threadTitle = activeThreadId === 'main' ? null : activeSideChat?.title ?? '侧边对话';
 
+  const scrollToBottom = useCallback((animated = true) => {
+    if (Platform.OS === 'web') {
+      webListRef.current?.scrollToEnd?.({ animated });
+    } else {
+      void listRef.current?.scrollToEnd?.({ animated });
+    }
+    isAtBottomRef.current = true;
+    setShowJumpPill(false);
+  }, []);
+
   // Switching threads must reset the scroll anchor so we don't inherit the
   // previous conversation's "at bottom" state. Drafts are swapped in the same
   // pass: text typed in one thread must not leak into another.
   useEffect(() => {
     isAtBottomRef.current = true;
-    lastLengthRef.current = '';
     setShowJumpPill(false);
     setInput(loadDraft(activeThreadId));
     setQuoteReply(null);
     setMentioned([]);
-    requestAnimationFrame(() => listRef.current?.scrollToEnd?.({ animated: false }));
-  }, [activeThreadId]);
+    requestAnimationFrame(() => scrollToBottom(false));
+  }, [activeThreadId, scrollToBottom]);
 
   /**
    * Drains a prefilled composer draft + quote card requested by Feed or Library.
@@ -394,70 +429,6 @@ export default function ChatScreen() {
     }
     requestComposerFocus();
   }, [pendingComposerDraft, consumePendingComposerDraft, activeThreadId, setActiveThread, requestComposerFocus]);
-
-  const scrollToBottom = useCallback((animated = true) => {
-    listRef.current?.scrollToEnd?.({ animated });
-    isAtBottomRef.current = true;
-    setShowJumpPill(false);
-  }, []);
-
-  /**
-   * Keyboard layout.
-   *
-   * `KeyboardStickyView` only translates the composer upward — it does not move
-   * the list above it, so the composer slid over the last messages and the list
-   * stayed hidden behind the keyboard. Wrapping the list in
-   * `KeyboardAvoidingView` on top of that double-shifted the composer and pushed
-   * it off screen.
-   *
-   * Instead the keyboard's height becomes real layout space at the bottom: a
-   * spacer that grows in step with the IME pushes the list (and the composer
-   * below it) up together, so the header stays put and content is never covered.
-   */
-  const { height: keyboardHeight } = useReanimatedKeyboardAnimation();
-  // The spacer also has to cover the bottom safe-area inset while the keyboard
-  // is closed, otherwise the composer floats above the home indicator.
-  const bottomInset = Math.max(insets.bottom, ComposerMetrics.bottomGap);
-  const keyboardSpacerStyle = useAnimatedStyle(() => ({
-    height: Math.max(Math.abs(keyboardHeight.value), bottomInset),
-  }));
-
-  /** Keeps the transcript pinned to the newest bubble when the IME opens. */
-  const pinToBottomOnKeyboardOpen = useCallback(() => {
-    if (!isAtBottomRef.current) return;
-    requestAnimationFrame(() => listRef.current?.scrollToEnd?.({ animated: true }));
-  }, []);
-
-  useKeyboardHandler(
-    {
-      onStart: (event) => {
-        'worklet';
-        if (event.height > 0) runOnJS(pinToBottomOnKeyboardOpen)();
-      },
-    },
-    [pinToBottomOnKeyboardOpen],
-  );
-
-  useEffect(() => {
-    isAtBottomRef.current = true;
-    setShowJumpPill(false);
-  }, [activeThreadId]);
-
-  const lastItem = items[items.length - 1];
-  const lastItemKey = `${items.length}:${lastItem?.id ?? ''}:${
-    lastItem && 'text' in lastItem ? lastItem.text?.length ?? 0 : 0
-  }`;
-  useEffect(() => {
-    if (items.length === 0) return;
-    if (lastItemKey === lastLengthRef.current) return;
-    lastLengthRef.current = lastItemKey;
-
-    if (isAtBottomRef.current) {
-      requestAnimationFrame(() => scrollToBottom(false));
-    } else {
-      setShowJumpPill(true);
-    }
-  }, [items.length, lastItemKey, scrollToBottom]);
 
   // Clipboard is only inspected on foreground and only locally; the user must
   // tap the pill before anything is sent (privacy red line).
@@ -502,6 +473,19 @@ export default function ChatScreen() {
     const files = payload.attachments ?? [];
     if (!value && files.length === 0 && mentioned.length === 0) return;
 
+    const fingerprint = `${activeThreadId}::${value}::${files.map((f) => f.uri).join('|')}::${quoteReply?.messageId ?? ''}`;
+    const now = Date.now();
+    if (sendLockRef.current) return;
+    if (
+      lastSentRef.current &&
+      lastSentRef.current.fingerprint === fingerprint &&
+      now - lastSentRef.current.at < 1500
+    ) {
+      return;
+    }
+    sendLockRef.current = true;
+    lastSentRef.current = { fingerprint, at: now };
+
     // Quote & mentions are consumed by this send.
     const quoted = quoteReply;
     const activeMentions = [...mentioned];
@@ -543,6 +527,7 @@ export default function ChatScreen() {
       attachmentNames: files.map((file) => file.name),
       attachmentUris: files.filter((file) => file.kind === 'image').map((file) => file.uri),
     });
+    requestAnimationFrame(() => scrollToBottom(true));
 
     const ocrBlock = textRoute
       .map((file) => `[本地识别：${file.name}]\n${file.ocrText?.trim() ?? ''}`)
@@ -589,11 +574,16 @@ export default function ChatScreen() {
 
       supersedePendingChoiceCards(activeThreadId);
 
-      await sendMessage({
+      // Release the re-entry lock as soon as the stream request is dispatched;
+      // the 1500ms fingerprint window still blocks duplicate double-taps
+      // without preventing the user from queuing a distinct follow-up turn.
+      const sendPromise = sendMessage({
         id: clientMessageId,
         role: 'user',
         parts: [{ type: 'text', text }, ...imageParts],
       });
+      sendLockRef.current = false;
+      await sendPromise;
       void removeOutbox(`outbox-${clientMessageId}`).catch(() => undefined);
 
       // Local zero-cloud-token side-chat naming after 2 user turns.
@@ -622,11 +612,14 @@ export default function ChatScreen() {
         }
       }
     } catch {
+      sendLockRef.current = false;
       void enqueueOutbox({
         threadId: activeThreadId,
         text: retryText,
         clientMessageId,
       }).catch((error) => console.warn('[chat] outbox enqueue failed', error));
+    } finally {
+      sendLockRef.current = false;
     }
   }
 
@@ -736,8 +729,12 @@ export default function ChatScreen() {
       <BlurTargetView ref={blurTargetRef} style={styles.list} pointerEvents="box-none">
       {Platform.OS === 'web' ? (
         <ScrollView
+          ref={webListRef}
           style={styles.list}
-          contentContainerStyle={[styles.listContent, { paddingTop: headerClearance }]}
+          contentContainerStyle={[
+            styles.listContent,
+            { paddingTop: headerClearance, paddingBottom: bottomInset + 100 },
+          ]}
           showsVerticalScrollIndicator={false}
           onScroll={(event) => {
             const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
@@ -752,163 +749,182 @@ export default function ChatScreen() {
           ))}
         </ScrollView>
       ) : (
-        <FlatList
+        <KeyboardAwareLegendList<TranscriptItem>
           key={activeThreadId}
           ref={listRef}
           data={items}
           renderItem={renderItem}
           keyExtractor={(item) => item.id}
+          getItemType={(item) => item.kind}
+          estimatedItemSize={76}
           ListEmptyComponent={emptyState ?? undefined}
           style={styles.list}
-          contentContainerStyle={[styles.listContent, { paddingTop: headerClearance }]}
+          contentContainerStyle={{ paddingTop: headerClearance, paddingBottom: 12 }}
+          contentInsetEndAdjustment={contentInsetEndAdjustment}
+          keyboardOffset={insets.bottom}
+          keyboardLiftBehavior="always"
+          alignItemsAtEnd
+          initialScrollAtEnd
+          maintainScrollAtEnd
+          maintainScrollAtEndThreshold={0.25}
+          maintainVisibleContentPosition
+          recycleItems={false}
           showsVerticalScrollIndicator={false}
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
-          removeClippedSubviews={false}
-          initialNumToRender={20}
-          maxToRenderPerBatch={12}
-          windowSize={9}
           scrollEventThrottle={16}
-          onContentSizeChange={() => {
-            if (isAtBottomRef.current) {
-              listRef.current?.scrollToEnd({ animated: false });
-            }
-          }}
           onScroll={(event) => {
             const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
             const distance = contentSize.height - contentOffset.y - layoutMeasurement.height;
-            isAtBottomRef.current = distance < BOTTOM_THRESHOLD;
-            if (isAtBottomRef.current) setShowJumpPill(false);
+            const atBottom = distance < BOTTOM_THRESHOLD;
+            isAtBottomRef.current = atBottom;
+            setShowJumpPill((prev) => {
+              const next = !atBottom && items.length > 0;
+              return prev === next ? prev : next;
+            });
           }}
         />
       )}
       </BlurTargetView>
 
-      {uploadError ? (
-        <Pressable
-          onPress={() => setUploadError(null)}
-          style={[styles.errorBar, { backgroundColor: palette.warningSoft }]}>
-          <Text style={{ color: palette.warning, fontSize: 12 }}>{uploadError}（点击关闭）</Text>
-        </Pressable>
-      ) : null}
+      {(() => {
+        const composerDock = (
+          <>
+            <AnimatePresence>
+              {showJumpPill && (
+                <MotiView
+                  from={{ opacity: 0, translateY: 12 }}
+                  animate={{ opacity: 1, translateY: 0 }}
+                  exit={{ opacity: 0, translateY: 12 }}
+                  transition={MotionPresets.springSmooth}
+                  style={styles.jumpWrap}>
+                  <Pressable
+                    onPress={() => scrollToBottom()}
+                    style={[styles.jumpPill, { backgroundColor: palette.primary }]}>
+                    <Text style={{ color: palette.bubbleUserText, fontSize: 12, fontWeight: '600' }}>
+                      ↓ 回到最新消息
+                    </Text>
+                  </Pressable>
+                </MotiView>
+              )}
+            </AnimatePresence>
 
-      {error ? (
-        <View style={[styles.errorBar, { backgroundColor: palette.surfaceAlt }]}>
-          <Text style={{ color: palette.danger, fontSize: 12 }}>{error.message}</Text>
-          <View style={{ flexDirection: 'row', gap: 16, marginTop: 6 }}>
-            {isAuthError(error) ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="前往服务器设置配置访问令牌"
-                onPress={() => {
+            <View
+              ref={composerWrapRef}
+              onLayout={onComposerLayout}
+              style={{ paddingBottom: bottomInset }}>
+              {uploadError ? (
+                <Pressable
+                  onPress={() => setUploadError(null)}
+                  style={[styles.errorBar, { backgroundColor: palette.warningSoft }]}>
+                  <Text style={{ color: palette.warning, fontSize: 12 }}>{uploadError}（点击关闭）</Text>
+                </Pressable>
+              ) : null}
+
+              {error ? (
+                <View style={[styles.errorBar, { backgroundColor: palette.surfaceAlt }]}>
+                  <Text style={{ color: palette.danger, fontSize: 12 }}>{error.message}</Text>
+                  <View style={{ flexDirection: 'row', gap: 16, marginTop: 6 }}>
+                    {isAuthError(error) ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="前往服务器设置配置访问令牌"
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                          clearError();
+                          router.push({ pathname: '/settings/infra', params: { tab: 'server' } } as never);
+                        }}>
+                        <Text style={{ color: palette.primary, fontSize: 12, fontWeight: '600' }}>
+                          配置访问令牌
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="关闭发送错误提示"
+                      onPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                        clearError();
+                      }}>
+                      <Text style={{ color: palette.textSecondary, fontSize: 12 }}>关闭</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : null}
+
+              <MultiFunctionalComposer
+                threadId={activeThreadId}
+                value={input}
+                onChangeText={(text) => {
+                  setInput(text);
+                  saveDraft(activeThreadId, text);
+                }}
+                isAgentStreaming={isStreaming}
+                attachments={attachments}
+                quoteReply={quoteReply}
+                mentioned={mentioned}
+                onClearQuote={() => setQuoteReply(null)}
+                onAddMention={(item) =>
+                  setMentioned((prev) => (prev.some((m) => m.id === item.id) ? prev : [...prev, item]))
+                }
+                onRemoveMention={(id) =>
+                  setMentioned((prev) => prev.filter((item) => item.id !== id))
+                }
+                onAddAttachments={(next) =>
+                  setAttachments((current) => [...current, ...next].slice(0, 6))
+                }
+                onRemoveAttachment={(id) =>
+                  setAttachments((current) => current.filter((item) => item.id !== id))
+                }
+                onSend={handleSend}
+                onStopStreaming={() => {
+                  void abortCurrentRun();
+                  stop();
+                }}
+                onOpenRealtimeVoice={() => router.push('/voice' as never)}
+                onPickImage={pickImages}
+                onCapturePhoto={() =>
+                  capturePhoto(() => sheets.openPermissionPrimer('camera'))
+                }
+                onPickLocation={() =>
+                  pickLocation(() => sheets.openPermissionPrimer('location'))
+                }
+                onPickFile={pickFiles}
+                clipboardHint={clipboardHint}
+                onAcceptClipboard={() => {
+                  if (!clipboardHint) return;
                   Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  clearError();
-                  router.push({ pathname: '/settings/infra', params: { tab: 'server' } } as never);
-                }}>
-                <Text style={{ color: palette.primary, fontSize: 12, fontWeight: '600' }}>配置访问令牌</Text>
-              </Pressable>
-            ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="关闭发送错误提示"
-              onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                clearError();
-              }}>
-              <Text style={{ color: palette.textSecondary, fontSize: 12 }}>关闭</Text>
-            </Pressable>
+                  setInput((current) => `帮我查一下 ${clipboardHint} 的动态。${current}`);
+                  setClipboardHint(null);
+                }}
+                shareOcr={shareOcr}
+                onToggleShareRoute={() =>
+                  setAttachments((current) =>
+                    current.map((item) =>
+                      item.ocrText && item.ocrRoute
+                        ? { ...item, ocrRoute: item.ocrRoute === 'text' ? 'image' : 'text' }
+                        : item,
+                    ),
+                  )
+                }
+              />
+            </View>
+          </>
+        );
+
+        return Platform.OS === 'web' ? (
+          <View style={styles.composerOverlay} pointerEvents="box-none">
+            {composerDock}
           </View>
-        </View>
-      ) : null}
-
-      <AnimatePresence>
-        {showJumpPill && (
-          <MotiView
-            from={{ opacity: 0, translateY: 12 }}
-            animate={{ opacity: 1, translateY: 0 }}
-            exit={{ opacity: 0, translateY: 12 }}
-            transition={MotionPresets.springSmooth}
-            // The composer is in normal flow now, so the pill only has to clear
-            // the list's own bottom edge — the old +96 cleared a floating
-            // composer that is no longer there.
-            style={[styles.jumpWrap, { bottom: 16 }]}>
-            <Pressable
-              onPress={() => scrollToBottom()}
-              style={[styles.jumpPill, { backgroundColor: palette.primary }]}>
-              <Text style={{ color: palette.bubbleUserText, fontSize: 12, fontWeight: '600' }}>↓ 回到最新消息</Text>
-            </Pressable>
-          </MotiView>
-        )}
-      </AnimatePresence>
-
-      {/* The composer now occupies real layout space below the list, so there is
-          nothing overlapping the last bubbles. The old bottom fade existed only
-          to hide the hard clip where a floating composer covered them; keeping
-          it would wash out the newest message for no reason. */}
-
-      {/* The composer sits in normal flow, so the spacer below it is real layout
-          height: as the IME opens, the list and composer are pushed up together
-          instead of the composer floating over the messages. */}
-      <MultiFunctionalComposer
-          threadId={activeThreadId}
-          value={input}
-          onChangeText={(text) => {
-            setInput(text);
-            // Debounced implicitly by MMKV's synchronous write being cheap; a
-            // draft is a single short string.
-            saveDraft(activeThreadId, text);
-          }}
-          isAgentStreaming={isStreaming}
-          attachments={attachments}
-          quoteReply={quoteReply}
-          mentioned={mentioned}
-          onClearQuote={() => setQuoteReply(null)}
-          onAddMention={(item) =>
-            setMentioned((prev) => (prev.some((m) => m.id === item.id) ? prev : [...prev, item]))
-          }
-          onRemoveMention={(id) =>
-            setMentioned((prev) => prev.filter((item) => item.id !== id))
-          }
-          onAddAttachments={(next) => setAttachments((current) => [...current, ...next].slice(0, 6))}
-          onRemoveAttachment={(id) => setAttachments((current) => current.filter((item) => item.id !== id))}
-          onSend={handleSend}
-          onStopStreaming={() => {
-            // Stop locally *and* kill the server run, otherwise the agent keeps
-            // burning tokens after the UI looks idle.
-            void abortCurrentRun();
-            stop();
-          }}
-          onOpenRealtimeVoice={() => router.push('/voice' as never)}
-          onPickImage={pickImages}
-          onCapturePhoto={() =>
-            capturePhoto(() => sheets.openPermissionPrimer('camera'))
-          }
-          onPickLocation={() =>
-            pickLocation(() => sheets.openPermissionPrimer('location'))
-          }
-          onPickFile={pickFiles}
-          clipboardHint={clipboardHint}
-          onAcceptClipboard={() => {
-            if (!clipboardHint) return;
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            setInput((current) => `帮我查一下 ${clipboardHint} 的动态。${current}`);
-            setClipboardHint(null);
-          }}
-          shareOcr={shareOcr}
-          onToggleShareRoute={() =>
-            setAttachments((current) =>
-              current.map((item) =>
-                item.ocrText && item.ocrRoute
-                  ? { ...item, ocrRoute: item.ocrRoute === 'text' ? 'image' : 'text' }
-                  : item,
-              ),
-            )
-          }
-        />
-
-      {/* Real layout space matching the IME, so the composer sits directly on
-          the keyboard and the list above it is pushed up rather than covered. */}
-      <Animated.View style={keyboardSpacerStyle} />
+        ) : (
+          <KeyboardStickyView
+            offset={{ closed: 0, opened: insets.bottom }}
+            style={styles.composerOverlay}
+            pointerEvents="box-none">
+            {composerDock}
+          </KeyboardStickyView>
+        );
+      })()}
 
       <ActivitySheet ref={activityRef} />
     </View>
@@ -926,11 +942,15 @@ const styles = StyleSheet.create({
     height: 220,
   },
   list: { flex: 1 },
-  // Extra bottom padding so the last bubble can scroll clear of the floating
-  // composer; the composer is absolutely positioned over the list.
   listContent: { paddingBottom: ComposerMetrics.listPaddingBottom },
+  composerOverlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
   errorBar: { marginHorizontal: 16, marginBottom: 6, borderRadius: 10, padding: 8 },
-  jumpWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
+  jumpWrap: { alignItems: 'center', marginBottom: 8 },
   jumpPill: { borderRadius: FlatRadii.pill, paddingHorizontal: 16, paddingVertical: 8 },
   emptyChat: { alignItems: 'center', paddingTop: 96, paddingHorizontal: 40, gap: 8 },
   emptyOrb: { marginBottom: 6 },

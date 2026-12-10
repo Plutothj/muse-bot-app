@@ -102,6 +102,7 @@ declare class MuseAndroidAgentModule extends NativeModule<MuseAndroidAgentEvents
     afterScreen?: UiTree | null;
   }>;
   stopPhoneUse(): Promise<void>;
+  endPhoneUseSession(returnToApp?: boolean): Promise<void>;
   setAlarm(hour: number, minute: number, label?: string | null, skipUi?: boolean): Promise<AlarmResultPayload>;
   setTimer(durationSec: number, label?: string | null, skipUi?: boolean): Promise<AlarmResultPayload>;
   getNextAlarm(): Promise<NextAlarmPayload>;

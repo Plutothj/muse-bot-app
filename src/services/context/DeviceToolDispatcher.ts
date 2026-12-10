@@ -14,6 +14,7 @@ import {
   searchContact,
 } from '@/src/services/device/calendarTools';
 import {
+  endPhoneUseSession,
   getAccessibilityState,
   getUsageSummary,
   hasNotificationAccess,
@@ -45,6 +46,22 @@ import { promptPermission } from '@/src/services/context/permissionPrompts';
 import { collectDevicePermissionSummary } from '@/src/services/permissions/orchestrator';
 import { restorePIIValue } from '@/src/ai/local/piiRedaction';
 import { saveChecklist, toggleChecklistItem } from '@/src/db/checklists';
+
+let phoneUseSessionActive = false;
+
+export function isPhoneUseSessionActive(): boolean {
+  return phoneUseSessionActive;
+}
+
+export function markPhoneUseTakeover(): void {
+  phoneUseSessionActive = false;
+}
+
+export async function finishPhoneUseSessionIfActive(returnToApp = true): Promise<void> {
+  if (!phoneUseSessionActive) return;
+  phoneUseSessionActive = false;
+  await endPhoneUseSession(returnToApp).catch(() => undefined);
+}
 
 export async function dispatchDeviceTool(
   call: DeviceToolCallRequest,
@@ -584,7 +601,21 @@ export async function dispatchDeviceTool(
       if (!(await isForegroundServiceRunning())) {
         await startDeviceChannelService().catch(() => false);
       }
+      const hasTakeover = actions.some(
+        (item) =>
+          item &&
+          typeof item === 'object' &&
+          (item as { action?: unknown }).action === 'request_human_takeover',
+      );
+      const hasDone = actions.some(
+        (item) =>
+          item && typeof item === 'object' && (item as { action?: unknown }).action === 'done',
+      );
+      phoneUseSessionActive = true;
       const result = await runPhoneUseActions(actions);
+      if (hasTakeover || hasDone) {
+        phoneUseSessionActive = false;
+      }
       if (!result.ok) {
         return {
           ok: false,

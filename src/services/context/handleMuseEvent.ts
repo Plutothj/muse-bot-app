@@ -25,6 +25,7 @@ import {
   presentApprovalNotification,
   presentProactiveAlert,
 } from './deliverProactive';
+import { finishPhoneUseSessionIfActive } from './DeviceToolDispatcher';
 
 /**
  * Handles `muse_event` frames pushed by the cloud over the device socket.
@@ -259,6 +260,7 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
       const messageId = String(event.messageId ?? '');
       const preview = restorePII(String(event.previewText ?? ''));
       const title = restorePII(String(event.title ?? 'Muse'));
+      void finishPhoneUseSessionIfActive(true);
       if (!preview) break;
 
       if (AppState.currentState === 'active') {
