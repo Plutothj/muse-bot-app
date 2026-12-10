@@ -22,7 +22,9 @@ APK="android/app/build/outputs/apk/release/app-release.apk"
 echo "APK: ${APK}"
 
 if command -v unzip >/dev/null 2>&1; then
-  if ! unzip -p "$APK" assets/index.android.bundle | grep -aq "${API_URL#https://}"; then
+  # No `grep -q`: it exits on the first match and closes the pipe, so unzip dies
+  # with SIGPIPE and `pipefail` turns a successful check into a failure.
+  if ! unzip -p "$APK" assets/index.android.bundle | grep -aF "${API_URL#https://}" >/dev/null; then
     echo "ERROR: ${API_URL} was not baked into the APK bundle" >&2
     exit 1
   fi
