@@ -15,9 +15,11 @@ import type {
   ApprovalPayload,
   ArtifactRef,
   ChatMessage,
+  CloudModelEntry,
   FeedEdition,
   GoalItem,
   IdeaCard,
+  ModelPreference,
   PermissionCardPayload,
   PermissionGrant,
   WorkflowRecord,
@@ -162,6 +164,12 @@ type MuseState = {
   setApprovalScope: (approvalId: string, scope: ApprovalPayload['selectedScope']) => void;
   updatePermissionCard: (messageId: string, patch: Partial<PermissionCardPayload>) => void;
   revokePermission: (id: string) => void;
+  cloudModels: CloudModelEntry[];
+  modelPreference: ModelPreference;
+  threadModelOverrides: Record<string, ModelPreference>;
+  setCloudModelsState: (models: CloudModelEntry[], preference: ModelPreference) => void;
+  setModelPreference: (patch: Partial<ModelPreference>) => void;
+  setThreadModelOverride: (threadId: string, override: ModelPreference | null) => void;
 };
 
 /** Idle agent, zero tasks — the shape the server reports on a fresh session. */
@@ -592,6 +600,38 @@ export const useMuseStore = create<MuseState>()(
       },
       revokePermission: (id) =>
         set((state) => ({ permissions: state.permissions.filter((item) => item.id !== id) })),
+      cloudModels: [],
+      modelPreference: { mode: 'auto', modelId: null, thinkingLevel: 'medium' },
+      threadModelOverrides: {},
+      setCloudModelsState: (cloudModels, modelPreference) =>
+        set({ cloudModels, modelPreference }),
+      setModelPreference: (patch) =>
+        set((state) => {
+          const nextMode = patch.mode ?? state.modelPreference.mode;
+          const nextModelId =
+            patch.modelId !== undefined
+              ? patch.modelId
+              : nextMode === 'auto'
+                ? null
+                : state.modelPreference.modelId;
+          return {
+            modelPreference: {
+              mode: nextMode === 'manual' && nextModelId ? 'manual' : 'auto',
+              modelId: nextMode === 'auto' ? null : nextModelId,
+              thinkingLevel: patch.thinkingLevel ?? state.modelPreference.thinkingLevel,
+            },
+          };
+        }),
+      setThreadModelOverride: (threadId, override) =>
+        set((state) => {
+          const next = { ...state.threadModelOverrides };
+          if (!override) {
+            delete next[threadId];
+          } else {
+            next[threadId] = override;
+          }
+          return { threadModelOverrides: next };
+        }),
     }),
     {
       // v5: messages moved to SQLite. The key is bumped so an old MMKV blob

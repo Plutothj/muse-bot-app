@@ -21,6 +21,7 @@ import {
   WORKFLOW_RUN_POLL_MS,
 } from '@/src/services/workflowRuns';
 import { showToast } from '@/src/services/toast';
+import { fetchCloudModels } from '@/src/api/models';
 
 /**
  * Hydrates the drawer spaces from the backend, with a local cache in front.
@@ -66,6 +67,7 @@ export function useServerSpacesSync(enabled = true): void {
 
   useEffect(() => {
     if (!enabled) return;
+    void fetchCloudModels().catch(() => undefined);
     return subscribeSpaceRefresh(() => { void refreshWorkflowSurfaces(client); });
   }, [client, enabled]);
 

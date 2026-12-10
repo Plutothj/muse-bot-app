@@ -1,7 +1,10 @@
 import { AppState, type AppStateStatus } from 'react-native';
 
 import { apiFetch } from '@/src/api/http';
-import { extractToolProgressMessages } from '@/src/services/syncLiveDataParts';
+import {
+  extractReasoningMessages,
+  extractToolProgressMessages,
+} from '@/src/services/syncLiveDataParts';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import type { ChatMessage } from '@/src/types/muse';
 
@@ -91,16 +94,23 @@ export async function resumeMessage(messageId: string): Promise<string | null> {
           | string
           | undefined) ?? new Date().toISOString();
 
-      const toolMessages = extractToolProgressMessages(
-        [...(message.parts ?? []), ...(!done ? chunks : [])],
-        {
-          threadId: message.threadId,
-          parentMessageId: message.id,
-          createdAt,
-          preserveRunning: !done,
-        },
-      );
+      const combinedParts = [...(message.parts ?? []), ...(!done ? chunks : [])];
+      const reasoningMessages = extractReasoningMessages(combinedParts, {
+        threadId: message.threadId,
+        parentMessageId: message.id,
+        createdAt,
+        preserveRunning: !done,
+      });
+      const toolMessages = extractToolProgressMessages(combinedParts, {
+        threadId: message.threadId,
+        parentMessageId: message.id,
+        createdAt,
+        preserveRunning: !done,
+      });
       const store = useMuseStore.getState();
+      for (const reasoningMsg of reasoningMessages) {
+        store.addMessage(reasoningMsg);
+      }
       for (const toolMsg of toolMessages) {
         store.addMessage(toolMsg);
       }
@@ -108,11 +118,13 @@ export async function resumeMessage(messageId: string): Promise<string | null> {
       const persistedText = textFromParts(message.parts ?? []);
       // Prefer the finalized parts; fall back to replayed chunks while streaming.
       const content = done ? persistedText : persistedText + textFromChunks(chunks);
-      if (!content.trim()) return toolMessages.length > 0 ? message.id : null;
+      if (!content.trim()) {
+        return toolMessages.length > 0 || reasoningMessages.length > 0 ? message.id : null;
+      }
 
       const existing = store.messages.find((entry) => entry.id === message.id);
       if (existing && existing.content === content) {
-        return toolMessages.length > 0 ? message.id : null;
+        return toolMessages.length > 0 || reasoningMessages.length > 0 ? message.id : null;
       }
 
       const next: ChatMessage = {

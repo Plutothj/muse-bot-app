@@ -2,7 +2,7 @@ import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { AudioLines, ChevronLeft, PanelLeft, SlidersHorizontal } from 'lucide-react-native';
+import { AudioLines, ChevronDown, ChevronLeft, PanelLeft, SlidersHorizontal, Sparkles } from 'lucide-react-native';
 import { MotiView } from 'moti';
 import type React from 'react';
 import { useEffect, useState } from 'react';
@@ -18,6 +18,8 @@ import Reanimated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useComposerFocused } from '@/src/components/chat/composer/ComposerUi';
+import { resolveEffectiveModelPreference } from '@/src/api/models';
+import { useSheetBus } from '@/src/components/sheets/sheetBus';
 import { MuseBall } from '@/src/components/museBall/MuseBall';
 import { MuseText } from '@/src/components/ui/MuseText';
 import { EMOTION_CUES, resolveOrbEmotion } from '@/src/services/agentStatus';
@@ -120,7 +122,16 @@ export function MuseHeader({
   const status = useMuseStore((s) => s.status);
   const emotionPulse = useMuseStore((s) => s.emotionPulse);
   const activeTool = useMuseStore((s) => s.activeTool);
+  const activeThreadId = useMuseStore((s) => s.activeThreadId);
+  const cloudModels = useMuseStore((s) => s.cloudModels);
+  const modelPreference = useMuseStore((s) => s.modelPreference);
+  const threadModelOverrides = useMuseStore((s) => s.threadModelOverrides);
   const composerFocused = useComposerFocused();
+  const sheets = useSheetBus();
+  const effectiveModel = resolveEffectiveModelPreference(
+    { cloudModels, modelPreference, threadModelOverrides },
+    activeThreadId,
+  );
   /** 00 睡眠: the agent has been idle, untouched, for a long stretch. */
   const [idleSleep, setIdleSleep] = useState(false);
   /** Bumped by any explicit wake so the sleep timer restarts from zero. */
@@ -326,6 +337,50 @@ export function MuseHeader({
           </Pressable>
         ) : null}
 
+        <Pressable
+          testID="header-model-picker"
+          accessibilityRole="button"
+          accessibilityLabel={`切换云端模型与思考等级：${effectiveModel.chipLabel}`}
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            sheets.openModelPicker({ threadId: activeThreadId });
+          }}
+          style={({ pressed }) => [
+            styles.modelChip,
+            {
+              maxWidth: backToChat ? 88 : 114,
+              backgroundColor: pressed
+                ? palette.bgSurfaceElevated
+                : effectiveModel.isThreadOverride
+                  ? palette.accentSoft
+                  : palette.bgCanvas,
+              borderColor: effectiveModel.isThreadOverride ? palette.accentPrimary : palette.borderSubtle,
+            },
+          ]}>
+          <Sparkles
+            size={12}
+            color={effectiveModel.isThreadOverride ? palette.accentPrimary : palette.textSecondary}
+            strokeWidth={2}
+          />
+          <MuseText
+            variant="chrome"
+            numberOfLines={1}
+            ellipsizeMode="tail"
+            style={[
+              styles.modelChipText,
+              {
+                color: effectiveModel.isThreadOverride ? palette.accentPrimary : palette.textSecondary,
+              },
+            ]}>
+            {effectiveModel.chipLabel}
+          </MuseText>
+          <ChevronDown
+            size={12}
+            color={effectiveModel.isThreadOverride ? palette.accentPrimary : palette.textTertiary}
+            strokeWidth={2}
+          />
+        </Pressable>
+
         <IconButton label="语音模式" palette={palette} onPress={() => router.push('/voice' as never)}>
           <AudioLines size={19} color={palette.textSecondary} strokeWidth={1.8} />
         </IconButton>
@@ -383,5 +438,21 @@ const styles = StyleSheet.create({
     // `flex: 1` inside a column MotiView collapsed the text box and clipped the
     // descenders; the row above already owns the horizontal flex.
     includeFontPadding: false,
+  },
+  modelChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: Radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  modelChipText: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: '600',
+    includeFontPadding: false,
+    flexShrink: 1,
   },
 });

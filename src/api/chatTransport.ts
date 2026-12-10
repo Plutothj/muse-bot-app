@@ -2,6 +2,8 @@ import { DefaultChatTransport, type UIMessage } from 'ai';
 
 import { redactPII } from '@/src/ai/local/piiRedaction';
 import { ApiError, apiStream, responseApiError } from '@/src/api/http';
+import { resolveEffectiveModelPreference } from '@/src/api/models';
+import { useMuseStore } from '@/src/store/useMuseStore';
 import { diagnostics } from '@/src/services/diagnostics';
 import { forgetRunId, rememberRunId } from '@/src/api/runControl';
 import { createMockChatResponse, type MockChatBody } from '@/src/api/mockChatStream';
@@ -35,7 +37,12 @@ export function createMuseChatTransport(threadId: string) {
       // `init.body` is usually a JSON string, but the AI SDK can hand us a
       // ReadableStream. Parsing that with JSON.parse produced "[object
       // ReadableStream]" and threw before the request was ever sent.
-      const requestBody = await readRequestBody(init?.body);
+      const rawBody = await readRequestBody(init?.body);
+      const effectiveModel = resolveEffectiveModelPreference(useMuseStore.getState(), threadId);
+      const requestBody =
+        rawBody && typeof rawBody === 'object'
+          ? { ...(rawBody as Record<string, unknown>), modelOverride: effectiveModel.preference }
+          : rawBody;
 
       try {
         const response = await apiStream(path || '/v1/chat/stream', {

@@ -44,6 +44,7 @@ function toRow(message: ChatMessage) {
     proactiveSource,
     attachmentNames,
     attachmentUris,
+    reasoning,
   } = message;
 
   const payload = {
@@ -59,6 +60,7 @@ function toRow(message: ChatMessage) {
     proactiveSource,
     attachmentNames,
     attachmentUris,
+    reasoning,
   };
 
   return {

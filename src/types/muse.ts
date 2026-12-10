@@ -7,8 +7,36 @@ export interface AgentStatus {
   pendingApprovalCount: number;
 }
 
+export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high';
+export type ModelTierTag = 'fast' | 'standard' | 'heavy' | 'vision';
+
+export interface CloudModelEntry {
+  id: string;
+  label: string;
+  description: string;
+  tier: ModelTierTag;
+  supportsThinking: boolean;
+  supportsVision: boolean;
+  costHint: string;
+  isPreset: boolean;
+}
+
+export interface ModelPreference {
+  mode: 'auto' | 'manual';
+  modelId: string | null;
+  thinkingLevel: ThinkingLevel;
+}
+
+export interface ReasoningPayload {
+  id: string;
+  text: string;
+  status: 'thinking' | 'done';
+  durationMs?: number;
+}
+
 export type MessageKind =
   | 'text'
+  | 'reasoning'
   | 'tool_progress'
   | 'browser_live'
   | 'approval_request'
@@ -283,6 +311,7 @@ export interface ChatMessage {
   input?: InputCardPayload;
   takeover?: TakeoverCardPayload;
   permission?: PermissionCardPayload;
+  reasoning?: ReasoningPayload;
 }
 
 export interface IdeaCard {

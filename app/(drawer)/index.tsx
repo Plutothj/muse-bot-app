@@ -41,7 +41,10 @@ import { localAIEngine } from '@/src/ai/local/localAIEngine';
 import { useLocalModelStore } from '@/src/ai/local/modelManager';
 import { showToast } from '@/src/services/toast';
 import { useMuseChat } from '@/src/services/useMuseChat';
-import { extractToolProgressMessages } from '@/src/services/syncLiveDataParts';
+import {
+  extractReasoningMessages,
+  extractToolProgressMessages,
+} from '@/src/services/syncLiveDataParts';
 import { supersedePendingChoiceCards } from '@/src/services/choiceCards';
 import { abortCurrentRun } from '@/src/api/runControl';
 import { enqueueOutbox, removeOutbox } from '@/src/db/outbox';
@@ -325,6 +328,13 @@ export default function ChatScreen() {
         });
       const role = row.role === 'user' ? 'user' : row.role === 'assistant' ? 'agent' : 'system';
       if (role === 'agent') {
+        mapped.push(
+          ...extractReasoningMessages(parts, {
+            threadId: activeThreadId,
+            parentMessageId: row.id,
+            createdAt: row.createdAt,
+          }),
+        );
         mapped.push(
           ...extractToolProgressMessages(parts, {
             threadId: activeThreadId,

@@ -2,6 +2,7 @@ import { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useMemo, useRef } from 'react';
 
 import { ActivitySheet } from '@/src/components/ActivitySheet';
+import { ModelPickerSheet, type ModelPickerHandle } from '@/src/components/ModelPickerSheet';
 import { SideChatSheet } from '@/src/components/SideChatSheet';
 import {
   PermissionPrimerSheet,
@@ -20,6 +21,7 @@ import { SheetBusContext, type SheetBus } from '@/src/components/sheets/sheetBus
 export function GlobalSheetsProvider({ children }: { children: React.ReactNode }) {
   const activityRef = useRef<BottomSheetModal>(null);
   const sideChatRef = useRef<BottomSheetModal>(null);
+  const modelPickerRef = useRef<ModelPickerHandle>(null);
   const primerRef = useRef<PermissionPrimerHandle>(null);
   const wizardRef = useRef<PermissionWizardHandle>(null);
 
@@ -27,6 +29,7 @@ export function GlobalSheetsProvider({ children }: { children: React.ReactNode }
     () => ({
       openActivity: () => activityRef.current?.present(),
       openSideChat: () => sideChatRef.current?.present(),
+      openModelPicker: (options) => modelPickerRef.current?.open(options),
       openPermissionPrimer: (key, options) => primerRef.current?.open(key, options),
       openPermissionWizard: (options) => wizardRef.current?.open(options),
     }),
@@ -38,6 +41,7 @@ export function GlobalSheetsProvider({ children }: { children: React.ReactNode }
       {children}
       <ActivitySheet ref={activityRef} />
       <SideChatSheet ref={sideChatRef} />
+      <ModelPickerSheet ref={modelPickerRef} />
       <PermissionPrimerSheet ref={primerRef} />
       <PermissionWizardSheet ref={wizardRef} />
     </SheetBusContext.Provider>

@@ -14,6 +14,7 @@ import {
   Globe,
   LayoutDashboard,
   ShieldAlert,
+  Sparkles,
   X,
   XCircle,
 } from 'lucide-react-native';
@@ -68,6 +69,7 @@ import type {
   TakeoverCardPayload,
   ParallelPlanState,
   PermissionCardPayload,
+  ReasoningPayload,
   WorkflowRecord,
 } from '@/src/types/muse';
 import { repairIncompleteSyntax } from '@/src/services/streamBlocks';
@@ -102,6 +104,15 @@ export type TranscriptItem =
       isLastInGroup?: boolean;
     }
   | { kind: 'tool'; id: string; message: ChatMessage; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
+  | {
+      kind: 'reasoning';
+      id: string;
+      reasoning: ReasoningPayload;
+      parentMessageId?: string;
+      createdAt: Date;
+      isFirstInGroup?: boolean;
+      isLastInGroup?: boolean;
+    }
   | { kind: 'approval'; id: string; approval: ApprovalPayload; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | { kind: 'browser'; id: string; live: BrowserLivePayload; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
   | { kind: 'artifact'; id: string; artifact: ArtifactRef; createdAt: Date; isFirstInGroup?: boolean; isLastInGroup?: boolean }
@@ -201,6 +212,17 @@ export function buildTranscript(
       case 'tool_progress':
         items.push({ kind: 'tool', id: message.id, message, createdAt });
         break;
+      case 'reasoning':
+        if (message.reasoning) {
+          items.push({
+            kind: 'reasoning',
+            id: message.id,
+            reasoning: message.reasoning,
+            parentMessageId: message.parentMessageId,
+            createdAt,
+          });
+        }
+        break;
       case 'approval_request':
         if (message.approval) items.push({ kind: 'approval', id: message.id, approval: message.approval, createdAt });
         break;
@@ -260,9 +282,61 @@ export function buildTranscript(
       data?: Record<string, unknown>;
     }>;
 
-    // Render live data-tool-progress parts immediately before the assistant text
-    // so tool pills show up on the very first SSE frame without waiting for effects.
+    // Render live data-reasoning and data-tool-progress parts immediately before the
+    // assistant text so reasoning & tool pills show up on the very first SSE frame.
     if (message.role === 'assistant') {
+      const liveReasoningMap = new Map<string, ReasoningPayload>();
+      const liveReasoningOrder: string[] = [];
+      for (let idx = 0; idx < parts.length; idx += 1) {
+        const part = parts[idx];
+        if (part?.type !== 'data-reasoning') continue;
+        const data = (part.data ?? {}) as Record<string, unknown>;
+        const reasoningId = String(data.reasoningId || part.id || `${message.id}:reasoning:${idx}`);
+        const textChunk = typeof data.text === 'string' ? data.text : '';
+        const rawStatus: 'thinking' | 'done' = data.status === 'done' ? 'done' : 'thinking';
+        const status: 'thinking' | 'done' =
+          rawStatus === 'thinking' && !isStreaming ? 'done' : rawStatus;
+        const durationMs =
+          typeof data.durationMs === 'number' && Number.isFinite(data.durationMs)
+            ? data.durationMs
+            : undefined;
+        if (!liveReasoningMap.has(reasoningId)) {
+          liveReasoningOrder.push(reasoningId);
+          liveReasoningMap.set(reasoningId, {
+            id: reasoningId,
+            text: textChunk,
+            status,
+            ...(durationMs !== undefined ? { durationMs } : {}),
+          });
+        } else {
+          const prev = liveReasoningMap.get(reasoningId)!;
+          liveReasoningMap.set(reasoningId, {
+            id: reasoningId,
+            text: textChunk.length >= prev.text.length ? textChunk : prev.text,
+            status: prev.status === 'done' ? 'done' : status,
+            ...(durationMs !== undefined
+              ? { durationMs }
+              : prev.durationMs !== undefined
+                ? { durationMs: prev.durationMs }
+                : {}),
+          });
+        }
+      }
+      for (const reasoningId of liveReasoningOrder) {
+        const reasoningMsgId = `rsn-${reasoningId}`;
+        if (persistedIds.has(reasoningMsgId)) continue;
+        const reasoningPayload = liveReasoningMap.get(reasoningId)!;
+        if (reasoningPayload.status === 'done' && !reasoningPayload.text.trim()) continue;
+        persistedIds.add(reasoningMsgId);
+        items.push({
+          kind: 'reasoning',
+          id: reasoningMsgId,
+          reasoning: reasoningPayload,
+          parentMessageId: message.id,
+          createdAt,
+        });
+      }
+
       const liveToolMap = new Map<
         string,
         { id: string; label: string; status: 'running' | 'done' | 'error' }
@@ -374,8 +448,12 @@ function anchorToolItemsToTurn(items: PreDividerItem[]): PreDividerItem[] {
   // below keeps the rest exactly where they are.
   const hoist = new Map<string, number[]>();
   items.forEach((item, index) => {
-    if (item.kind !== 'tool') return;
-    const parent = item.message.parentMessageId;
+    const parent =
+      item.kind === 'tool'
+        ? item.message.parentMessageId
+        : item.kind === 'reasoning'
+          ? item.parentMessageId
+          : undefined;
     if (!parent) return;
     const replyAt = replyIndex.get(parent);
     if (replyAt === undefined || index < replyAt) return;
@@ -422,6 +500,18 @@ function reconcileStaleToolRuns(
 
   let changed = false;
   const reconciled = items.map((item) => {
+    if (item.kind === 'reasoning') {
+      if (item.reasoning.status !== 'thinking') return item;
+      if (item.parentMessageId && item.parentMessageId === liveAssistantId) return item;
+      changed = true;
+      return {
+        ...item,
+        reasoning: {
+          ...item.reasoning,
+          status: 'done' as const,
+        },
+      };
+    }
     if (item.kind !== 'tool') return item;
     const steps = item.message.toolSteps ?? [];
     if (!steps.some((step) => step.status === 'running')) return item;
@@ -771,6 +861,94 @@ const PlainText = memo(function PlainText({
 
 /** Expanded pills stop at this many rows; the rest stay behind a toggle. */
 const MAX_VISIBLE_TOOL_STEPS = 6;
+
+function ReasoningPill({
+  reasoning,
+  palette,
+}: {
+  reasoning: ReasoningPayload;
+  palette: FlatColorScheme;
+}) {
+  const isThinking = reasoning.status === 'thinking';
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    setUserExpanded(null);
+  }, [reasoning.id]);
+
+  // Auto-expand live thinking preview; once complete, collapse unless the user
+  // manually toggled it open.
+  const expanded = userExpanded ?? isThinking;
+  const body = restorePII(reasoning.text).trim();
+  const durationSec =
+    typeof reasoning.durationMs === 'number' && reasoning.durationMs > 0
+      ? `${(reasoning.durationMs / 1000).toFixed(1)} 秒`
+      : null;
+
+  const headerLabel = isThinking
+    ? '正在深度思考…'
+    : durationSec
+      ? `已深度思考 ${durationSec}`
+      : '已深度思考';
+
+  return (
+    <View
+      style={[
+        styles.pill,
+        {
+          backgroundColor: palette.surfaceAlt,
+          borderColor: palette.border,
+          borderRadius: expanded && body ? 16 : FlatRadii.pill,
+        },
+      ]}>
+      <Pressable
+        testID={isThinking ? 'reasoning-pill-thinking' : 'reasoning-pill-done'}
+        onPress={() => {
+          if (!body) return;
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          setUserExpanded(!expanded);
+        }}
+        style={styles.pillRow}>
+        <Sparkles
+          size={13}
+          color={isThinking ? palette.primary : palette.textTertiary}
+          strokeWidth={2}
+        />
+        <Text
+          style={{
+            color: isThinking ? palette.primary : palette.textSecondary,
+            fontSize: 12.5,
+            fontWeight: isThinking ? '600' : '500',
+            flexShrink: 1,
+          }}
+          numberOfLines={1}>
+          {headerLabel}
+        </Text>
+        {body ? (
+          <MotiView
+            animate={{ rotate: expanded ? '180deg' : '0deg' }}
+            transition={MotionPresets.springSmooth}>
+            <ChevronDown size={14} color={palette.textTertiary} />
+          </MotiView>
+        ) : null}
+      </Pressable>
+      {expanded && body ? (
+        <Text
+          selectable
+          numberOfLines={isThinking ? 6 : undefined}
+          style={{
+            color: palette.textTertiary,
+            fontSize: 12.5,
+            lineHeight: 19,
+            paddingTop: 2,
+            paddingBottom: 2,
+          }}>
+          {body}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
 
 function ToolPill({ message, palette }: { message: ChatMessage; palette: FlatColorScheme }) {
   const [expanded, setExpanded] = useState(false);
@@ -1454,6 +1632,14 @@ function areTranscriptRowPropsEqual(
         a.message.content === b.message.content &&
         toolStepsEqual(a.message.toolSteps, b.message.toolSteps)
       );
+    case 'reasoning':
+      return (
+        b.kind === 'reasoning' &&
+        a.reasoning.id === b.reasoning.id &&
+        a.reasoning.status === b.reasoning.status &&
+        a.reasoning.text === b.reasoning.text &&
+        a.reasoning.durationMs === b.reasoning.durationMs
+      );
     case 'proactive':
       return (
         b.kind === 'proactive' &&
@@ -1577,6 +1763,8 @@ export const TranscriptRow = memo(function TranscriptRow({
         </MessageMenu>
       ) : item.kind === 'tool' ? (
         <ToolPill message={item.message} palette={palette} />
+      ) : item.kind === 'reasoning' ? (
+        <ReasoningPill reasoning={item.reasoning} palette={palette} />
       ) : item.kind === 'approval' ? (
         <ApprovalCard approval={item.approval} palette={palette} />
       ) : item.kind === 'browser' ? (

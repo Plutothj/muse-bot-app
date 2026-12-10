@@ -22,6 +22,7 @@ import type {
   ChoiceCardPayload,
   InputCardPayload,
   ParallelPlanState,
+  ReasoningPayload,
   WorkflowRecord,
 } from '@/src/types/muse';
 
@@ -428,6 +429,75 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
       return true;
     }
 
+    case 'data-reasoning': {
+      const data = asRecord(part.data);
+      const reasoningId = String(data.reasoningId || part.id || `${messageId}:reasoning`);
+      const text = typeof data.text === 'string' ? data.text : '';
+      const status: 'thinking' | 'done' = data.status === 'done' ? 'done' : 'thinking';
+      const durationMs =
+        typeof data.durationMs === 'number' && Number.isFinite(data.durationMs)
+          ? data.durationMs
+          : undefined;
+
+      if (status === 'done' && !text.trim()) return false;
+
+      const store = useMuseStore.getState();
+      const targetId = `rsn-${reasoningId}`;
+      const existing = store.messages.find(
+        (message) => message.kind === 'reasoning' && message.id === targetId,
+      );
+
+      if (existing?.reasoning) {
+        const prev = existing.reasoning;
+        if (prev.status === 'done' && status === 'thinking') return false;
+        const nextText =
+          text.length >= prev.text.length || status === 'done' ? text : prev.text;
+        const nextDuration = durationMs ?? prev.durationMs;
+        if (
+          prev.status === status &&
+          prev.text === nextText &&
+          prev.durationMs === nextDuration
+        ) {
+          return false;
+        }
+        const updated: ChatMessage = {
+          ...existing,
+          content: nextText,
+          reasoning: {
+            id: reasoningId,
+            text: nextText,
+            status,
+            ...(nextDuration !== undefined ? { durationMs: nextDuration } : {}),
+          },
+        };
+        useMuseStore.setState((state) => ({
+          messages: state.messages.map((message) =>
+            message.id === existing.id ? updated : message,
+          ),
+        }));
+        if (status === 'done') persistMessage(updated);
+        return false;
+      }
+
+      const payload: ReasoningPayload = {
+        id: reasoningId,
+        text,
+        status,
+        ...(durationMs !== undefined ? { durationMs } : {}),
+      };
+      store.addMessage({
+        id: targetId,
+        threadId,
+        role: 'agent',
+        kind: 'reasoning',
+        content: text,
+        parentMessageId: messageId,
+        createdAt: new Date().toISOString(),
+        reasoning: payload,
+      });
+      return true;
+    }
+
     case 'data-approval-result': {
       const data = asRecord(part.data);
       const approvalId = String(data.approvalId ?? '');
@@ -526,6 +596,85 @@ export function extractToolProgressMessages(
       toolSteps: [entry],
     };
   });
+}
+
+/**
+ * Extracts folded `reasoning` ChatMessages from persisted or live `parts`.
+ */
+export function extractReasoningMessages(
+  parts: unknown[],
+  opts: {
+    threadId: string;
+    parentMessageId: string;
+    createdAt: string;
+    preserveRunning?: boolean;
+  },
+): ChatMessage[] {
+  const byId = new Map<string, ReasoningPayload>();
+  const order: string[] = [];
+
+  for (let idx = 0; idx < parts.length; idx += 1) {
+    const raw = parts[idx];
+    if (!raw || typeof raw !== 'object') continue;
+    const part = raw as { type?: unknown; id?: unknown; data?: unknown };
+    if (part.type !== 'data-reasoning') continue;
+    const data = asRecord(part.data);
+    const reasoningId = String(
+      data.reasoningId || part.id || `${opts.parentMessageId}:reasoning:${idx}`,
+    );
+    const text = typeof data.text === 'string' ? data.text : '';
+    const rawStatus: 'thinking' | 'done' = data.status === 'done' ? 'done' : 'thinking';
+    const status: 'thinking' | 'done' =
+      rawStatus === 'thinking' && !opts.preserveRunning ? 'done' : rawStatus;
+    const durationMs =
+      typeof data.durationMs === 'number' && Number.isFinite(data.durationMs)
+        ? data.durationMs
+        : undefined;
+
+    if (!byId.has(reasoningId)) {
+      order.push(reasoningId);
+      byId.set(reasoningId, {
+        id: reasoningId,
+        text,
+        status,
+        ...(durationMs !== undefined ? { durationMs } : {}),
+      });
+    } else {
+      const prev = byId.get(reasoningId)!;
+      byId.set(reasoningId, {
+        id: reasoningId,
+        text: text.length >= prev.text.length ? text : prev.text,
+        status: prev.status === 'done' ? 'done' : status,
+        ...(durationMs !== undefined
+          ? { durationMs }
+          : prev.durationMs !== undefined
+            ? { durationMs: prev.durationMs }
+            : {}),
+      });
+    }
+  }
+
+  const baseMs = Date.parse(opts.createdAt);
+  const validBase = Number.isFinite(baseMs) ? baseMs : Date.now();
+  const out: ChatMessage[] = [];
+  let seq = 0;
+  for (const reasoningId of order) {
+    const entry = byId.get(reasoningId)!;
+    if (entry.status === 'done' && !entry.text.trim()) continue;
+    out.push({
+      id: `rsn-${reasoningId}`,
+      threadId: opts.threadId,
+      role: 'agent',
+      kind: 'reasoning',
+      content: entry.text,
+      parentMessageId: opts.parentMessageId,
+      // Slightly before tool pills (-20ms offset window) so thinking renders first.
+      createdAt: new Date(Math.max(0, validBase - 25 + seq)).toISOString(),
+      reasoning: entry,
+    });
+    seq += 1;
+  }
+  return out;
 }
 
 /** Clears the dedupe set (used when a thread is reset). */

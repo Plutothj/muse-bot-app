@@ -17,11 +17,13 @@ import {
   useSpecPalette,
 } from '@/src/components/ui/spec';
 import { apiFetch } from '@/src/api/http';
+import { resolveEffectiveModelPreference } from '@/src/api/models';
 import { showToast } from '@/src/services/toast';
 import { displayNameOf, useMemoryFacts } from '@/src/hooks/useDisplayName';
 import { useLocalModelStore } from '@/src/ai/local/modelManager';
 import { getModelSpec } from '@/src/ai/local/modelCatalog';
 import { useContextStore } from '@/src/store/useContextStore';
+import { useMuseStore } from '@/src/store/useMuseStore';
 import { loadOnboarding } from '@/src/store/useOnboardingStore';
 import { Typography } from '@/src/theme/tokens';
 
@@ -57,6 +59,13 @@ export default function SettingsScreen() {
   const proactivity = useContextStore((s) => s.proactivity);
   const activeSlmId = useLocalModelStore((s) => s.activeSlmId);
   const activeSlmLabel = activeSlmId ? (getModelSpec(activeSlmId)?.shortName ?? '已安装') : '仅 L0 规则';
+  const cloudModels = useMuseStore((s) => s.cloudModels);
+  const modelPreference = useMuseStore((s) => s.modelPreference);
+  const threadModelOverrides = useMuseStore((s) => s.threadModelOverrides);
+  const cloudModelLabel = resolveEffectiveModelPreference(
+    { cloudModels, modelPreference, threadModelOverrides },
+    'main',
+  ).chipLabel;
   const [budgetModalOpen, setBudgetModalOpen] = useState(false);
   const [budgetInput, setBudgetInput] = useState('15');
   const [budgetSaving, setBudgetSaving] = useState(false);
@@ -292,6 +301,19 @@ export default function SettingsScreen() {
             </View>
           }
           onPress={() => router.push('/settings/memory' as never)}
+        />
+        <ListRow
+          title="云端模型与思考"
+          description="切换预设/自定义模型、Auto 智能路由与思考等级"
+          right={
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <Text style={[Typography.caption, { color: palette.textSecondary }]}>
+                {cloudModelLabel}
+              </Text>
+              <ChevronRight size={16} color={palette.textTertiary} />
+            </View>
+          }
+          onPress={() => router.push('/settings/models' as never)}
         />
         <ListRow
           title="端侧隐私 AI 中心"
