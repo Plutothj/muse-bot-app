@@ -1,40 +1,70 @@
-import type { WidgetTaskHandlerProps } from 'react-native-android-widget';
-
-/**
- * Five home-screen widgets.
- *
- * Built with `React.createElement` rather than JSX on purpose: the widget
- * primitives (`FlexWidget`, `TextWidget`, …) are declared as returning `null`
- * because they are descriptors, and JSX would make every one of them a type
- * error under strict mode. `createElement` keeps the same tree shape without
- * fighting the declarations.
- *
- * Every widget is static-render safe: no hooks, no state, no network. Data comes
- * from the synchronous MMKV snapshot written by the app.
- */
 import { createElement as h } from 'react';
-import { FlexWidget, TextWidget } from 'react-native-android-widget';
+import {
+  FlexWidget,
+  SvgWidget,
+  TextWidget,
+  type WidgetTaskHandlerProps,
+} from 'react-native-android-widget';
 
-import { readWidgetSnapshot, widgetTheme } from './widgetStore';
-
-type Render = WidgetTaskHandlerProps['renderWidget'];
+import { isWidgetDark, readWidgetSnapshot, widgetTheme, type WidgetSnapshot } from './widgetStore';
 
 /**
- * Click props for a widget region.
+ * Five home-screen widgets styled after Muse's Cobalt Blue + Ice-Blue design system.
  *
- * `OPEN_URI` opens the app through a deep link, which is the only way a widget
- * can route into a specific screen without the app running. The URI scheme must
- * match `expo.scheme` in app.json.
+ * Improvements over v1:
+ * - Auto dark/light theme via `Appearance.getColorScheme()`.
+ * - Replaces raw yellow emojis with a crisp SVG Cobalt Blue Muse Orb.
+ * - Real 1px hairline borders, subtle ice-blue pills, and proportional progress bars.
+ * - True in-place home-screen interactions (`REFRESH_WIDGET`, `APPROVE_ITEM`, `REJECT_ITEM`)
+ *   handled in `widgetTaskHandler.ts` without forcing an app launch.
  */
+
 function openUri(path: string, params: Record<string, string> = {}) {
   const query = new URLSearchParams(params).toString();
+  // `museapp:///` is the root route (the chat screen); `museapp://` alone has an
+  // empty host and does not resolve through expo-router.
+  const suffix = path || '/';
   return {
     clickAction: 'OPEN_URI' as const,
-    clickActionData: { uri: `museapp://${path}${query ? `?${query}` : ''}` },
+    clickActionData: { uri: `museapp://${suffix}${query ? `?${query}` : ''}` },
   };
 }
 
-function shell(children: ReturnType<typeof h>, dark = false) {
+function customAction(action: string, data: Record<string, string> = {}) {
+  return {
+    clickAction: action,
+    clickActionData: data,
+  };
+}
+
+function buildMuseOrbSvg(state: WidgetSnapshot['agentState'], dark: boolean): string {
+  const outerHalo = dark ? 'rgba(59,130,246,0.22)' : 'rgba(10,107,255,0.12)';
+  const ringStroke =
+    state === 'waiting_approval'
+      ? '#F59E0B'
+      : state === 'thinking' || state === 'working'
+        ? '#60A5FA'
+        : 'rgba(255,255,255,0.35)';
+  const leftEyeHeight = state === 'thinking' ? 7 : 11;
+  const rightEyeHeight = state === 'waiting_approval' ? 7 : 11;
+
+  return `<svg width="64" height="64" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <radialGradient id="orbGrad" cx="35%" cy="30%" r="70%">
+        <stop offset="0%" stop-color="#4DA3FF"/>
+        <stop offset="55%" stop-color="#0A6BFF"/>
+        <stop offset="100%" stop-color="#0047B3"/>
+      </radialGradient>
+    </defs>
+    <circle cx="32" cy="32" r="30" fill="${outerHalo}"/>
+    <circle cx="32" cy="32" r="24" fill="url(#orbGrad)" stroke="${ringStroke}" stroke-width="1.5"/>
+    <rect x="23" y="26" width="5" height="${leftEyeHeight}" rx="2.5" fill="#FFFFFF"/>
+    <rect x="36" y="26" width="5" height="${rightEyeHeight}" rx="2.5" fill="#FFFFFF"/>
+  </svg>`;
+}
+
+function shell(children: ReturnType<typeof h>, options: { ice?: boolean; padding?: number } = {}) {
+  const dark = isWidgetDark();
   const c = widgetTheme(dark);
   return h(
     FlexWidget,
@@ -42,9 +72,11 @@ function shell(children: ReturnType<typeof h>, dark = false) {
       style: {
         height: 'match_parent',
         width: 'match_parent',
-        backgroundColor: c.surface,
+        backgroundColor: options.ice ? c.surfaceIce : c.surface,
         borderRadius: 24,
-        padding: 14,
+        borderWidth: 1,
+        borderColor: options.ice ? c.borderAccent : c.border,
+        padding: options.padding ?? 14,
         flexDirection: 'column',
       },
     },
@@ -52,89 +84,308 @@ function shell(children: ReturnType<typeof h>, dark = false) {
   );
 }
 
-/** W1 — the orb: an emotion face plus a one-tap voice entry. */
+function refreshBadge() {
+  const c = widgetTheme();
+  return h(
+    FlexWidget,
+    {
+      ...customAction('REFRESH_WIDGET'),
+      style: {
+        backgroundColor: c.chip,
+        borderRadius: 999,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+      },
+    },
+    h(
+      TextWidget,
+      { text: '↻ 刷新', style: { fontSize: 10.5, fontWeight: '500', color: c.textSecondary } },
+      null,
+    ),
+  );
+}
+
+function formatShortTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/** W1 — Muse 钴蓝伴侣球（2x2）：SVG 呼吸球 + 状态标签 + 一键直达语音。 */
 export function renderMuseOrbWidget(_action: WidgetTaskHandlerProps['widgetAction']) {
   const snapshot = readWidgetSnapshot();
-  const c = widgetTheme(false);
-  const face =
+  const dark = isWidgetDark();
+  const c = widgetTheme(dark);
+
+  const badgeText =
     snapshot.agentState === 'waiting_approval'
-      ? '👀'
+      ? `待批准 ${snapshot.pendingApprovals.length}`
       : snapshot.agentState === 'thinking'
-        ? '💭'
+        ? '思考中'
         : snapshot.agentState === 'working'
-          ? '⚙️'
-          : '🙂';
+          ? '执行中'
+          : '对话 · 语音';
+
+  const badgeBg =
+    snapshot.agentState === 'waiting_approval' ? c.warningSoft : c.primarySoft;
+  const badgeColor =
+    snapshot.agentState === 'waiting_approval' ? c.warning : c.primary;
 
   return shell(
     h(
       FlexWidget,
       {
+        ...openUri('voice'),
         style: {
           flex: 1,
           alignItems: 'center',
-          justifyContent: 'center',
+          justifyContent: 'space-between',
           flexDirection: 'column',
         },
       },
       h(
+        FlexWidget,
+        {
+          style: {
+            width: 'match_parent',
+            flexDirection: 'row',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+          },
+        },
+        h(
+          TextWidget,
+          { text: 'Muse', style: { fontSize: 12, fontWeight: '700', color: c.text } },
+          null,
+        ),
+        h(
+          FlexWidget,
+          {
+            ...customAction('REFRESH_WIDGET'),
+            style: { paddingHorizontal: 4, paddingVertical: 2 },
+          },
+          h(TextWidget, { text: '↻', style: { fontSize: 12, color: c.textTertiary } }, null),
+        ),
+      ),
+      h(SvgWidget, { svg: buildMuseOrbSvg(snapshot.agentState, dark), style: { width: 58, height: 58 } }, null),
+      h(
+        FlexWidget,
+        {
+          style: {
+            backgroundColor: badgeBg,
+            borderRadius: 999,
+            paddingHorizontal: 10,
+            paddingVertical: 4,
+          },
+        },
+        h(
+          TextWidget,
+          {
+            text: badgeText,
+            maxLines: 1,
+            style: { fontSize: 11, fontWeight: '600', color: badgeColor },
+          },
+          null,
+        ),
+      ),
+    ),
+    { ice: true, padding: 12 },
+  );
+}
+
+/** W2 — 快捷提问（4x1）：高颜值冰蓝胶囊栏。 */
+export function renderQuickAskWidget(_action: WidgetTaskHandlerProps['widgetAction']) {
+  const c = widgetTheme();
+
+  const pillBtn = (label: string, path: string, params: Record<string, string> = {}) =>
+    h(
+      FlexWidget,
+      {
+        key: `${path}-${label}`,
+        ...openUri(path, params),
+        style: {
+          backgroundColor: c.chip,
+          borderRadius: 999,
+          borderWidth: 1,
+          borderColor: c.border,
+          paddingHorizontal: 12,
+          paddingVertical: 8,
+          marginLeft: 6,
+        },
+      },
+      h(
         TextWidget,
-        { text: face, style: { fontSize: 40, textAlign: 'center' } },
+        { text: label, style: { fontSize: 12, fontWeight: '600', color: c.text } },
+        null,
+      ),
+    );
+
+  return shell(
+    h(
+      FlexWidget,
+      {
+        style: { flex: 1, flexDirection: 'row', alignItems: 'center' },
+      },
+      h(
+        FlexWidget,
+        {
+          ...openUri('', { focus: 'composer' }),
+          style: {
+            flex: 1,
+            flexDirection: 'row',
+            alignItems: 'center',
+            backgroundColor: c.primarySoft,
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: c.borderAccent,
+            paddingHorizontal: 14,
+            paddingVertical: 9,
+          },
+        },
+        h(
+          FlexWidget,
+          {
+            style: {
+              width: 8,
+              height: 8,
+              borderRadius: 4,
+              backgroundColor: c.orb,
+              marginRight: 8,
+            },
+          },
+          null,
+        ),
+        h(
+          TextWidget,
+          { text: '问 Muse 任何事…', style: { fontSize: 13, fontWeight: '600', color: c.primary } },
+          null,
+        ),
+      ),
+      pillBtn('语音', 'voice'),
+      pillBtn('拍照', 'chat', { capture: '1' }),
+    ),
+    { padding: 10 },
+  );
+}
+
+/** W3 — 今日焦点与审批（4x2）：中低风险支持桌面原地批准/拒绝，空闲时展示下一场日程。 */
+export function renderApprovalCenterWidget(_action: WidgetTaskHandlerProps['widgetAction']) {
+  const snapshot = readWidgetSnapshot();
+  const c = widgetTheme();
+  const pending = snapshot.pendingApprovals.slice(0, 2);
+
+  const header = h(
+    FlexWidget,
+    {
+      style: {
+        width: 'match_parent',
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+      },
+    },
+    h(
+      FlexWidget,
+      { style: { flexDirection: 'row', alignItems: 'center' } },
+      h(
+        FlexWidget,
+        {
+          style: {
+            width: 7,
+            height: 7,
+            borderRadius: 4,
+            backgroundColor: pending.length > 0 ? c.warning : c.orb,
+            marginRight: 6,
+          },
+        },
         null,
       ),
       h(
         TextWidget,
         {
-          text: snapshot.statusText,
-          maxLines: 1,
-          style: { fontSize: 11, color: c.textSecondary, textAlign: 'center', marginTop: 6 },
+          text: pending.length > 0 ? `待你批准 (${snapshot.pendingApprovals.length})` : '今日焦点',
+          style: { fontSize: 13.5, fontWeight: '700', color: c.text },
         },
         null,
       ),
     ),
-  );
-}
-
-/** W3 — approval centre: the only widget with in-place decisions. */
-export function renderApprovalCenterWidget(_action: WidgetTaskHandlerProps['widgetAction']) {
-  const snapshot = readWidgetSnapshot();
-  const c = widgetTheme(false);
-  const pending = snapshot.pendingApprovals.slice(0, 2);
-
-  const header = h(
-    TextWidget,
-    { text: '待你批准', style: { fontSize: 14, fontWeight: '600', color: c.text } },
-    null,
+    refreshBadge(),
   );
 
   if (pending.length === 0) {
+    const focusTitle = snapshot.activeRun?.label
+      ? `正在执行：${snapshot.activeRun.label}`
+      : snapshot.nextEvent?.title
+        ? `下一件事：${snapshot.nextEvent.title}`
+        : snapshot.statusText;
+    const focusSub = snapshot.nextEvent?.at
+      ? `${snapshot.nextEvent.at} · 点击进入对话`
+      : `更新于 ${formatShortTime(snapshot.updatedAt) || '刚刚'} · 一切就绪`;
+
     return shell(
       h(
         FlexWidget,
-        { style: { flex: 1, flexDirection: 'column', justifyContent: 'space-between' } },
+        {
+          ...openUri(''),
+          style: { flex: 1, flexDirection: 'column', justifyContent: 'space-between' },
+        },
         header,
         h(
-          TextWidget,
+          FlexWidget,
           {
-            text: snapshot.activeRun?.label ?? '没有等待批准的操作',
-            maxLines: 2,
-            style: { fontSize: 12, color: c.textSecondary },
+            style: {
+              backgroundColor: c.surfaceSubtle,
+              borderRadius: 14,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              flexDirection: 'column',
+            },
           },
-          null,
+          h(
+            TextWidget,
+            {
+              text: focusTitle,
+              maxLines: 1,
+              style: { fontSize: 13, fontWeight: '600', color: c.text },
+            },
+            null,
+          ),
+          h(
+            TextWidget,
+            {
+              text: focusSub,
+              maxLines: 1,
+              style: { fontSize: 11.5, color: c.textSecondary, marginTop: 3 },
+            },
+            null,
+          ),
         ),
       ),
     );
   }
 
-  const rows = pending.map((approval) =>
-    h(
+  const rows = pending.map((approval) => {
+    const isHigh = approval.risk === 'high';
+    return h(
       FlexWidget,
       {
         key: approval.id,
-        style: { flexDirection: 'row', alignItems: 'center', marginTop: 8 },
+        style: {
+          flexDirection: 'row',
+          alignItems: 'center',
+          backgroundColor: c.surfaceSubtle,
+          borderRadius: 12,
+          paddingHorizontal: 10,
+          paddingVertical: 7,
+          marginTop: 7,
+        },
       },
       h(
         FlexWidget,
-        { style: { flex: 1, flexDirection: 'column' } },
+        {
+          ...openUri('', { approval: approval.id }),
+          style: { flex: 1, flexDirection: 'column' },
+        },
         h(
           TextWidget,
           {
@@ -147,23 +398,43 @@ export function renderApprovalCenterWidget(_action: WidgetTaskHandlerProps['widg
         h(
           TextWidget,
           {
-            text: `${approval.service} · ${approval.risk === 'high' ? '高风险' : '中风险'}`,
+            text: `${approval.service} · ${isHigh ? '高风险需核对' : '可桌面直接批'}`,
             maxLines: 1,
-            style: { fontSize: 10.5, color: approval.risk === 'high' ? c.danger : c.textSecondary },
+            style: { fontSize: 10.5, color: isHigh ? c.danger : c.textSecondary, marginTop: 1 },
           },
           null,
         ),
       ),
+      !isHigh
+        ? h(
+            FlexWidget,
+            {
+              ...customAction('REJECT_ITEM', { approvalId: approval.id }),
+              style: {
+                backgroundColor: c.surface,
+                borderRadius: 999,
+                borderWidth: 1,
+                borderColor: c.border,
+                paddingHorizontal: 9,
+                paddingVertical: 5,
+                marginLeft: 6,
+              },
+            },
+            h(
+              TextWidget,
+              { text: '拒绝', style: { fontSize: 11, fontWeight: '600', color: c.textSecondary } },
+              null,
+            ),
+          )
+        : null,
       h(
         FlexWidget,
         {
-          // Approve opens the app straight onto the decision. A true in-place
-          // approve needs a native BroadcastReceiver in the widget library,
-          // which it does not expose; a silent approve that the user cannot
-          // verify would be worse than one extra tap.
-          ...openUri('approval', { id: approval.id, decision: 'approved' }),
+          ...(isHigh
+            ? openUri('', { approval: approval.id })
+            : customAction('APPROVE_ITEM', { approvalId: approval.id })),
           style: {
-            backgroundColor: c.primary,
+            backgroundColor: isHigh ? c.dangerSoft : c.primary,
             borderRadius: 999,
             paddingHorizontal: 10,
             paddingVertical: 5,
@@ -172,12 +443,15 @@ export function renderApprovalCenterWidget(_action: WidgetTaskHandlerProps['widg
         },
         h(
           TextWidget,
-          { text: '批准', style: { fontSize: 10.5, fontWeight: '700', color: '#FFFFFF' } },
+          {
+            text: isHigh ? '核对' : '批准',
+            style: { fontSize: 11, fontWeight: '700', color: isHigh ? c.danger : '#FFFFFF' },
+          },
           null,
         ),
       ),
-    ),
-  );
+    );
+  });
 
   return shell(
     h(
@@ -189,167 +463,250 @@ export function renderApprovalCenterWidget(_action: WidgetTaskHandlerProps['widg
   );
 }
 
-/** W2 — quick ask: one tap into the composer, voice, or camera. */
-export function renderQuickAskWidget(_action: WidgetTaskHandlerProps['widgetAction']) {
-  const c = widgetTheme(false);
-  const chip = (label: string, target: string) =>
-    h(
-      FlexWidget,
-      {
-        key: target,
-        ...openUri(target),
-        style: {
-          backgroundColor: c.chip,
-          borderRadius: 999,
-          paddingHorizontal: 12,
-          paddingVertical: 7,
-          marginRight: 8,
-        },
-      },
-      h(TextWidget, { text: label, style: { fontSize: 12, color: c.text } }, null),
-    );
-
-  return shell(
-    h(
-      FlexWidget,
-      {
-        style: { flex: 1, flexDirection: 'row', alignItems: 'center' },
-      },
-      h(
-        FlexWidget,
-        {
-          ...openUri('chat', { focus: 'composer' }),
-          style: {
-            flex: 1,
-            backgroundColor: c.primarySoft,
-            borderRadius: 999,
-            paddingHorizontal: 14,
-            paddingVertical: 9,
-            marginRight: 8,
-          },
-        },
-        h(
-          TextWidget,
-          { text: '问 Muse…', style: { fontSize: 13, color: c.primary } },
-          null,
-        ),
-      ),
-      chip('语音', 'voice'),
-      chip('拍照', 'chat?capture=1'),
-    ),
-  );
-}
-
-/** W4 — goals with progress bars and one-tap step completion. */
+/** W4 — 目标进度（4x2）：真实比例进度条 + 点击直达目标详情。 */
 export function renderGoalWidget(_action: WidgetTaskHandlerProps['widgetAction']) {
   const snapshot = readWidgetSnapshot();
-  const c = widgetTheme(false);
+  const c = widgetTheme();
   const goals = snapshot.goals.slice(0, 2);
+
+  const header = h(
+    FlexWidget,
+    {
+      style: {
+        width: 'match_parent',
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+      },
+    },
+    h(TextWidget, { text: '进行中的目标', style: { fontSize: 13.5, fontWeight: '700', color: c.text } }, null),
+    refreshBadge(),
+  );
 
   if (goals.length === 0) {
     return shell(
       h(
-        TextWidget,
-        { text: '还没有进行中的目标', style: { fontSize: 12.5, color: c.textSecondary } },
-        null,
+        FlexWidget,
+        {
+          ...openUri('goals'),
+          style: { flex: 1, flexDirection: 'column', justifyContent: 'space-between' },
+        },
+        header,
+        h(
+          TextWidget,
+          { text: '还没有进行中的目标，点此新建一个', style: { fontSize: 12.5, color: c.textSecondary } },
+          null,
+        ),
       ),
     );
   }
 
-  const rows = goals.map((goal) =>
-    h(
+  const rows = goals.map((goal) => {
+    const pct = Math.max(4, Math.min(100, Math.round(goal.progress)));
+    return h(
       FlexWidget,
-      { key: goal.id, style: { flexDirection: 'column', marginTop: 8 } },
+      {
+        key: goal.id,
+        ...openUri('goals', { id: goal.id }),
+        style: { flexDirection: 'column', marginTop: 10 },
+      },
       h(
         FlexWidget,
-        { style: { flexDirection: 'row', justifyContent: 'space-between' } },
+        { style: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' } },
+        h(
+          FlexWidget,
+          { style: { flex: 1 } },
+          h(
+            TextWidget,
+            {
+              text: goal.title,
+              maxLines: 1,
+              style: { fontSize: 12.5, fontWeight: '600', color: c.text },
+            },
+            null,
+          ),
+        ),
         h(
           TextWidget,
           {
-            text: goal.title,
-            maxLines: 1,
-            style: { fontSize: 12.5, fontWeight: '600', color: c.text },
+            text: `${goal.done}/${goal.total} · ${pct}%`,
+            style: { fontSize: 11, fontWeight: '600', color: c.primary, marginLeft: 8 },
           },
           null,
         ),
-        h(
-          TextWidget,
-          { text: `${goal.progress}%`, style: { fontSize: 11, color: c.primary } },
-          null,
-        ),
       ),
-      // A thin bar rather than a Skia ring: widgets cannot render Skia, and a
-      // native progress primitive is what the launcher can actually draw.
-      h(FlexWidget, {
-        style: {
-          height: 3,
-          marginTop: 5,
-          borderRadius: 2,
-          backgroundColor: c.chip,
-          width: 'match_parent',
+      h(
+        FlexWidget,
+        {
+          style: {
+            height: 5,
+            marginTop: 6,
+            borderRadius: 3,
+            backgroundColor: c.track,
+            width: 'match_parent',
+            flexDirection: 'row',
+          },
         },
-      }),
-    ),
-  );
+        h(FlexWidget, {
+          style: {
+            flex: pct,
+            height: 5,
+            borderRadius: 3,
+            backgroundColor: c.orb,
+          },
+        }),
+        pct < 100
+          ? h(FlexWidget, {
+              style: {
+                flex: 100 - pct,
+                height: 5,
+              },
+            })
+          : null,
+      ),
+    );
+  });
 
   return shell(
     h(
       FlexWidget,
       { style: { flex: 1, flexDirection: 'column' } },
-      h(TextWidget, { text: '进行中的目标', style: { fontSize: 14, fontWeight: '600', color: c.text } }, null),
+      header,
       ...rows,
     ),
   );
 }
 
-/** W5 — daily briefing: the second-screen dashboard. */
+/** W5 — 每日全景简报（4x4）：带冰蓝头栏与下一场日程高亮。 */
 export function renderBriefingWidget(_action: WidgetTaskHandlerProps['widgetAction']) {
   const snapshot = readWidgetSnapshot();
-  const c = widgetTheme(false);
+  const c = widgetTheme();
   const briefing = snapshot.briefing;
+
+  const header = h(
+    FlexWidget,
+    {
+      style: {
+        width: 'match_parent',
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+      },
+    },
+    h(
+      FlexWidget,
+      {
+        style: {
+          backgroundColor: c.primarySoft,
+          borderRadius: 999,
+          paddingHorizontal: 10,
+          paddingVertical: 3,
+        },
+      },
+      h(
+        TextWidget,
+        {
+          text: briefing?.title ?? 'Muse 简报',
+          maxLines: 1,
+          style: { fontSize: 11.5, fontWeight: '700', color: c.primary },
+        },
+        null,
+      ),
+    ),
+    refreshBadge(),
+  );
 
   if (!briefing) {
     return shell(
       h(
-        TextWidget,
-        { text: '简报还没有生成', style: { fontSize: 12.5, color: c.textSecondary } },
-        null,
+        FlexWidget,
+        {
+          ...openUri('feed'),
+          style: { flex: 1, flexDirection: 'column', justifyContent: 'space-between' },
+        },
+        header,
+        h(
+          TextWidget,
+          { text: '今日简报暂未生成，点击打开动态流', style: { fontSize: 12.5, color: c.textSecondary } },
+          null,
+        ),
       ),
     );
   }
 
   const bullets = briefing.bullets.slice(0, 3).map((line, index) =>
     h(
-      TextWidget,
+      FlexWidget,
       {
         key: `b-${index}`,
-        text: `· ${line}`,
-        maxLines: 2,
-        style: { fontSize: 11.5, color: c.textSecondary, marginTop: 4 },
+        style: { flexDirection: 'row', alignItems: 'flex-start', marginTop: 8 },
       },
-      null,
+      h(
+        FlexWidget,
+        {
+          style: {
+            width: 5,
+            height: 5,
+            borderRadius: 3,
+            backgroundColor: c.orb,
+            marginTop: 6,
+            marginRight: 8,
+          },
+        },
+        null,
+      ),
+      h(
+        FlexWidget,
+        { style: { flex: 1 } },
+        h(
+          TextWidget,
+          {
+            text: line,
+            maxLines: 2,
+            style: { fontSize: 12, lineHeight: 17, color: c.text },
+          },
+          null,
+        ),
+      ),
     ),
   );
 
   return shell(
     h(
       FlexWidget,
-      { style: { flex: 1, flexDirection: 'column' } },
+      {
+        ...openUri('feed'),
+        style: { flex: 1, flexDirection: 'column', justifyContent: 'space-between' },
+      },
       h(
-        TextWidget,
-        { text: briefing.title, style: { fontSize: 14, fontWeight: '600', color: c.text } },
-        null,
+        FlexWidget,
+        { style: { flexDirection: 'column' } },
+        header,
+        ...bullets,
       ),
-      ...bullets,
-      h(
-        TextWidget,
-        {
-          text: snapshot.nextEvent ? `下一件事：${snapshot.nextEvent.title}` : '',
-          maxLines: 1,
-          style: { fontSize: 11, color: c.primary, marginTop: 8 },
-        },
-        null,
-      ),
+      snapshot.nextEvent
+        ? h(
+            FlexWidget,
+            {
+              style: {
+                backgroundColor: c.surfaceSubtle,
+                borderRadius: 12,
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+                marginTop: 10,
+              },
+            },
+            h(
+              TextWidget,
+              {
+                text: `下一件事：${snapshot.nextEvent.title}`,
+                maxLines: 1,
+                style: { fontSize: 11.5, fontWeight: '600', color: c.primary },
+              },
+              null,
+            ),
+          )
+        : null,
     ),
   );
 }

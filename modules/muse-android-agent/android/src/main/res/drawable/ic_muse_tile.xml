@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Monochrome Muse orb for Quick Settings tiles.
+
+  Android renders tile icons as an alpha mask and tints them itself, so a
+  full-colour launcher icon collapses into a solid disc. This drawable is a
+  single filled circle with the two eyes punched out via evenOdd, which is what
+  makes the orb still read as Muse in the QS panel.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+  <path
+      android:fillColor="#FFFFFFFF"
+      android:fillType="evenOdd"
+      android:pathData="M12,2
+        a10,10 0 1,0 0,20
+        a10,10 0 1,0 0,-20
+        Z
+        M8.8,9.4
+        a1.5,2.6 0 1,0 0,5.2
+        a1.5,2.6 0 1,0 0,-5.2
+        Z
+        M15.2,9.4
+        a1.5,2.6 0 1,0 0,5.2
+        a1.5,2.6 0 1,0 0,-5.2
+        Z" />
+</vector>

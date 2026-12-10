@@ -53,9 +53,9 @@ class MuseQuickTileService : TileService() {
 
   companion object {
     /** Opens the chat with the composer focused. */
-    const val MUSE_DEEPLINK_ASK = "museapp://chat?focus=composer"
+    const val MUSE_DEEPLINK_ASK = "museapp:///?focus=composer"
     /** Opens the chat with a screenshot-capture prompt prefilled. */
-    const val MUSE_DEEPLINK_CAPTURE = "museapp://chat?intent=screen-capture"
+    const val MUSE_DEEPLINK_CAPTURE = "museapp:///?intent=screen-capture"
   }
 }
 
