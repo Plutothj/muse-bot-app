@@ -34,6 +34,14 @@ export function mergeSnapshot(
     ...current,
     ...delta,
     updatedAt: new Date().toISOString(),
+    observedAt: {
+      ...current.observedAt,
+      ...Object.fromEntries(
+        (['motion', 'health', 'location', 'calendarHint'] as const)
+          .filter((domain) => delta[domain] !== undefined)
+          .map((domain) => [domain, new Date().toISOString()]),
+      ),
+    },
     location: delta.location ? { ...current.location, ...delta.location } : current.location,
     motion: delta.motion ? { ...current.motion, ...delta.motion } : current.motion,
     health: delta.health ? { ...current.health, ...delta.health } : current.health,

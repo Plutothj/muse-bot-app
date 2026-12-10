@@ -1,4 +1,6 @@
 import type { UIMessage } from 'ai';
+import { ChatAttachmentImage } from '@/src/components/chat/ChatAttachmentImage';
+import { equalAttachmentValues } from '@/src/services/chatAttachments';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -22,7 +24,6 @@ import { AnimatePresence, MotiView } from 'moti';
 import { memo, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
-  Image,
   Platform,
   Pressable,
   StyleSheet,
@@ -42,6 +43,7 @@ import { speakBriefing } from '@/src/services/device/deviceActions';
 import { humanizeToolLabel } from '@/src/services/toolLabels';
 import { apiFetch } from '@/src/api/http';
 import { showToast } from '@/src/services/toast';
+import { useProactiveStore } from '@/src/store/useProactiveStore';
 import { restorePII } from '@/src/ai/local/piiRedaction';
 import { ParallelPlanCard } from '@/src/components/chat/ParallelPlanCard';
 import { ChoiceCard } from '@/src/components/chat/ChoiceCard';
@@ -1514,6 +1516,7 @@ function ProactiveBubble({
     if (feedback) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setFeedback(action);
+    useProactiveStore.getState().recordFeedback(dedupTopic ?? source ?? 'unknown', action);
     void apiFetch('/v1/proactive/feedback', {
       method: 'POST',
       body: { action, eventType: source, dedupTopic, body: text },
@@ -1615,8 +1618,8 @@ function areTranscriptRowPropsEqual(
         a.deliveryState === b.deliveryState &&
         a.isFirstInGroup === b.isFirstInGroup &&
         a.isLastInGroup === b.isLastInGroup &&
-        (a.attachmentNames?.length ?? 0) === (b.attachmentNames?.length ?? 0) &&
-        (a.attachmentUris?.length ?? 0) === (b.attachmentUris?.length ?? 0)
+        equalAttachmentValues(a.attachmentNames, b.attachmentNames) &&
+        equalAttachmentValues(a.attachmentUris, b.attachmentUris)
       );
     case 'agent-text':
       return (
@@ -1704,7 +1707,8 @@ export const TranscriptRow = memo(function TranscriptRow({
                   accept an image payload, and a dead tap target is worse than a
                   plain grid. */}
               {item.attachmentUris.map((uri) => (
-                <Image key={uri} source={{ uri }} style={styles.gridImage} resizeMode="cover" />
+                <ChatAttachmentImage key={uri} uri={uri} style={styles.gridImage}
+                  foreground={palette.text} background={palette.surfaceAlt} />
               ))}
             </View>
           ) : null}

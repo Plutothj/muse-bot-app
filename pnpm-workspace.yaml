@@ -15,3 +15,5 @@ allowBuilds:
 # Flat node_modules keeps every package at node_modules/<name> (~100 chars
 # shorter), so the whole graph builds on Windows.
 nodeLinker: hoisted
+patchedDependencies:
+  r3f-native-orbitcontrols@1.1.0: patches/r3f-native-orbitcontrols@1.1.0.patch

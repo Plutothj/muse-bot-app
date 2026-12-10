@@ -14,7 +14,9 @@
         "NSMicrophoneUsageDescription": "Allow $(PRODUCT_NAME) to use the microphone.",
         "NSLocationWhenInUseUsageDescription": "Muse 用你的位置判断到家/离开家，以便给出顺路提醒。",
         "NSLocationAlwaysAndWhenInUseUsageDescription": "Muse 需要在后台识别围栏进出（如离家提醒带伞），只在跨越围栏时唤醒。",
-        "NSMotionUsageDescription": "Muse 读取步数与运动状态，用于久坐提醒和运动目标。"
+        "NSMotionUsageDescription": "Muse 读取步数与运动状态，用于久坐提醒和运动目标。",
+        "NSCalendarsFullAccessUsageDescription": "Muse 仅在你选择导入时，在本机预览你指定的日历；只有逐条核对并确认的重要日期才保存到云端，不会修改系统日程。",
+        "NSCalendarsUsageDescription": "Muse 仅在你选择导入时，在本机预览你指定的日历；只有逐条核对并确认的重要日期才保存到云端，不会修改系统日程。"
       }
     },
     "android": {

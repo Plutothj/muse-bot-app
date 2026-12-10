@@ -209,8 +209,8 @@ export default function AndroidPermissionsScreen() {
     if (status === 'blocked') {
       return { bg: palette.statusWarnSoft, fg: palette.statusDanger };
     }
-    if (status === 'unavailable') {
-      return { bg: palette.bgSubtle, fg: palette.textTertiary };
+    if (status === 'unavailable' || status === 'unknown') {
+      return { bg: palette.bgSubtle, fg: palette.textSecondary };
     }
     return { bg: palette.accentSoft, fg: palette.accentPrimary };
   }
@@ -395,7 +395,7 @@ export default function AndroidPermissionsScreen() {
                         <Text
                           style={[Typography.caption, { color: palette.textSecondary, marginTop: 2 }]}
                           numberOfLines={2}>
-                          {check?.detail && (status === 'partial' || status === 'blocked' || status === 'unavailable')
+                          {check?.detail && (status === 'partial' || status === 'blocked' || status === 'unavailable' || status === 'unknown')
                             ? check.detail
                             : permission.description}
                         </Text>

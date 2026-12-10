@@ -5,9 +5,19 @@ export type ProfileField = {
   ask: string;
   why: string;
   contextual?: boolean;
+  group?: string;
+  optional?: boolean;
+  category?: string;
 };
 
-export type ProfileFilled = { key: string; label: string; content: string };
+export type ProfileFilled = {
+  key: string;
+  label: string;
+  content: string;
+  confidence?: number;
+  sourceRef?: string | null;
+  updatedAt?: string;
+};
 export type ProfileResponse = {
   completeness: number;
   settled: boolean;
@@ -37,11 +47,17 @@ function withoutLabel(line: string, label: string): string | undefined {
 }
 
 function readableStructuredValue(source: string, place: boolean): string | undefined {
-  if (!place) return undefined;
   const candidate = source.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
   if (!candidate.startsWith('{') && !candidate.startsWith('[')) return undefined;
   try {
     const value: unknown = JSON.parse(candidate);
+    if (!place && value && typeof value === 'object' && !Array.isArray(value)) {
+      const record = value as Record<string, unknown>;
+      if (typeof record.title === 'string' && typeof record.date === 'string' && ['gregorian', 'lunar', 'unknown'].includes(String(record.calendar)) && ['yearly', 'once'].includes(String(record.repeat))) {
+        const calendar = record.calendar === 'gregorian' ? '公历' : record.calendar === 'lunar' ? '农历' : '历法待确认';
+        return [record.title, typeof record.person === 'string' ? record.person : '', record.date, calendar, record.repeat === 'yearly' ? '每年' : '单次'].filter(Boolean).join(' · ');
+      }
+    }
     if (place && value && typeof value === 'object' && !Array.isArray(value)) {
       const record = value as Record<string, unknown>;
       const text = (key: string) => typeof record[key] === 'string' ? record[key].trim() : '';
@@ -104,6 +120,8 @@ export function presentProfile(profile?: ProfileResponse) {
     ...item,
     label: cleanMemoryLabel(item.label),
     content: formatProfileContent(item.content, item.label),
+    group: profile?.fields?.find((field) => field.key === item.key)?.group ?? 'identity',
+    category: profile?.fields?.find((field) => field.key === item.key)?.category,
     id: `${item.key}:${item.label}:${index}`,
     editable: !ambiguousKeys.has(item.key),
   })).filter((item) => item.content.length > 0);

@@ -17,6 +17,7 @@ type DeliverArgs = {
   source?: string;
   /** Semantic event type so notification feedback actions know what to tune. */
   eventType?: string;
+  dedupTopic?: string;
   threadId?: string;
 };
 
@@ -32,16 +33,26 @@ export async function deliverProactiveMessage({
   body,
   source,
   eventType,
+  dedupTopic,
   threadId = 'main',
 }: DeliverArgs): Promise<boolean> {
-  if (decision.suppressed || decision.tier < 2) return false;
+  if (decision.suppressed || decision.tier < 1) return false;
 
   const title = decision.title ?? 'Muse';
   const text = body ?? decision.body ?? '';
   if (!text) return false;
 
   const messageId = `proactive-${decision.eventId}`;
+  if (decision.tier === 1) {
+    if (useMuseStore.getState().feed.some((item) => item.id === messageId)) return false;
+    useMuseStore.setState((state) => ({ feed: [{
+      id: messageId, title, editionLabel: '主动关心', summaryBullets: [text],
+      isRead: false, createdAt: new Date().toISOString(),
+    }, ...state.feed].slice(0, 180) }));
+    return true;
+  }
   const existing = useMuseStore.getState().messages.some((m) => m.id === messageId);
+  if (existing) return false;
   if (!existing) {
     useMuseStore.getState().addMessage({
       id: messageId,
@@ -51,11 +62,12 @@ export async function deliverProactiveMessage({
       content: text,
       isProactive: true,
       proactiveSource: source ?? eventType,
+      proactiveDedupTopic: dedupTopic,
       createdAt: new Date().toISOString(),
     });
   }
 
-  await presentProactiveAlert({ title, body: text, eventType, threadId });
+  await presentProactiveAlert({ title, body: text, eventType, dedupTopic, threadId }).catch(() => undefined);
   return true;
 }
 

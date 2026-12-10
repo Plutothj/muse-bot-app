@@ -9,6 +9,8 @@ import {
   removeContextEvents,
 } from '@/src/db/contextQueue';
 import type { ContextEventEnvelope } from '@/src/types/context';
+import { useProactiveStore } from '@/src/store/useProactiveStore';
+import { evaluateLocalProactivity, nextProactiveHeartbeat } from './ProactiveCoordinator';
 
 /**
  * Batched, idempotent upload of device context events.
@@ -39,7 +41,18 @@ type SyncResponse = { ok?: boolean; accepted?: number; deduped?: number };
  */
 export async function flushContextEvents(): Promise<{ ok: boolean; sent: number }> {
   if (inFlight) return { ok: true, sent: 0 };
+  inFlight = true;
+  try {
+    return await flushQueuedContextEvents();
+  } catch {
+    useContextStore.setState((state) => ({ sync: { ...state.sync, online: false } }));
+    return { ok: false, sent: 0 };
+  } finally {
+    inFlight = false;
+  }
+}
 
+async function flushQueuedContextEvents(): Promise<{ ok: boolean; sent: number }> {
   const state = useContextStore.getState();
   // Source of truth is SQLite: MMKV held the queue in one array that was
   // rewritten on every append and hard-truncated at 200, so events were lost.
@@ -68,11 +81,17 @@ export async function flushContextEvents(): Promise<{ ok: boolean; sent: number 
     return { ok: true, sent: 0 };
   }
 
-  inFlight = true;
   try {
+    await evaluateLocalProactivity(batch);
+    const receipts = useProactiveStore.getState().receipts;
     const result = await apiFetch<SyncResponse>('/v1/context/events', {
       method: 'POST',
-      body: { events: batch, snapshot: state.snapshot },
+      body: {
+        events: batch.map((event) => ({ ...event, payload: { ...event.payload,
+          ...(receipts[event.eventId] ? { __localProactive: receipts[event.eventId] } : {}),
+        } })),
+        snapshot: useContextStore.getState().snapshot,
+      },
       timeoutMs: 12_000,
     });
 
@@ -101,8 +120,6 @@ export async function flushContextEvents(): Promise<{ ok: boolean; sent: number 
       sync: { ...prev.sync, online: false, pending: prev.events.length },
     }));
     return { ok: false, sent: 0 };
-  } finally {
-    inFlight = false;
   }
 }
 
@@ -128,7 +145,7 @@ export async function pushContextSnapshot(): Promise<boolean> {
  * Queues an event locally and kicks off a flush. Callers use this instead of
  * touching the store directly so the upload is never forgotten.
  */
-export function recordContextEvent(events: ContextEventEnvelope[]): void {
+export async function recordContextEvent(events: ContextEventEnvelope[]): Promise<void> {
   if (events.length === 0) return;
   useContextStore.setState((prev) => ({
     events: [...events, ...prev.events].slice(0, 200),
@@ -136,7 +153,7 @@ export function recordContextEvent(events: ContextEventEnvelope[]): void {
   }));
 
   // Persist first (preserving snapshotDelta), then flush immediately.
-  void (async () => {
+  await (async () => {
     for (const event of events) {
       const payloadWithDelta: Record<string, unknown> = {
         ...(event.payload ?? {}),
@@ -163,21 +180,27 @@ let started = false;
 export function startContextSync(): () => void {
   if (started) return () => undefined;
   started = true;
+  const wake = () => {
+    if (inFlight) return;
+    const heartbeat = nextProactiveHeartbeat();
+    if (heartbeat) void recordContextEvent([heartbeat]);
+    else void flushContextEvents();
+  };
 
   const onAppState = (next: AppStateStatus) => {
     if (next === 'active') {
-      void flushContextEvents();
+      wake();
       void pushContextSnapshot();
     }
   };
 
   const subscription = AppState.addEventListener('change', onAppState);
   const timer = setInterval(() => {
-    void flushContextEvents();
+    if (AppState.currentState === 'active') wake();
   }, FLUSH_INTERVAL_MS);
 
   // Catch whatever was queued before the last kill.
-  void flushContextEvents();
+  wake();
 
   return () => {
     started = false;

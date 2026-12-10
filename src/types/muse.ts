@@ -17,8 +17,20 @@ export interface CloudModelEntry {
   tier: ModelTierTag;
   supportsThinking: boolean;
   supportsVision: boolean;
+  visionSupport?: 'supported' | 'unsupported' | 'unknown';
   costHint: string;
   isPreset: boolean;
+  providerId?: string;
+  available?: boolean;
+}
+
+export interface ModelProviderEntry {
+  id: string;
+  label: string;
+  baseUrl: string;
+  configured: boolean;
+  models: CloudModelEntry[];
+  updatedAt: string | null;
 }
 
 export interface ModelPreference {

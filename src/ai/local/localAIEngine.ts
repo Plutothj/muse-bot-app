@@ -1,4 +1,5 @@
 import { recognizeTextFromUri } from '@/src/services/device/nativeAgent';
+import { parseProposal, PROACTIVE_SYSTEM_PROMPT, type ProactiveProposal } from '@/src/services/context/proactivePolicy';
 
 import { extractL0, type L0Extraction } from './l0Extractors';
 import { getModelSpec } from './modelCatalog';
@@ -28,7 +29,8 @@ export type LocalTaskKind =
   | 'pii_redact'
   | 'smart_reply'
   | 'chat_title'
-  | 'offline_qa';
+  | 'offline_qa'
+  | 'proactive_reasoning';
 
 export interface LocalExecutionPolicy {
   preferLocal: boolean;
@@ -48,6 +50,7 @@ export type IdeaTriageResult = {
 };
 
 export interface LocalAIEngine {
+  evaluateProactive(input: string): Promise<ProactiveProposal>;
   /** RAM, battery, thermal and model-download gate for the L2 SLM. */
   canRunLocalSLM(): Promise<{ ok: boolean; reason?: string; modelId?: string }>;
   /** L1: local Chinese OCR (ML Kit). */
@@ -167,6 +170,29 @@ function logRun(input: {
 }
 
 export const localAIEngine: LocalAIEngine = {
+  async evaluateProactive(input) {
+    const started = Date.now();
+    try {
+      const result = await runLocalSlmCompletion({
+        systemPrompt: PROACTIVE_SYSTEM_PROMPT,
+        userPrompt: input,
+        maxTokens: 256,
+        timeoutMs: 8_000,
+        expectJson: true,
+        taskLabel: '主动关心判断',
+      });
+      const proposal = parseProposal(result.text);
+      logRun({ kind: 'proactive_reasoning', engine: 'slm', status: 'ok',
+        elapsedMs: Date.now() - started, inputText: '已授权的本地事实摘要',
+        outputValue: proposal.action, triggerSource: '感知/复评' });
+      return proposal;
+    } catch (error) {
+      logRun({ kind: 'proactive_reasoning', engine: 'error', status: 'fallback',
+        elapsedMs: Date.now() - started, inputText: '已授权的本地事实摘要',
+        outputValue: '交给云端重新判断', triggerSource: '感知/复评' });
+      throw error;
+    }
+  },
   async canRunLocalSLM() {
     const gate = await checkSlmGate();
     return {

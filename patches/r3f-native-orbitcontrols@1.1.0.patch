@@ -1,0 +1,119 @@
+diff --git a/lib/index.cjs b/lib/index.cjs
+--- a/lib/index.cjs
++++ b/lib/index.cjs
+@@ -371,7 +371,7 @@ function useCreateControls(mode) {
+                 return;
+             switch (internals.state) {
+                 case STATE.ROTATE:
+-                    if (scope.mode === "orbit" /* ControlsMode.ORBIT */)
++                    if (scope.mode !== "orbit" /* ControlsMode.ORBIT */)
+                         return;
+                     if (!scope.enableRotate)
+                         return;
+@@ -592,11 +592,15 @@ function Controls(_a) {
+ }
+ function useControls(mode) {
+     if (mode === void 0) { mode = "orbit" /* ControlsMode.ORBIT */; }
+-    var controls = React.useMemo(function () { return useCreateControls(mode); }, [mode]);
+-    return [
+-        function (props) { return React.createElement(Controls, __assign({ controls: controls }, props)); },
+-        controls.events,
+-    ];
++    var controls = useCreateControls(mode);
++    var controlsRef = React.useRef(controls);
++    controlsRef.current = controls;
++    var OrbitControls = React.useMemo(function () {
++        return function OrbitControls(props) {
++            return React.createElement(Controls, __assign({ controls: controlsRef.current }, props));
++        };
++    }, []);
++    return [OrbitControls, controls.events];
+ }
+ 
+ module.exports = useControls;
+diff --git a/lib/index.esm.js b/lib/index.esm.js
+--- a/lib/index.esm.js
++++ b/lib/index.esm.js
+@@ -1,5 +1,5 @@
+ import { invalidate, useThree, useFrame } from '@react-three/fiber/native';
+-import React, { useState, useMemo, useEffect } from 'react';
++import React, { useState, useMemo, useEffect, useRef } from 'react';
+ import { Vector3, Vector2, Spherical, Quaternion } from 'three';
+ 
+ /******************************************************************************
+@@ -369,7 +369,7 @@ function useCreateControls(mode) {
+                 return;
+             switch (internals.state) {
+                 case STATE.ROTATE:
+-                    if (scope.mode === "orbit" /* ControlsMode.ORBIT */)
++                    if (scope.mode !== "orbit" /* ControlsMode.ORBIT */)
+                         return;
+                     if (!scope.enableRotate)
+                         return;
+@@ -590,11 +590,15 @@ function Controls(_a) {
+ }
+ function useControls(mode) {
+     if (mode === void 0) { mode = "orbit" /* ControlsMode.ORBIT */; }
+-    var controls = useMemo(function () { return useCreateControls(mode); }, [mode]);
+-    return [
+-        function (props) { return React.createElement(Controls, __assign({ controls: controls }, props)); },
+-        controls.events,
+-    ];
++    var controls = useCreateControls(mode);
++    var controlsRef = useRef(controls);
++    controlsRef.current = controls;
++    var OrbitControls = useMemo(function () {
++        return function OrbitControls(props) {
++            return React.createElement(Controls, __assign({ controls: controlsRef.current }, props));
++        };
++    }, []);
++    return [OrbitControls, controls.events];
+ }
+ 
+ export { useControls as default };
+diff --git a/src/Controls.tsx b/src/Controls.tsx
+--- a/src/Controls.tsx
++++ b/src/Controls.tsx
+@@ -427,7 +427,7 @@ export function useCreateControls(mode: ControlsMode) {
+ 
+       switch (internals.state) {
+         case STATE.ROTATE:
+-          if (scope.mode === ControlsMode.ORBIT) return
++          if (scope.mode !== ControlsMode.ORBIT) return
+           if (!scope.enableRotate) return
+           this.handleTouchMoveRotate(event)
+           update()
+diff --git a/src/index.tsx b/src/index.tsx
+--- a/src/index.tsx
++++ b/src/index.tsx
+@@ -1,5 +1,5 @@
+ import { useFrame, useThree } from "@react-three/fiber/native"
+-import React, { useEffect, useMemo } from "react"
++import React, { useEffect, useMemo, useRef } from "react"
+ import { OrthographicCamera, PerspectiveCamera } from "three"
+ import {
+   ControlsChangeEvent,
+@@ -41,12 +41,17 @@ function Controls({ controls, ...props }: ControlsInternalProps) {
+ }
+ 
+ export default function useControls(mode = ControlsMode.ORBIT) {
+-  const controls = useMemo(() => useCreateControls(mode), [mode])
+-
+-  return [
+-    (props: ControlsProps) => <Controls controls={controls} {...props} />,
+-    controls.events,
+-  ] as const
++  const controls = useCreateControls(mode)
++  const controlsRef = useRef(controls)
++  controlsRef.current = controls
++  const OrbitControls = useMemo(
++    () => function OrbitControls(props: ControlsProps) {
++      return <Controls controls={controlsRef.current} {...props} />
++    },
++    [],
++  )
++
++  return [OrbitControls, controls.events] as const
+ }
+ 
+ export { ControlsChangeEvent, ControlsMode, ControlsProps }

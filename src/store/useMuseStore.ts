@@ -1,5 +1,6 @@
 import { collapseOvertakenChoiceCards } from '@/src/services/choiceCards';
 import { extractEmotionTag } from '@/src/services/agentStatus';
+import { recoverMessageAttachments } from '@/src/services/chatAttachments';
 import {
   persistMessage,
   persistMessages,
@@ -236,8 +237,10 @@ export const useMuseStore = create<MuseState>()(
         if (incoming.length === 0) return;
         // Deduplicate incoming by id first (keeping the latest occurrence).
         const incomingById = new Map<string, ChatMessage>();
+        const existingById = new Map(get().messages.map((message) => [message.id, message]));
         for (const msg of incoming) {
-          incomingById.set(msg.id, msg);
+          const existing = existingById.get(msg.id);
+          incomingById.set(msg.id, existing?.role === 'user' ? recoverMessageAttachments(existing, msg) : msg);
         }
         const dedupedIncoming = [...incomingById.values()];
         // The backend now uses one id source for both the SSE message and the
@@ -248,10 +251,13 @@ export const useMuseStore = create<MuseState>()(
           // Self-heal any already-duplicated rows in memory by id.
           const dedupedState: ChatMessage[] = [];
           const seenIds = new Set<string>();
+          let attachmentsRecovered = false;
           for (const existing of state.messages) {
             if (seenIds.has(existing.id)) continue;
             seenIds.add(existing.id);
-            dedupedState.push(existing);
+            const recovered = existing.role === 'user' ? incomingById.get(existing.id) ?? existing : existing;
+            attachmentsRecovered ||= recovered !== existing;
+            dedupedState.push(recovered);
           }
 
           const known = new Set(dedupedState.map((message) => message.id));
@@ -277,7 +283,7 @@ export const useMuseStore = create<MuseState>()(
             }
             return true;
           });
-          if (additions.length === 0 && dedupedState.length === state.messages.length) return state;
+          if (!attachmentsRecovered && additions.length === 0 && dedupedState.length === state.messages.length) return state;
           // Keep the transcript chronological: server rows may predate local ones.
           const merged = [...dedupedState, ...additions].sort(
             (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),

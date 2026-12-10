@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import { Brain, Eye, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
 
 import {
@@ -37,7 +37,8 @@ export default function CloudModelsSettingsScreen() {
   const palette = useSpecPalette();
   const cloudModels = useMuseStore((s) => s.cloudModels);
   const modelPreference = useMuseStore((s) => s.modelPreference);
-  const setModelPreference = useMuseStore((s) => s.setModelPreference);
+  const savingRef = useRef(false);
+  const [saving, setSaving] = useState(false);
 
   const [refreshing, setRefreshing] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
@@ -59,7 +60,10 @@ export default function CloudModelsSettingsScreen() {
     }
   }
 
-  function applyPreference(patch: Partial<typeof modelPreference>) {
+  async function applyPreference(patch: Partial<typeof modelPreference>): Promise<boolean> {
+    if (savingRef.current) return false;
+    savingRef.current = true;
+    setSaving(true);
     const next = {
       mode: patch.mode ?? modelPreference.mode,
       modelId:
@@ -71,10 +75,17 @@ export default function CloudModelsSettingsScreen() {
       thinkingLevel: patch.thinkingLevel ?? modelPreference.thinkingLevel,
     };
     Haptics.selectionAsync();
-    setModelPreference(next);
-    void updateCloudModelPreference(next).catch((error) => {
-      showToast(error instanceof Error ? error.message : '保存偏好失败');
-    });
+    try {
+      await updateCloudModelPreference(next);
+      showToast('模型设置已更新');
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '保存偏好失败，未切换模型');
+      return false;
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   }
 
   function confirmDelete(model: CloudModelEntry) {
@@ -151,7 +162,7 @@ export default function CloudModelsSettingsScreen() {
       <View style={{ gap: 8 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
           <Text style={{ fontSize: 14, fontWeight: '600', color: palette.textSecondary }}>
-            模型列表（预设 + 自定义）
+            模型列表（按供应商配置）
           </Text>
           <TextButton
             label="+ 添加模型 ID"
@@ -220,7 +231,11 @@ export default function CloudModelsSettingsScreen() {
                   borderBottomColor: palette.borderSubtle,
                 }}>
                 <Pressable
-                  onPress={() => applyPreference({ mode: 'manual', modelId: model.id })}
+                  disabled={saving}
+                  onPress={() => {
+                    if (!model.available) { setEditingModel(model); setFormOpen(true); return; }
+                    void applyPreference({ mode: 'manual', modelId: model.id });
+                  }}
                   style={{ flex: 1, gap: 3 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <Text style={{ fontSize: 14.5, fontWeight: '600', color: palette.textPrimary }}>
@@ -234,7 +249,7 @@ export default function CloudModelsSettingsScreen() {
                         backgroundColor: palette.bgSubtle,
                       }}>
                       <Text style={{ fontSize: 10.5, fontWeight: '600', color: palette.textSecondary }}>
-                        {TIER_LABELS[model.tier]}
+                        {model.available ? model.providerId ?? TIER_LABELS[model.tier] : '待配置'}
                       </Text>
                     </View>
                     {!model.isPreset ? (
@@ -287,7 +302,8 @@ export default function CloudModelsSettingsScreen() {
       </View>
 
       <PrimaryButton
-        label="新增自定义云端模型"
+        label={saving ? '正在验证模型…' : '配置模型供应商'}
+        disabled={saving}
         onPress={() => {
           setEditingModel(null);
           setFormOpen(true);
@@ -297,6 +313,7 @@ export default function CloudModelsSettingsScreen() {
       <ModelFormModal
         visible={formOpen}
         initialModel={editingModel}
+        onSaved={(modelId) => applyPreference({ mode: 'manual', modelId })}
         onClose={() => {
           setFormOpen(false);
           setEditingModel(null);

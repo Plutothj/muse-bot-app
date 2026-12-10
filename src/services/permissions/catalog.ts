@@ -34,6 +34,8 @@ export type PermissionStatus =
   | 'partial'
   | 'denied'
   | 'blocked'
+  /** The capability exists, but its current state could not be observed. */
+  | 'unknown'
   | 'unavailable';
 
 export type PermissionIconName =
@@ -188,7 +190,7 @@ export const PERMISSION_CATALOG: PermissionMeta[] = [
     icon: 'bell-ring',
     whyNeeded: '开启后 Muse 能在本地识别快递取件码、航班变动与账单通知，并在你审批后通过通知栏直接回复微信/Slack，全程不跳屏。',
     unlocks: ['到家自动提醒驿站取件码', '不打开聊天软件即可审批后静默回消息', '本地自动识别账单与行程变更'],
-    privacyPromise: '所有通知文本仅在本机 L0 提取器过滤，验证码/登录码强制丢弃绝不上传、绝不自动回复。',
+    privacyPromise: '通知原文在本机缓存与筛选，保留项连同原文存入本机数据库；提取仅用本地规则或已启用的本地模型。符合条件的通知会上传经规则脱敏的摘要及类别、金额、取件码等结构化字段，用于主动提醒；规则未识别的个人信息仍可能保留。验证码与促销类别不进入该上报链路，验证码不自动回复。撤销通知访问不会删除此前本地数据或已上报内容。',
     settingsSteps: [
       '在打开的「设备和应用通知」列表中找到「Muse / Muse 通知感知」',
       '开启「允许访问通知」并在系统确认框点「允许」',

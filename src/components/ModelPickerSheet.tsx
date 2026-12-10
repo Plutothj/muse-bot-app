@@ -16,6 +16,7 @@ import {
   THINKING_LABELS,
   TIER_LABELS,
   updateCloudModelPreference,
+  validateCloudModel,
 } from '@/src/api/models';
 import { ModelFormModal } from '@/src/components/ModelFormModal';
 import {
@@ -48,11 +49,12 @@ export const ModelPickerSheet = forwardRef<ModelPickerHandle>(function ModelPick
   const [threadId, setThreadId] = useState('main');
   const [visible, setVisible] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const savingRef = useRef(false);
+  const [saving, setSaving] = useState(false);
 
   const cloudModels = useMuseStore((s) => s.cloudModels);
   const modelPreference = useMuseStore((s) => s.modelPreference);
   const threadModelOverrides = useMuseStore((s) => s.threadModelOverrides);
-  const setModelPreference = useMuseStore((s) => s.setModelPreference);
   const setThreadModelOverride = useMuseStore((s) => s.setThreadModelOverride);
 
   useImperativeHandle(
@@ -69,7 +71,7 @@ export const ModelPickerSheet = forwardRef<ModelPickerHandle>(function ModelPick
 
   useEffect(() => {
     if (!visible) return;
-    void fetchCloudModels().catch(() => undefined);
+    void fetchCloudModels().catch((error: unknown) => showToast(error instanceof Error ? error.message : '加载模型失败'));
   }, [visible]);
 
   const effective = resolveEffectiveModelPreference(
@@ -80,7 +82,10 @@ export const ModelPickerSheet = forwardRef<ModelPickerHandle>(function ModelPick
   const scopeThreadOnly = effective.isThreadOverride;
   const supportsThinking = effective.supportsThinking;
 
-  function commitPreference(patch: Partial<ModelPreference>, nextScopeThreadOnly = scopeThreadOnly) {
+  async function commitPreference(patch: Partial<ModelPreference>, nextScopeThreadOnly = scopeThreadOnly): Promise<boolean> {
+    if (savingRef.current) return false;
+    savingRef.current = true;
+    setSaving(true);
     const nextMode = patch.mode ?? activePref.mode;
     const nextModelId =
       patch.modelId !== undefined
@@ -96,18 +101,26 @@ export const ModelPickerSheet = forwardRef<ModelPickerHandle>(function ModelPick
 
     Haptics.selectionAsync();
 
-    if (nextScopeThreadOnly) {
-      setThreadModelOverride(threadId, nextPref);
-      return;
+    try {
+      if (nextScopeThreadOnly) {
+        if (nextPref.mode === 'manual' && nextPref.modelId) await validateCloudModel(nextPref.modelId);
+        setThreadModelOverride(threadId, nextPref);
+      } else {
+        await updateCloudModelPreference(nextPref);
+      }
+      showToast('模型已切换');
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '模型验证失败，保留原设置');
+      return false;
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
-
-    setModelPreference(nextPref);
-    void updateCloudModelPreference(nextPref).catch((error) => {
-      showToast(error instanceof Error ? error.message : '同步云端模型偏好失败');
-    });
   }
 
   function toggleScope(nextOnlyThisThread: boolean) {
+    if (savingRef.current) return;
     Haptics.selectionAsync();
     if (nextOnlyThisThread) {
       setThreadModelOverride(threadId, { ...activePref });
@@ -166,7 +179,7 @@ export const ModelPickerSheet = forwardRef<ModelPickerHandle>(function ModelPick
                 }}>
                 <Plus size={13} color={palette.accentPrimary} strokeWidth={2.4} />
                 <Text style={{ fontSize: 12.5, fontWeight: '600', color: palette.accentPrimary }}>
-                  新增模型
+                  配置供应商
                 </Text>
               </Pressable>
               <TextButton
@@ -237,7 +250,11 @@ export const ModelPickerSheet = forwardRef<ModelPickerHandle>(function ModelPick
               return (
                 <Pressable
                   key={model.id}
-                  onPress={() => commitPreference({ mode: 'manual', modelId: model.id })}
+                  disabled={saving}
+                  onPress={() => {
+                    if (!model.available) { setAddOpen(true); return; }
+                    void commitPreference({ mode: 'manual', modelId: model.id });
+                  }}
                   style={({ pressed }) => ({
                     flexDirection: 'row',
                     alignItems: 'center',
@@ -265,7 +282,7 @@ export const ModelPickerSheet = forwardRef<ModelPickerHandle>(function ModelPick
                           backgroundColor: palette.bgSubtle,
                         }}>
                         <Text style={{ fontSize: 10.5, fontWeight: '600', color: palette.textSecondary }}>
-                          {TIER_LABELS[model.tier]}
+                          {model.available ? model.providerId ?? TIER_LABELS[model.tier] : '待配置'}
                         </Text>
                       </View>
                       {!model.isPreset ? (
@@ -350,7 +367,7 @@ export const ModelPickerSheet = forwardRef<ModelPickerHandle>(function ModelPick
                   : '关闭时作为全局默认配置同步云端'}
               </Text>
             </View>
-            <Switch value={scopeThreadOnly} onValueChange={toggleScope} />
+            <Switch value={scopeThreadOnly} disabled={saving} onValueChange={toggleScope} />
           </View>
         </BottomSheetScrollView>
       </BottomSheetModal>
@@ -358,9 +375,7 @@ export const ModelPickerSheet = forwardRef<ModelPickerHandle>(function ModelPick
       <ModelFormModal
         visible={addOpen}
         onClose={() => setAddOpen(false)}
-        onSaved={(newId) => {
-          commitPreference({ mode: 'manual', modelId: newId });
-        }}
+        onSaved={(newId) => commitPreference({ mode: 'manual', modelId: newId })}
       />
     </>
   );

@@ -1,0 +1,2 @@
+# Keep dependency patch hashes stable across Windows and Unix checkouts.
+patches/*.patch text eol=lf -whitespace

@@ -99,6 +99,8 @@ function eventFixture() {
     '@/src/ai/local/piiRedaction': { restorePII: (text) => text },
     '@/src/components/notifications/InAppBanner': { showBanner() {} },
     '@/src/store/useMuseStore': { useMuseStore: { getState: () => state } },
+    '@/src/store/useProactiveStore': { useProactiveStore: { getState: () => ({ recordDelivery() {} }) } },
+    './proactivePolicy': { normalizeTopic: (topic) => topic },
     '@/src/services/notifications/present': { dismissApprovalNotification() {}, presentMuseNotification() {} },
     '@/src/services/chatResume': { resumeMessage() {}, queueMissedReply() {} },
     '@/src/services/spaceRefresh': bus,

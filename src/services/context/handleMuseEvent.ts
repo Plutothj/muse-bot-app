@@ -6,6 +6,8 @@ import type { A2UIMessage } from '@/src/components/a2ui/types';
 import { restorePII } from '@/src/ai/local/piiRedaction';
 import { showBanner } from '@/src/components/notifications/InAppBanner';
 import { useMuseStore } from '@/src/store/useMuseStore';
+import { useProactiveStore } from '@/src/store/useProactiveStore';
+import { normalizeTopic } from './proactivePolicy';
 import type {
   AgentStatus,
   ApprovalPayload,
@@ -131,14 +133,18 @@ export function handleMuseEvent(event: Record<string, unknown>): void {
                 proactiveDedupTopic: dedupTopic,
                 createdAt: String(event.createdAt ?? new Date().toISOString()),
               });
-            }
-            void presentProactiveAlert({
+              useProactiveStore.getState().recordDelivery({
+                id: messageId, topic: normalizeTopic(dedupTopic ?? source ?? 'cloud'),
+                at: Date.parse(String(event.createdAt ?? '')) || Date.now(), interrupt: true,
+              });
+              void presentProactiveAlert({
               title,
               body,
               eventType: source,
               dedupTopic,
               threadId,
-            });
+              });
+            }
           }
         } else if (partType === 'data-artifact-card') {
           const artifact = data as unknown as ArtifactRef;

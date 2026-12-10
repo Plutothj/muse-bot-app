@@ -3,6 +3,7 @@ import { useMuseStore } from '@/src/store/useMuseStore';
 import type {
   CloudModelEntry,
   ModelPreference,
+  ModelProviderEntry,
   ModelTierTag,
   ThinkingLevel,
 } from '@/src/types/muse';
@@ -17,6 +18,26 @@ export type CloudModelsResponse = {
     visionModel: string;
   };
 };
+
+export async function fetchModelProviders(): Promise<ModelProviderEntry[]> {
+  const response = await apiFetch<{ providers: ModelProviderEntry[] }>('/v1/models/providers');
+  return response.providers;
+}
+
+export async function configureModelProvider(
+  providerId: string,
+  input: { apiKey?: string; modelId?: string },
+): Promise<ModelProviderEntry> {
+  const response = await apiFetch<{ provider: ModelProviderEntry }>(
+    `/v1/models/providers/${encodeURIComponent(providerId)}`,
+    { method: 'POST', body: input, timeoutMs: 70_000 },
+  );
+  return response.provider;
+}
+
+export async function validateCloudModel(modelId: string): Promise<void> {
+  await apiFetch('/v1/models/validate', { method: 'POST', body: { modelId }, timeoutMs: 40_000 });
+}
 
 export const THINKING_LABELS: Record<ThinkingLevel, string> = {
   off: '关闭',
@@ -96,6 +117,7 @@ export async function updateCloudModelPreference(
   const data = await apiFetch<CloudModelsResponse>('/v1/models/preference', {
     method: 'PATCH',
     body: patch,
+    timeoutMs: 40_000,
   });
   if (Array.isArray(data.models) && data.preference) {
     useMuseStore.getState().setCloudModelsState(data.models, data.preference);

@@ -3,10 +3,7 @@ import { createMMKV } from 'react-native-mmkv';
 import { listLocalNotifications } from '@/src/db/localNotifications';
 import { envelope } from '@/src/services/context/ContextEngine';
 import { recordContextEvent } from '@/src/services/context/ContextSync';
-import { isDeviceChannelConnected } from '@/src/services/context/DeviceChannel';
 import { listGeofences, type Geofence } from '@/src/services/context/Geofencing';
-import { decideProactive } from '@/src/services/context/ProactiveEngine';
-import { deliverProactiveMessage } from '@/src/services/context/deliverProactive';
 import { distanceMeters } from '@/src/services/context/geo';
 import { useContextStore } from '@/src/store/useContextStore';
 import type { ContextEventEnvelope, PlaceSemanticTag } from '@/src/types/context';
@@ -334,38 +331,6 @@ export async function evaluateLocationTransition(input: {
     // rain outlook / calendar / goals) and user workflows also react!
     recordContextEvent(emitted);
 
-    // Single narrator rule: when the cloud device socket is connected, let the
-    // cloud Silence Gate arbitrate & deliver (with real weather & daily budget)
-    // so the user never gets duplicate local + cloud notifications. Only fall
-    // back to local delivery when offline.
-    if (!isDeviceChannelConnected()) {
-      const freshStore = useContextStore.getState();
-      for (const event of emitted) {
-        if (event.type === 'location.significant_move') continue;
-        const decision = decideProactive({
-          event,
-          snapshot: freshStore.snapshot,
-          settings: freshStore.settings,
-          proactivity: freshStore.proactivity,
-          quietHours: freshStore.quietHours,
-          lastDelivered: freshStore.lastDelivered,
-          onCall: freshStore.snapshot.device?.call?.inCall === true,
-        });
-        if (!decision.suppressed && decision.tier >= 2) {
-          useContextStore.setState((s) => ({
-            decisions: [decision, ...s.decisions].slice(0, 50),
-            lastDelivered: { ...s.lastDelivered, [event.type]: Date.now() },
-          }));
-          const label =
-            event.type === 'geofence.exit'
-              ? '离家感知'
-              : event.type === 'geofence.enter'
-                ? '到点感知'
-                : '位置感知';
-          void deliverProactiveMessage({ decision, source: label, eventType: event.type });
-        }
-      }
-    }
   }
 
   return {

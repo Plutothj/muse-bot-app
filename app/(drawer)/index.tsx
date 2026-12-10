@@ -35,8 +35,9 @@ import { extractEmotionTag } from '@/src/services/agentStatus';
 import { readClipboardSignal } from '@/src/services/context/SensorHub';
 import { clearDraft, loadDraft, saveDraft } from '@/src/services/composerDraft';
 import { useMessagesQuery } from '@/src/api/queries';
-import { API_BASE_URL, isAuthError } from '@/src/api/http';
+import { isAuthError } from '@/src/api/http';
 import { uploadAttachment } from '@/src/api/upload';
+import { uploadedImageUris } from '@/src/services/chatAttachments';
 import { localAIEngine } from '@/src/ai/local/localAIEngine';
 import { useLocalModelStore } from '@/src/ai/local/modelManager';
 import { showToast } from '@/src/services/toast';
@@ -316,16 +317,14 @@ export default function ChatScreen() {
         .join('');
       const fileUris = parts
         .filter(
-          (part): part is { type: 'file'; url?: string; mediaType?: string } =>
-            Boolean(part) &&
+          (part): part is { type: 'file'; url: string; mediaType?: string } =>
+            part !== null &&
             typeof part === 'object' &&
             (part as { type?: string }).type === 'file' &&
-            typeof (part as { url?: unknown }).url === 'string',
+            typeof (part as { url?: unknown }).url === 'string' &&
+            (!('mediaType' in part) || (typeof part.mediaType === 'string' && part.mediaType.startsWith('image/'))),
         )
-        .map((part) => {
-          const url = String(part.url);
-          return url.startsWith('/') ? `${API_BASE_URL}${url}` : url;
-        });
+        .map((part) => part.url);
       const role = row.role === 'user' ? 'user' : row.role === 'assistant' ? 'agent' : 'system';
       if (role === 'agent') {
         mapped.push(
@@ -561,8 +560,13 @@ export default function ChatScreen() {
     try {
       const uploaded = await uploads;
 
-      if (uploaded.length === 0 && uploadFiles.length > 0) {
-        setUploadError('附件上传失败，已仅发送文字');
+      const localMessage = useMuseStore.getState().messages.find((message) => message.id === clientMessageId);
+      if (localMessage && uploaded.some((file) => file.kind === 'image' && file.url)) {
+        addMessage({ ...localMessage, attachmentUris: uploadedImageUris(files, uploaded) });
+      }
+
+      if (uploaded.length < uploadFiles.filter((file) => file.kind !== 'location').length) {
+        setUploadError('部分附件未上传成功，请重新发送失败的图片或文件');
         showToast('图片/文件上传失败，请检查网络与登录状态');
       }
 

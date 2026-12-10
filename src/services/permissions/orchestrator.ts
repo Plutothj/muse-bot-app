@@ -398,33 +398,56 @@ export async function inspectPermission(
 
       case 'notification_listener': {
         const state = await getNotificationListenerState();
-        if (state.settingsEnabled && state.serviceBound) {
+        const meta = {
+          settingsEnabled: state.settingsEnabled ?? 'unknown',
+          serviceBound: state.serviceBound ?? 'unknown',
+          recentCount: state.recentCount ?? 'unknown',
+          statusSource: state.statusSource,
+        };
+        if (state.settingsEnabled === false) {
+          return {
+            key,
+            status: 'denied',
+            badge: '需系统开启',
+            detail: '需在系统「通知使用权」列表中开启 Muse',
+            meta,
+          };
+        }
+        if (state.settingsEnabled === null) {
+          return {
+            key,
+            status: state.statusSource === 'unavailable' ? 'unavailable' : 'unknown',
+            badge: '授权未知',
+            detail: '当前环境无法确认通知使用权状态，请刷新或在 Android 开发版中查看',
+            meta,
+          };
+        }
+        if (state.serviceBound === null) {
+          return {
+            key,
+            status: 'unknown',
+            badge: '已授权 · 连接未知',
+            detail: '系统已授权；当前版本无法确认通知服务的实际连接，刷新后仍未知可更新开发版再查看',
+            meta,
+          };
+        }
+        if (state.serviceBound === true) {
           return {
             key,
             status: 'granted',
             badge: '运行中',
-            detail:
-              state.recentCount > 0
-                ? `服务已连接 · 已捕获 ${state.recentCount} 条近期通知`
-                : '服务已连接 · 正在本地过滤快递与账单通知',
-            meta: { settingsEnabled: true, serviceBound: true, recentCount: state.recentCount },
-          };
-        }
-        if (state.settingsEnabled && !state.serviceBound) {
-          return {
-            key,
-            status: 'partial',
-            badge: '开关已开未连接',
-            detail: '系统开关已开启但通知服务尚未绑定（可能被省电回收），建议在系统页关闭再重开一次',
-            meta: { settingsEnabled: true, serviceBound: false, recentCount: state.recentCount },
+            detail: state.recentCount === null
+              ? '服务已连接 · 近期通知数量未知'
+              : `服务已连接 · 当前缓存 ${state.recentCount} 条近期通知`,
+            meta,
           };
         }
         return {
           key,
-          status: 'denied',
-          badge: '需系统开启',
-          detail: '需在系统「通知使用权」列表中开启 Muse',
-          meta: { settingsEnabled: false, serviceBound: false },
+          status: 'partial',
+          badge: '开关已开未连接',
+          detail: '系统开关已开启但通知服务尚未绑定（可能被省电回收），可在系统页检查或关闭再重开一次',
+          meta,
         };
       }
 
@@ -1258,16 +1281,20 @@ export async function verifyPermissionLive(
 
       case 'notification_listener': {
         const st = await getNotificationListenerState();
-        const ok = st.settingsEnabled && st.serviceBound;
+        const ok = st.settingsEnabled === true && st.serviceBound === true;
         return {
           key,
           ok,
           checkedAt,
           summary: ok
-            ? `服务已绑定 · 缓存 ${st.recentCount} 条 / 可回复 ${st.replyableCount} 条${st.latestApp ? ` · 最近 ${st.latestApp}` : ''}`
-            : st.settingsEnabled
-              ? '系统开关已开，但 Listener 服务未绑定！请去系统页关闭再重开'
-              : '通知使用权未开启',
+            ? `服务已绑定 · 缓存 ${st.recentCount ?? '未知'} 条 / 可回复 ${st.replyableCount ?? '未知'} 条${st.latestApp ? ` · 最近 ${st.latestApp}` : ''}`
+            : st.settingsEnabled === false
+              ? '通知使用权未开启'
+              : st.settingsEnabled === null
+                ? '通知使用权状态未知，无法确认服务是否连接'
+                : st.serviceBound === null
+                  ? '通知使用权已授权 · 服务连接状态未知'
+                  : '系统开关已开，但通知服务未连接，可在系统页检查',
         };
       }
 
@@ -1412,6 +1439,6 @@ export async function listPendingWizardKeys(
   return subset.filter((key) => {
     if (skipSet.has(key)) return false;
     const status = all[key]?.status;
-    return status === 'denied' || status === 'blocked' || (key === 'location' && status === 'partial');
+    return status === 'denied' || status === 'blocked' || status === 'unknown' || (key === 'location' && status === 'partial');
   });
 }

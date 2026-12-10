@@ -13,7 +13,7 @@ import { requestRecordingPermissionsAsync } from 'expo-audio';
 
 type NativeAgent = {
   hasNotificationAccess?: () => Promise<boolean>;
-  getNotificationListenerState?: () => Promise<NotificationListenerState>;
+  getNotificationListenerState?: () => Promise<unknown>;
   listReplyableNotifications?: () => Promise<
     Array<{ key: string; sender: string; app: string; preview: string; canReply: boolean }>
   >;
@@ -127,12 +127,17 @@ export type AccessibilityState = {
 };
 
 export type NotificationListenerState = {
-  settingsEnabled: boolean;
-  serviceBound: boolean;
-  recentCount: number;
-  replyableCount: number;
-  latestApp?: string | null;
-  latestPostedAt?: number | null;
+  /** null means this build could not observe the system permission. */
+  settingsEnabled: boolean | null;
+  /** Only the native listener can confirm binding; authorization is not proof. */
+  serviceBound: boolean | null;
+  /** Current process cache, not lifetime receipts, local records or uploads. */
+  recentCount: number | null;
+  replyableCount: number | null;
+  latestApp: string | null;
+  /** Notification post time, not extraction or upload time. */
+  latestPostedAt: number | null;
+  statusSource: 'native' | 'legacy' | 'unavailable' | 'error';
 };
 
 export type NativeAlarmResult = {
@@ -160,7 +165,9 @@ function loadNativeAgent(): NativeAgent | null {
     // Path is relative to this file: src/services/device → ../../../modules.
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const mod = require('../../../modules/muse-android-agent/src');
-    return (mod?.default ?? mod) as NativeAgent;
+    // An optional module exports default=null in Expo Go. Do not mistake the
+    // containing ES module namespace for an available native implementation.
+    return ((mod && 'default' in mod ? mod.default : mod) ?? null) as NativeAgent | null;
   } catch {
     return null;
   }
@@ -186,17 +193,58 @@ export async function hasNotificationAccess(): Promise<boolean> {
   }
 }
 
+function observedBoolean(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+function observedCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * A read-only snapshot. Older binaries may expose authorization alone; neither
+ * that grant nor a failed query establishes a connection or an empty cache.
+ */
 export async function getNotificationListenerState(): Promise<NotificationListenerState> {
   const agent = loadNativeAgent();
-  if (!agent?.getNotificationListenerState) {
-    const enabled = await hasNotificationAccess();
-    return { settingsEnabled: enabled, serviceBound: enabled, recentCount: 0, replyableCount: 0 };
+  let statusSource: NotificationListenerState['statusSource'] = agent ? 'legacy' : 'unavailable';
+  if (agent?.getNotificationListenerState) {
+    try {
+      const raw = await agent.getNotificationListenerState();
+      if (!raw || typeof raw !== 'object') throw new Error('Invalid notification listener state');
+      const state = raw as Record<string, unknown>;
+      const postedAt = observedCount(state.latestPostedAt);
+      return {
+        settingsEnabled: observedBoolean(state.settingsEnabled),
+        serviceBound: observedBoolean(state.serviceBound),
+        recentCount: observedCount(state.recentCount),
+        replyableCount: observedCount(state.replyableCount),
+        latestApp: typeof state.latestApp === 'string' && state.latestApp ? state.latestApp : null,
+        latestPostedAt: postedAt !== null && postedAt > 0 && postedAt <= 8.64e15 ? postedAt : null,
+        statusSource: 'native',
+      };
+    } catch {
+      statusSource = 'error';
+    }
   }
+
+  let settingsEnabled: boolean | null = null;
   try {
-    return await agent.getNotificationListenerState();
+    if (agent?.hasNotificationAccess) {
+      settingsEnabled = observedBoolean(await agent.hasNotificationAccess());
+    }
   } catch {
-    return { settingsEnabled: false, serviceBound: false, recentCount: 0, replyableCount: 0 };
+    // Keep unknown distinct from an observed denial.
   }
+  return {
+    settingsEnabled,
+    serviceBound: null,
+    recentCount: null,
+    replyableCount: null,
+    latestApp: null,
+    latestPostedAt: null,
+    statusSource,
+  };
 }
 
 export async function listReplyableNotifications(): Promise<ReplyableNotification[]> {

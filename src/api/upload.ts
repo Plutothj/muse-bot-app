@@ -24,7 +24,6 @@ export type UploadedAttachment = {
   kind: 'image' | 'pdf' | 'file' | 'location';
   name: string;
   uri: string;
-  /** Signed URL the agent can read, when the server returns one. */
   url?: string;
   sizeBytes?: number;
   mimeType?: string;

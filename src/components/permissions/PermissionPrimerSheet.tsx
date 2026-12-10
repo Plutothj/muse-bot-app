@@ -556,7 +556,9 @@ export const PermissionPrimerSheet = forwardRef<PermissionPrimerHandle>(
                     <TextButton
                       label="前往系统设置管理或关闭此权限"
                       tone="muted"
-                      onPress={() => void handleOpenAppDetails()}
+                      onPress={() => void (activeKey === 'notification_listener'
+                        ? handlePrimaryAction()
+                        : handleOpenAppDetails())}
                     />
                   </View>
                 </>

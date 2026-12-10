@@ -188,7 +188,7 @@ TaskManager.defineTask(GEOFENCE_TASK, async ({ data, error }) => {
   }
 
   try {
-    recordContextEvent([
+    await recordContextEvent([
       {
         eventId: `geo-${identifier}-${Date.now()}`,
         type: eventType as never,

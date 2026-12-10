@@ -141,8 +141,13 @@ export function useServerSpacesSync(enabled = true): void {
 
   useEffect(() => {
     if (!feed.data) return;
-    useMuseStore.setState({ feed: feed.data });
-    void writeSpace('feed', feed.data).catch(() => undefined);
+    const serverFeed = feed.data;
+    const mergedFeed = [
+      ...useMuseStore.getState().feed.filter((item) => item.id.startsWith('proactive-') && !serverFeed.some((remote) => remote.id === item.id)),
+      ...serverFeed,
+    ];
+    useMuseStore.setState({ feed: mergedFeed });
+    void writeSpace('feed', mergedFeed).catch(() => undefined);
   }, [feed.data]);
 
   useEffect(() => {

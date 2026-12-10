@@ -4,6 +4,7 @@ export type PlaceSemanticTag = 'home' | 'office' | 'gym' | 'supermarket' | 'tran
 
 export interface LiveContextSnapshot {
   updatedAt: string;
+  observedAt?: Partial<Record<'motion' | 'health' | 'location' | 'calendarHint', string>>;
   timezone: string;
   location?: {
     precision: 'off' | 'city' | 'exact';
