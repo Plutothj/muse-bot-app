@@ -122,6 +122,7 @@
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
+    "android:release": "bash scripts/build-release.sh",
     "ios": "expo run:ios",
     "web": "expo start --web"
   },
