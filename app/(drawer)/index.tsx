@@ -35,6 +35,7 @@ import {
   type MentionRef,
   type QuoteReplyRef,
 } from '@/src/components/chat/composer/MultiFunctionalComposer';
+import { PendingActionCards } from '@/src/components/chat/PendingActionCards';
 import { useComposerBlurTarget } from '@/src/components/chat/composer/ComposerUi';
 import { MuseHeader } from '@/src/components/MuseHeader';
 import { MuseBall } from '@/src/components/museBall/MuseBall';
@@ -971,6 +972,8 @@ export default function ChatScreen() {
                   </View>
                 </View>
               ) : null}
+
+              <PendingActionCards threadId={activeThreadId} />
 
               <MultiFunctionalComposer
                 threadId={activeThreadId}

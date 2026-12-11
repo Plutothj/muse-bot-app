@@ -15,6 +15,7 @@ import {
   FileText,
   Globe,
   LayoutDashboard,
+  MousePointerClick,
   ShieldAlert,
   Sparkles,
   X,
@@ -1685,6 +1686,22 @@ function areTranscriptRowPropsEqual(
   }
 }
 
+/**
+ * Slim placeholder for an actionable card whose full UI floats above the
+ * composer (see PendingActionCards). The full card in the message flow got
+ * buried under the keyboard the moment the user typed a free-text reply.
+ */
+function PendingHint({ palette, label }: { palette: FlatColorScheme; label: string }) {
+  return (
+    <View style={[styles.pendingHint, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
+      <MousePointerClick size={13} color={palette.primary} />
+      <Text style={{ color: palette.textSecondary, fontSize: 12.5 }}>
+        {label}待处理 · 在输入框上方卡片中操作
+      </Text>
+    </View>
+  );
+}
+
 export const TranscriptRow = memo(function TranscriptRow({
   item,
   palette,
@@ -1786,27 +1803,43 @@ export const TranscriptRow = memo(function TranscriptRow({
       ) : item.kind === 'a2ui' ? (
         <A2UISurfaceRenderer surfaceId={item.surfaceId} />
       ) : item.kind === 'choice' ? (
-        <ChoiceCard
-          card={item.choice}
-          onChoose={(option) => resolveChoiceCard(item.id, item.choice, [option])}
-          onFreeText={() => focusComposerForChoice(item.id, item.choice)}
-        />
+        item.choice.status === 'pending' || item.choice.status === 'submitting' ? (
+          <PendingHint palette={palette} label="选择" />
+        ) : (
+          <ChoiceCard
+            card={item.choice}
+            onChoose={(option) => resolveChoiceCard(item.id, item.choice, [option])}
+            onFreeText={() => focusComposerForChoice(item.id, item.choice)}
+          />
+        )
       ) : item.kind === 'input' ? (
-        <InputCard
-          card={item.input}
-          onSubmit={(values, summary) =>
-            void submitInputCard({ messageId: item.id, card: item.input, values, summary })
-          }
-          onSkip={() => skipInputCard(item.id, item.input)}
-        />
+        item.input.status === 'pending' || item.input.status === 'submitting' ? (
+          <PendingHint palette={palette} label="请填写" />
+        ) : (
+          <InputCard
+            card={item.input}
+            onSubmit={(values, summary) =>
+              void submitInputCard({ messageId: item.id, card: item.input, values, summary })
+            }
+            onSkip={() => skipInputCard(item.id, item.input)}
+          />
+        )
       ) : item.kind === 'takeover' ? (
-        <TakeoverCard
-          card={item.takeover}
-          onResumed={() => void resolveTakeoverCard({ messageId: item.id, card: item.takeover, resumed: true })}
-          onCancelled={() => void resolveTakeoverCard({ messageId: item.id, card: item.takeover, resumed: false })}
-        />
+        item.takeover.status === 'pending' || item.takeover.status === 'submitting' ? (
+          <PendingHint palette={palette} label="接管" />
+        ) : (
+          <TakeoverCard
+            card={item.takeover}
+            onResumed={() => void resolveTakeoverCard({ messageId: item.id, card: item.takeover, resumed: true })}
+            onCancelled={() => void resolveTakeoverCard({ messageId: item.id, card: item.takeover, resumed: false })}
+          />
+        )
       ) : item.kind === 'permission' ? (
-        <PermissionCard messageId={item.id} payload={item.permission} />
+        item.permission.status === 'pending' ? (
+          <PendingHint palette={palette} label="授权" />
+        ) : (
+          <PermissionCard messageId={item.id} payload={item.permission} />
+        )
       ) : item.kind === 'plan' ? (
         <ParallelPlanCard plan={item.plan} />
       ) : item.kind === 'workflow' ? (
@@ -1860,6 +1893,16 @@ const styles = StyleSheet.create({
   // Radius is set per-state at the call site (pill when collapsed, rounded
   // rectangle once the step list is open).
   pill: { alignSelf: 'flex-start', borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8 },
+  pendingHint: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: FlatRadii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
   pillRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   statusDot: { width: 7, height: 7, borderRadius: 4 },
   stepRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },

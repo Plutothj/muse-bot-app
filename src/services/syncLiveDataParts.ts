@@ -12,6 +12,7 @@ import { useA2UIStore } from '@/src/components/a2ui/useA2UIStore';
 import type { A2UIMessage } from '@/src/components/a2ui/types';
 import { writeSpace } from '@/src/db/spaceCache';
 import { EMOTION_CUES } from '@/src/services/agentStatus';
+import { presentProactiveAlert } from '@/src/services/context/deliverProactive';
 import { persistMessage } from '@/src/services/messagePersistence';
 import { humanizeToolLabel } from '@/src/services/toolLabels';
 import { useMuseStore } from '@/src/store/useMuseStore';
@@ -426,6 +427,15 @@ export function applyDataPart(part: DataPart, threadId: string, messageId: strin
         proactiveSource: data.source ? String(data.source) : undefined,
         createdAt: new Date().toISOString(),
       });
+      // Server-sent proactive notices used to land in chat silently — the
+      // local engine path alerts, this path never did. Same single funnel.
+      void presentProactiveAlert({
+        title: data.title ? String(data.title) : 'Muse 主动提醒',
+        body: text,
+        eventType: data.source ? String(data.source) : undefined,
+        dedupTopic: data.dedupTopic ? String(data.dedupTopic) : undefined,
+        threadId,
+      }).catch(() => undefined);
       return true;
     }
 

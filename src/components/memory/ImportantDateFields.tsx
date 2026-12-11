@@ -4,6 +4,7 @@ import { Pressable, Text, View, type TextInputProps } from 'react-native';
 import * as Haptics from 'expo-haptics';
 
 import type { ImportantDate } from '@/src/api/memory';
+import { DateTimeField, formatLocalDate, parseLooseDate } from '@/src/components/ui/DateTimeField';
 import { FieldLabel, SpecSwitch, Typography, useSpecPalette } from '@/src/components/ui/spec';
 
 export function MemorySheetInput({ style, onFocus, onBlur, ...props }: TextInputProps) {
@@ -49,7 +50,31 @@ export function ImportantDateFields({ value, onChange, disabled }: { value: Impo
         onChange={(calendar) => onChange({ ...value, calendar, remind: calendar === 'gregorian' ? value.remind : false })} />
       <View>
         <FieldLabel>{value.calendar === 'gregorian' ? '日期' : '日期原话'}</FieldLabel>
-        <MemorySheetInput accessibilityLabel="重要日期" editable={!disabled} value={value.date} maxLength={60} autoCapitalize="none" placeholder={value.calendar === 'gregorian' ? 'YYYY-MM-DD 或每年 MM-DD' : '保留原话，例如：农历八月十五'} onChangeText={(text) => set('date', text)} />
+        {value.calendar === 'gregorian' ? (
+          <DateTimeField
+            accessibilityLabel="重要日期"
+            mode="date"
+            disabled={disabled}
+            value={value.date}
+            placeholder={value.repeat === 'yearly' ? '选择月日（每年重复）' : '选择日期'}
+            formatValue={(d) =>
+              value.repeat === 'yearly'
+                ? `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+                : formatLocalDate(d)
+            }
+            displayValue={(stored) => {
+              const picked = parseLooseDate(stored);
+              if (!picked) return stored;
+              // Yearly dates are stored as MM-DD: showing a concrete year would imply a one-off date.
+              return value.repeat === 'yearly'
+                ? `${picked.getMonth() + 1}月${picked.getDate()}日 · 每年`
+                : `${picked.getFullYear()}年${picked.getMonth() + 1}月${picked.getDate()}日`;
+            }}
+            onChange={(date) => set('date', date)}
+          />
+        ) : (
+          <MemorySheetInput accessibilityLabel="重要日期" editable={!disabled} value={value.date} maxLength={60} autoCapitalize="none" placeholder="保留原话，例如：农历八月十五" onChangeText={(text) => set('date', text)} />
+        )}
       </View>
       <MemoryChoices label="重复" value={value.repeat} items={[{ key: 'yearly', label: '每年同日' }, { key: 'once', label: '仅这一次' }]} disabled={disabled} onChange={(repeat) => set('repeat', repeat)} />
       <View><FieldLabel>日期所在时区</FieldLabel><MemorySheetInput accessibilityLabel="日期所在时区" editable={!disabled} value={value.timeZone} autoCapitalize="none" autoCorrect={false} placeholder="Asia/Shanghai" onChangeText={(text) => set('timeZone', text)} /></View>

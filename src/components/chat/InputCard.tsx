@@ -4,6 +4,7 @@ import { MotiView } from 'moti';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
+import { DateTimeField } from '@/src/components/ui/DateTimeField';
 import { restorePII } from '@/src/ai/local/piiRedaction';
 import { FlatRadii, useFlatPalette } from '@/src/theme/flat';
 import type { InputCardPayload, InputFieldSpec } from '@/src/types/muse';
@@ -208,11 +209,19 @@ export function InputCard({ card, onSubmit, onSkip }: Props) {
                 );
               })}
             </View>
+          ) : field.type === 'datetime' ? (
+            <DateTimeField
+              accessibilityLabel={field.label}
+              mode="datetime"
+              value={String(values[field.name] ?? '')}
+              placeholder={field.placeholder ?? '选择日期时间'}
+              onChange={(text) => setValue(field.name, text)}
+            />
           ) : (
             <TextInput
               value={String(values[field.name] ?? '')}
               onChangeText={(text) => setValue(field.name, text)}
-              placeholder={field.placeholder ?? '例如 12-14 或 2026-12-20'}
+              placeholder={field.placeholder ?? '例如 外滩附近'}
               placeholderTextColor={palette.textTertiary}
               style={[
                 styles.input,

@@ -1,4 +1,6 @@
-import { Text, TextInput, View } from 'react-native';
+import { Text, View } from 'react-native';
+
+import { DateTimeField } from '@/src/components/ui/DateTimeField';
 
 import {
   Segmented,
@@ -87,29 +89,13 @@ export default function ProactivityScreen() {
 }
 
 function TimeField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const palette = useSpecPalette();
   return (
-    <TextInput
+    <DateTimeField
+      mode="time"
       value={value}
-      onChangeText={onChange}
+      onChange={onChange}
       placeholder="22:30"
-      placeholderTextColor={palette.textTertiary}
-      keyboardType="numbers-and-punctuation"
-      maxLength={5}
-      style={{
-        minWidth: 76,
-        textAlign: 'center',
-        paddingVertical: 8,
-        paddingHorizontal: 10,
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: palette.borderSubtle,
-        backgroundColor: palette.bgCanvas,
-        color: palette.textPrimary,
-        fontSize: 14.5,
-        fontWeight: '600',
-        includeFontPadding: false,
-      }}
+      style={{ minWidth: 124 }}
     />
   );
 }

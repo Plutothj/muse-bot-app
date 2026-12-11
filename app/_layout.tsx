@@ -25,6 +25,7 @@ import { apiFetch, setAuthTokenProvider } from '@/src/api/http';
 import { useAgentStatusPolling } from '@/src/services/agentStatus';
 import { getCachedToken, loadAuthToken } from '@/src/services/authToken';
 import { diagnostics } from '@/src/services/diagnostics';
+import { enableNotifications } from '@/src/notifications';
 import { ensureNotificationChannels } from '@/src/services/notifications/channels';
 import { registerWidgets } from '@/src/widgets/register';
 import { useA2UIPrune, useWidgetSync } from '@/src/widgets/useWidgetSync';
@@ -111,6 +112,10 @@ export default function RootLayout() {
     // without an existing channel falls back to a default one and loses its
     // importance/sound settings.
     void ensureNotificationChannels();
+    // Register/refresh the Expo push token on every launch: registration
+    // previously only happened inside the permission primer flow, so a
+    // granted permission with no token meant server push silently went nowhere.
+    void enableNotifications().catch(() => undefined);
     // The task handler has to be registered once per process, before Android
     // asks for a render (which can happen before any screen mounts).
     registerWidgets();

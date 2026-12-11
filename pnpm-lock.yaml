@@ -26,6 +26,9 @@ importers:
       '@noble/hashes':
         specifier: 1.8.0
         version: 1.8.0
+      '@react-native-community/datetimepicker':
+        specifier: 9.2.1
+        version: 9.2.1(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)
       '@react-native-menu/menu':
         specifier: ^2.4.0
         version: 2.4.0(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)
@@ -1713,6 +1716,19 @@ packages:
       react:
         optional: true
       react-dom:
+        optional: true
+
+  '@react-native-community/datetimepicker@9.2.1':
+    resolution: {integrity: sha512-P2dir8EcPYuS6g7N/E4jImugB99h2+e1kzNX6Ihg+2T2v5IZ5dB+4afLisG6rdua4YZ1mADYCZ2iqI34sPjIKA==}
+    peerDependencies:
+      expo: '>=52.0.0'
+      react: '*'
+      react-native: '*'
+      react-native-windows: '*'
+    peerDependenciesMeta:
+      expo:
+        optional: true
+      react-native-windows:
         optional: true
 
   '@react-native-menu/menu@2.4.0':
@@ -6557,6 +6573,14 @@ snapshots:
       '@types/react': 19.3.3
       react: 19.3.0
       react-dom: 19.3.0(react@19.3.0)
+
+  '@react-native-community/datetimepicker@9.2.1(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)':
+    dependencies:
+      invariant: 2.2.4
+      react: 19.3.0
+      react-native: 0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0)
+    optionalDependencies:
+      expo: 58.1.1(a4e90edf211dcbfd41ea91a94b1da34a)
 
   '@react-native-menu/menu@2.4.0(react-native@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(@react-native/metro-config@0.88.1(@babel/core@7.29.17(supports-color@8.0.0))(supports-color@8.0.0))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.0.0))(react@19.3.0)':
     dependencies:

@@ -21,6 +21,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { sheetBackground, useSpecPalette } from '@/src/components/ui/spec';
+import { DateTimeField } from '@/src/components/ui/DateTimeField';
 import {
   CALENDAR_IMPORT_LIMIT,
   CALENDAR_IMPORT_MAX_CALENDARS,
@@ -104,26 +105,30 @@ function Checkbox({ label, checked, onChange, disabled = false, hint, testID }: 
   );
 }
 
-function Field({ label, value, onChange, placeholder, maxLength, disabled = false }: {
-  label: string; value: string; onChange: (value: string) => void; placeholder?: string; maxLength?: number; disabled?: boolean;
+function Field({ label, value, onChange, placeholder, maxLength, disabled = false, picker = false }: {
+  label: string; value: string; onChange: (value: string) => void; placeholder?: string; maxLength?: number; disabled?: boolean; picker?: boolean;
 }) {
   const palette = useSpecPalette();
   return (
     <View style={styles.field}>
       <Text style={[styles.caption, { color: palette.textSecondary }]}>{label}</Text>
-      <BottomSheetTextInput
-        accessibilityLabel={label}
-        accessibilityState={{ disabled }}
-        value={value}
-        editable={!disabled}
-        onChangeText={onChange}
-        placeholder={placeholder}
-        placeholderTextColor={palette.textTertiary}
-        maxLength={maxLength}
-        autoCorrect={false}
-        autoCapitalize="none"
-        style={[styles.input, { color: palette.textPrimary, borderColor: palette.borderStrong, backgroundColor: palette.bgCanvas }]}
-      />
+      {picker ? (
+        <DateTimeField accessibilityLabel={label} mode="date" value={value} disabled={disabled} placeholder={placeholder ?? '选择日期'} onChange={onChange} />
+      ) : (
+        <BottomSheetTextInput
+          accessibilityLabel={label}
+          accessibilityState={{ disabled }}
+          value={value}
+          editable={!disabled}
+          onChangeText={onChange}
+          placeholder={placeholder}
+          placeholderTextColor={palette.textTertiary}
+          maxLength={maxLength}
+          autoCorrect={false}
+          autoCapitalize="none"
+          style={[styles.input, { color: palette.textPrimary, borderColor: palette.borderStrong, backgroundColor: palette.bgCanvas }]}
+        />
+      )}
     </View>
   );
 }
@@ -396,8 +401,8 @@ export function CalendarImportSheet({ visible, onClose, onImport }: CalendarImpo
             <Text style={[styles.body, { color: palette.textSecondary }]}>设备上没有可读取的事件日历。可取消并手动添加日期，或在系统日历同步后重新检查。</Text>
             <Action label="重新检查日历" disabled={busy} onPress={() => { void connect(false); }} />
           </> : calendars.map((calendar) => <Checkbox key={calendar.id} label={calendar.title} checked={selectedIds.includes(calendar.id)} disabled={busy} onChange={() => toggleCalendar(calendar.id)} />)}
-          <Field label="开始日期（包含，YYYY-MM-DD）" value={range.startDate} maxLength={10} disabled={busy} onChange={(startDate) => { setRange((current) => ({ ...current, startDate })); setPreview(null); }} />
-          <Field label="结束日期（不含当天，YYYY-MM-DD）" value={range.endDate} maxLength={10} disabled={busy} onChange={(endDate) => { setRange((current) => ({ ...current, endDate })); setPreview(null); }} />
+          <Field picker label="开始日期（包含）" value={range.startDate} disabled={busy} onChange={(startDate) => { setRange((current) => ({ ...current, startDate })); setPreview(null); }} />
+          <Field picker label="结束日期（不含当天）" value={range.endDate} disabled={busy} onChange={(endDate) => { setRange((current) => ({ ...current, endDate })); setPreview(null); }} />
           <Text style={[styles.caption, { color: palette.textSecondary }]}>可选范围 {horizon.startDate} 至 {horizon.endDate}。事件按其本地日期过滤；全天事件保留本地日历日期。</Text>
           <Action label="恢复未来一年范围" disabled={busy} onPress={() => { setRange(horizon); setPreview(null); setFeedback(null); }} />
           {preview?.status === 'limit' ? <Text style={[styles.body, { color: palette.statusWarning }]}>请将结束日期调近，例如先核对一个月；也可以减少所选日历，再分批导入。</Text> : null}
@@ -432,7 +437,7 @@ export function CalendarImportSheet({ visible, onClose, onImport }: CalendarImpo
                 {item.warnings.map((warning) => <Text key={warning} style={[styles.caption, { color: palette.statusWarning }]}>{warning}</Text>)}
                 <Field label="日期名称（不自动推断生日）" value={value.title} maxLength={200} onChange={(title) => editItem(item.id, { title })} />
                 <Field label="关联人物（可留空，不读取参会者）" value={value.person} maxLength={120} placeholder="例如：妈妈；无关联人物可留空" onChange={(person) => editItem(item.id, { person })} />
-                <Field label="公历日期（YYYY-MM-DD）" value={value.date} maxLength={10} onChange={(date) => editItem(item.id, { date })} />
+                <Field picker label="公历日期" value={value.date} onChange={(date) => editItem(item.id, { date })} />
                 <Field label="记忆使用的 IANA 时区" value={value.timeZone} maxLength={100} placeholder="Asia/Shanghai" onChange={(timeZone) => editItem(item.id, { timeZone })} />
                 <Checkbox label="仅保存这一次" checked={value.repeat === 'once'} onChange={() => editItem(item.id, { repeat: 'once' })} />
                 {item.recurrence.kind === 'yearly' ? <Checkbox label="我确认按每年同月同日保存（同一系列只选一项）" checked={value.repeat === 'yearly'} onChange={() => editItem(item.id, { repeat: 'yearly' })} /> : null}
