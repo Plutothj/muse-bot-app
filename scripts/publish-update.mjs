@@ -19,7 +19,10 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+
+const require = createRequire(import.meta.url);
 
 const root = path.resolve(import.meta.dirname, '..');
 const apiUrl = process.env.EXPO_PUBLIC_API_URL ?? 'https://api.puwei-itech.com';
@@ -61,11 +64,17 @@ function contentTypeFor(key, ext) {
 
 console.log(`Exporting update bundle (runtime ${runtimeVersion}, API ${apiUrl})…`);
 rmSync(outDir, { recursive: true, force: true });
-execFileSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['expo', 'export', '--platform', 'android', '--output-dir', outDir], {
-  cwd: root,
-  stdio: 'inherit',
-  env: { ...process.env, EXPO_NO_DOTENV: '1', EXPO_PUBLIC_API_URL: apiUrl },
-});
+// Spawning `npx.cmd` directly fails with EINVAL on Node 24/Windows, so run
+// Expo's CLI entry with the current Node binary instead.
+execFileSync(
+  process.execPath,
+  [require.resolve('expo/bin/cli'), 'export', '--platform', 'android', '--output-dir', outDir],
+  {
+    cwd: root,
+    stdio: 'inherit',
+    env: { ...process.env, EXPO_NO_DOTENV: '1', EXPO_PUBLIC_API_URL: apiUrl },
+  },
+);
 
 const metadata = JSON.parse(readFileSync(path.join(outDir, 'metadata.json'), 'utf8'));
 const android = metadata.fileMetadata?.android;
