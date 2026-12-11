@@ -22,6 +22,8 @@ import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
+import { assertManifestKeysAreFileNames, buildUpdateManifest } from './lib/updateManifest.mjs';
+
 const require = createRequire(import.meta.url);
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -36,30 +38,6 @@ if (typeof runtimeVersion !== 'string' || !runtimeVersion.trim()) {
   throw new Error(
     'app.json needs an explicit string runtimeVersion (e.g. "native-v1") for self-hosted updates.',
   );
-}
-
-const CONTENT_TYPES = {
-  hbc: 'application/javascript',
-  js: 'application/javascript',
-  json: 'application/json; charset=utf-8',
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-  gif: 'image/gif',
-  svg: 'image/svg+xml',
-  ttf: 'font/ttf',
-  otf: 'font/otf',
-  woff: 'font/woff',
-  woff2: 'font/woff2',
-  mp3: 'audio/mpeg',
-  wav: 'audio/wav',
-  mp4: 'video/mp4',
-};
-
-function contentTypeFor(key, ext) {
-  const suffix = (ext || path.extname(key).slice(1)).toLowerCase();
-  return CONTENT_TYPES[suffix] ?? 'application/octet-stream';
 }
 
 console.log(`Exporting update bundle (runtime ${runtimeVersion}, API ${apiUrl})…`);
@@ -84,49 +62,40 @@ if (!android?.bundle) {
 
 const filesRoot = path.join(updatesDir, 'files');
 
-/** Copies one exported file under files/ and returns its manifest key. */
+/** Copies one exported file under files/ and returns its export-relative path. */
 function stage(relativePath) {
   const segments = String(relativePath).split(/[\\/]+/).filter(Boolean);
-  const key = segments.join('/');
   const source = path.join(outDir, ...segments);
   const target = path.join(filesRoot, ...segments);
   mkdirSync(path.dirname(target), { recursive: true });
   cpSync(source, target);
-  return key;
+  return segments.join('/');
 }
 
-const bundleKey = stage(android.bundle);
-const assets = (android.assets ?? []).map((asset) => {
-  const key = stage(asset.path);
-  return {
-    key,
-    contentType: contentTypeFor(key, asset.ext),
-    ...(asset.ext ? { fileExtension: `.${asset.ext}` } : {}),
-    url: `{origin}/updates/files/${key}`,
-  };
-});
+const bundlePath = stage(android.bundle);
+const assets = (android.assets ?? []).map((asset) => ({
+  path: stage(asset.path),
+  ext: asset.ext,
+}));
 
-const manifest = {
+const manifest = buildUpdateManifest({
   id: randomUUID(),
   createdAt: new Date().toISOString(),
   runtimeVersion,
-  launchAsset: {
-    key: bundleKey,
-    contentType: 'application/javascript',
-    url: `{origin}/updates/files/${bundleKey}`,
-  },
+  // The server replaces `{origin}` with its public base.
+  origin: '{origin}',
+  bundle: { path: bundlePath, ext: path.extname(bundlePath).slice(1) },
   assets,
-  metadata: {},
-  extra: {},
-};
+});
+assertManifestKeysAreFileNames(manifest);
 
 const manifestPath = path.join(updatesDir, `manifest-${runtimeVersion}.json`);
 writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
 console.log(`\nStaged update ${manifest.id}`);
 console.log(`  manifest: ${manifestPath}`);
-console.log(`  bundle:   ${bundleKey}`);
-console.log(`  assets:   ${assets.length}`);
+console.log(`  bundle:   ${manifest.launchAsset.key}`);
+console.log(`  assets:   ${manifest.assets.length}`);
 
 if (remote) {
   console.log(`\nUploading to ${remote} …`);
