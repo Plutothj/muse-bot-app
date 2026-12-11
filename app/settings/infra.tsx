@@ -25,6 +25,13 @@ import { Typography } from '@/src/theme/tokens';
 import { clearAuthToken, hasAuthToken, loadAuthToken, saveAuthToken } from '@/src/services/authToken';
 import { deviceChannel, type ChannelState } from '@/src/services/context/DeviceChannel';
 import { diagnostics, type DiagnosticEvent } from '@/src/services/diagnostics';
+import {
+  applyAppUpdate,
+  checkForAppUpdate,
+  currentAppUpdateInfo,
+  shortUpdateId,
+} from '@/src/services/appUpdates';
+import { showToast } from '@/src/services/toast';
 import { useMuseStore } from '@/src/store/useMuseStore';
 import type { ChatMessage } from '@/src/types/muse';
 
@@ -348,17 +355,47 @@ function DiagnosticsPanel() {
   const palette = useSpecPalette();
   const [events, setEvents] = useState<DiagnosticEvent[]>([]);
   const [busy, setBusy] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const status = useMuseStore((s) => s.status);
   const messages = useMuseStore((s) => s.messages);
   const sideChats = useMuseStore((s) => s.sideChats);
   const messageCount = messages.length;
   const sideChatCount = sideChats.length;
+  const updateInfo = currentAppUpdateInfo();
 
   const refresh = useCallback(() => setEvents(diagnostics.all().slice().reverse()), []);
 
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  async function checkUpdates() {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const result = await checkForAppUpdate();
+      if (result.status === 'ready') {
+        const confirmed = await confirmDialog({
+          title: '新版本已下载',
+          message: '重启应用后生效，当前对话不会丢失。',
+          confirmLabel: '立即重启',
+        });
+        if (confirmed) await applyAppUpdate();
+        return;
+      }
+      if (result.status === 'latest') {
+        showToast('已是最新版本');
+        return;
+      }
+      if (result.status === 'unavailable') {
+        showToast('当前构建未启用热更新');
+        return;
+      }
+      void alertDialog({ title: '检查更新失败', message: result.error });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
 
   async function exportJson() {
     if (busy) return;
@@ -373,6 +410,7 @@ function DiagnosticsPanel() {
           platform: Platform.OS,
           osVersion: String(Platform.Version),
         },
+        update: updateInfo,
         apiBaseUrl: API_BASE_URL,
         agentStatus: status,
         counts: { messages: messageCount, sideChats: sideChatCount, events: events.length },
@@ -426,6 +464,28 @@ function DiagnosticsPanel() {
                 refresh();
               })
             }
+          />
+        </View>
+      </SurfaceBlock>
+
+      <SurfaceBlock>
+        <Text style={{ fontSize: 13, fontWeight: '600', color: palette.textSecondary }}>应用更新</Text>
+        <Text style={[Typography.caption, { color: palette.textSecondary, marginTop: 4 }]}>
+          {updateInfo.isEmbeddedLaunch
+            ? '当前运行安装包内置版本'
+            : `当前运行更新 ${shortUpdateId(updateInfo.updateId) ?? '已安装'}`}
+          {updateInfo.runtimeVersion ? ` · ${updateInfo.runtimeVersion}` : ''}
+        </Text>
+        {updateInfo.createdAt ? (
+          <Text style={[Typography.caption, { color: palette.textTertiary, marginTop: 2 }]}>
+            发布于 {new Date(updateInfo.createdAt).toLocaleString()}
+          </Text>
+        ) : null}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16, marginTop: 10 }}>
+          <TextButton
+            label={checkingUpdate ? '检查中…' : '检查更新'}
+            disabled={checkingUpdate}
+            onPress={() => void checkUpdates()}
           />
         </View>
       </SurfaceBlock>

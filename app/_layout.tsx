@@ -16,6 +16,7 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { NAV_THEME } from '@/lib/theme';
 import { AuroraBackground } from '@/src/components/AuroraBackground';
 import { InAppBanner } from '@/src/components/notifications/InAppBanner';
+import { UpdateReadyBanner } from '@/src/services/appUpdates';
 import { LaunchOverlay } from '@/src/components/LaunchOverlay';
 import { ComposerUiProvider } from '@/src/components/chat/composer/ComposerUi';
 import { GlobalSheetsProvider } from '@/src/components/sheets/GlobalSheets';
@@ -389,6 +390,7 @@ function AppShell({ colorScheme }: { colorScheme: 'light' | 'dark' }) {
             {/* Above every screen: system heads-ups are suppressed while the
                 app is foregrounded, so this is the only notification surface. */}
             <InAppBanner />
+            <UpdateReadyBanner />
             <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
           </ComposerUiProvider>
         </FlatThemeProvider>
