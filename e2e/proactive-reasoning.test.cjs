@@ -109,12 +109,24 @@ test('daily attention budget and topic cooldown survive persisted history', () =
   const deliveries = Array.from({ length: 4 }, (_, index) => ({ topic: `topic-${index}`, at: now - 1000, interrupt: true }));
   assert.equal(policy.gateProposal({ ...input, deliveries }).action, 'feed');
 });
-test('model boundary rejects tools, unknown keys, missing evidence, invalid deferral', () => {
-  assert.ok(policy.parseProposal(JSON.stringify(proposal)));
-  for (const patch of [
-    { tool: 'send_email' }, { action: 'execute' }, { confidence: 2 },
-    { evidenceIds: [] }, { action: 'defer', reviewAfterMinutes: -1 },
-  ]) assert.throws(() => policy.parseProposal(JSON.stringify({ ...proposal, ...patch })));
+test('model boundary normalizes malformed fields instead of trusting them', () => {
+  const base = policy.parseProposal(JSON.stringify(proposal));
+  assert.equal(base.action, 'notify');
+  // Unknown keys are stripped, not copied into the decision.
+  assert.equal('tool' in policy.parseProposal(JSON.stringify({ ...proposal, tool: 'send_email' })), false);
+  // Unknown actions degrade to silence instead of executing.
+  assert.equal(policy.parseProposal(JSON.stringify({ ...proposal, action: 'execute' })).action, 'silent');
+  // Percent-style confidence 2 is read as 2%, never as certainty.
+  assert.equal(policy.parseProposal(JSON.stringify({ ...proposal, confidence: 2 })).confidence, 0.02);
+  assert.equal(policy.parseProposal(JSON.stringify({ ...proposal, confidence: 1.2 })).confidence, 1);
+  // Empty evidence stays empty; the gate then silences the proposal.
+  assert.deepEqual(policy.parseProposal(JSON.stringify({ ...proposal, evidenceIds: [] })).evidenceIds, []);
+  // Deferral windows are clamped into the supported range.
+  assert.equal(
+    policy.parseProposal(JSON.stringify({ ...proposal, action: 'defer', reviewAfterMinutes: -1 })).reviewAfterMinutes,
+    5,
+  );
+  assert.throws(() => policy.parseProposal('not json'));
 });
 
 const factsModule = load('src/services/context/proactiveFacts.ts', {
@@ -228,7 +240,7 @@ test('freshness is per sensor, not the battery/network snapshot timestamp', () =
   const facts = factsModule.buildProactiveFacts({ ...state.context.getState(), events: [], messages: [], goals: [], now: Date.now() });
   assert.equal(facts.length, 0);
 });
-test('Tier1 creates feed, Tier2 is idempotent including banners', async () => {
+test('Tier1 creates feed, Tier2 is idempotent including system notifications', async () => {
   const muse = makeStore({ feed: [], messages: [] });
   muse.setState({ addMessage: (message) => muse.setState({ messages: [...muse.getState().messages, message] }) });
   let alerts = 0;
@@ -236,7 +248,8 @@ test('Tier1 creates feed, Tier2 is idempotent including banners', async () => {
     'expo-notifications': {}, 'expo-router': { router: {} }, 'react-native': { AppState: { currentState: 'active' } },
     '@/src/ai/local/piiRedaction': { restorePII: (value) => value },
     '@/src/components/notifications/InAppBanner': { showBanner: () => { alerts += 1; } },
-    '@/src/services/notifications/present': {}, '@/src/store/useMuseStore': { useMuseStore: muse },
+    '@/src/services/notifications/present': { presentMuseNotification: async () => { alerts += 1; } },
+    '@/src/store/useMuseStore': { useMuseStore: muse },
   });
   const decision = { eventId: 'feed', tier: 1, suppressed: false, title: '有空再看', body: '一条建议' };
   assert.equal(await delivery.deliverProactiveMessage({ decision }), true);

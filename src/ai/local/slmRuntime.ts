@@ -341,7 +341,14 @@ export function runLocalSlmCompletion(input: {
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      void ctx.stopCompletion().catch(() => undefined);
+      // llama.rn is typed as Promise<void>, but the JSI bridge can return
+      // undefined (or throw synchronously) when the context was released while
+      // the timer fired. A timeout callback must never crash the app.
+      try {
+        void Promise.resolve(ctx.stopCompletion()).catch(() => undefined);
+      } catch {
+        // Best-effort abort; the completion call below still settles.
+      }
     }, timeoutMs);
 
     try {

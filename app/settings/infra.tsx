@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import * as Sharing from 'expo-sharing';
 import { useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
+import { Platform, Text, View } from 'react-native';
 
 import { apiFetch, API_BASE_URL } from '@/src/api/http';
 import { alertDialog, confirmDialog } from '@/src/components/sheets/ConfirmSheet';
@@ -25,6 +26,7 @@ import { clearAuthToken, hasAuthToken, loadAuthToken, saveAuthToken } from '@/sr
 import { deviceChannel, type ChannelState } from '@/src/services/context/DeviceChannel';
 import { diagnostics, type DiagnosticEvent } from '@/src/services/diagnostics';
 import { useMuseStore } from '@/src/store/useMuseStore';
+import type { ChatMessage } from '@/src/types/muse';
 
 /**
  * 连接器、服务器与诊断 — the three low-frequency engineering panels share one
@@ -295,13 +297,62 @@ function ServerPanel() {
   );
 }
 
+/**
+ * The export is what makes a bug report actionable, so it must include the
+ * conversation itself — counts alone forced a second round-trip with the user.
+ * Local cache URIs and artifact HTML are dropped: they are meaningless on
+ * another device and would bloat the file.
+ */
+function exportableMessage(message: ChatMessage) {
+  return {
+    id: message.id,
+    threadId: message.threadId,
+    role: message.role,
+    kind: message.kind,
+    createdAt: message.createdAt,
+    content: message.content ?? '',
+    parentMessageId: message.parentMessageId,
+    deliveryState: message.deliveryState,
+    isProactive: message.isProactive ?? false,
+    toolSteps: message.toolSteps?.map((step) => ({
+      id: step.id,
+      label: step.label,
+      status: step.status,
+      durationMs: step.durationMs,
+    })),
+    attachmentNames: message.attachmentNames,
+    approval: message.approval
+      ? {
+          approvalId: message.approval.approvalId,
+          actionType: message.approval.actionType,
+          serviceName: message.approval.serviceName,
+          title: message.approval.title,
+          riskLevel: message.approval.riskLevel,
+          status: message.approval.status,
+          selectedScope: message.approval.selectedScope,
+          proactiveOrigin: message.approval.proactiveOrigin,
+        }
+      : undefined,
+    artifact: message.artifact
+      ? {
+          id: message.artifact.id,
+          title: message.artifact.title,
+          type: message.artifact.type,
+          updatedAt: message.artifact.updatedAt,
+        }
+      : undefined,
+  };
+}
+
 function DiagnosticsPanel() {
   const palette = useSpecPalette();
   const [events, setEvents] = useState<DiagnosticEvent[]>([]);
   const [busy, setBusy] = useState(false);
   const status = useMuseStore((s) => s.status);
-  const messageCount = useMuseStore((s) => s.messages.length);
-  const sideChatCount = useMuseStore((s) => s.sideChats.length);
+  const messages = useMuseStore((s) => s.messages);
+  const sideChats = useMuseStore((s) => s.sideChats);
+  const messageCount = messages.length;
+  const sideChatCount = sideChats.length;
 
   const refresh = useCallback(() => setEvents(diagnostics.all().slice().reverse()), []);
 
@@ -314,10 +365,19 @@ function DiagnosticsPanel() {
     setBusy(true);
     try {
       const snapshot = {
+        schemaVersion: 2,
         exportedAt: new Date().toISOString(),
+        app: {
+          version: Constants.expoConfig?.version ?? null,
+          build: Constants.expoConfig?.android?.versionCode ?? null,
+          platform: Platform.OS,
+          osVersion: String(Platform.Version),
+        },
         apiBaseUrl: API_BASE_URL,
         agentStatus: status,
         counts: { messages: messageCount, sideChats: sideChatCount, events: events.length },
+        sideChats,
+        messages: messages.map(exportableMessage),
         events,
       };
       const file = new FileSystem.File(FileSystem.Paths.cache, `muse-diagnostics-${Date.now()}.json`);
@@ -347,7 +407,7 @@ function DiagnosticsPanel() {
           消息 {messageCount} 条 · 对话 {sideChatCount} 个 · 事件 {events.length} 条
         </Text>
         <Text style={[Typography.caption, { color: palette.textTertiary, marginTop: 2 }]}>
-          仅保存在本机，导出后可发给开发者排查问题。
+          导出包含对话原文与诊断事件，只保存在本机；发送前请确认收件人。
         </Text>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16, marginTop: 10 }}>
           <TextButton label={busy ? '导出中…' : '导出 JSON'} onPress={() => void exportJson()} />
